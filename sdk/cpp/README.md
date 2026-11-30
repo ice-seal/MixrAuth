@@ -48,14 +48,14 @@ mixrauth_start_heartbeat(on_invalid, 0, on_beat, NULL);
 
 | 能力 | 函数 |
 | --- | --- |
-| 初始化拉取应用公共配置 | `mixrauth_init(url, app_id, sign_pub, "1.0.0", hwid, &info)`（高级项用 `mixrauth_init_ex(&cfg, &info)`） |
+| 初始化与释放清理 | `mixrauth_init(url, app_id, sign_pub, "1.0.0", hwid, &info)` / `mixrauth_init_ex(&cfg, &info)` / `mixrauth_cleanup()` |
 | 卡密登录 / 免费试用 / 退出 | `mixrauth_login(card, &sess)` / `mixrauth_trial(&sess)` / `mixrauth_logout()` |
 | 后台定时心跳（跟随服务端间隔自动热更新） | `mixrauth_start_heartbeat(on_invalid, 0, on_beat, userdata)` / `mixrauth_stop_heartbeat()` |
 | 查询卡密 & 解绑扣时预告 | `mixrauth_query(card, &info)`（`info.next_unbind_deduct_hours`） |
 | 自助解绑 & 获取实扣小时数 | `mixrauth_unbind(card, &u)`（`u.deduct_hours`、`mixrauth_last_msg()`） |
 | 远程变量热读取 | `mixrauth_var("api_url", buf, sizeof(buf), "")` / `mixrauth_var_count()` / `mixrauth_var_at(...)` |
 | 服务端云函数调用 | `mixrauth_call("add_fn", "{\"a\":1,\"b\":2}", out_json, sizeof(out_json))` |
-| 卡密云端 KV 存取 | `mixrauth_card_data_set(k, v)` / `mixrauth_card_data_get(k, buf, sz)` / `mixrauth_card_data_del(k)` |
+| 卡密云端 KV 存取 | `mixrauth_card_data_set(k, v)` / `mixrauth_card_data_get(k, buf, sz, &exists)` / `mixrauth_card_data_del(k)` |
 | 资源文件加载到磁盘或内存 | `mixrauth_download_resource(...)` / `mixrauth_download_resource_mem(...)` + `mixrauth_free(ptr)` |
 | 反调试检测与风险上报 | `mixrauth_guard_check()` / `mixrauth_report("warn", reason, detail, 0)` |
 | 本地时间/剩余时长格式化 | `mixrauth_format_duration(sec, buf, sz)` / `mixrauth_format_time(ms, buf, sz)` |

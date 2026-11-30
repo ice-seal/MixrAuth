@@ -754,7 +754,7 @@ static int cng_hash(LPCWSTR alg_id, const uint8_t* data, size_t len, uint8_t* ou
 }
 
 static int cng_hash_file(LPCWSTR alg_id, const char* path, char* out_hex, size_t out_hex_cap) {
-  wchar_t*           wpath = utf8_to_wide(path);
+  wchar_t*           wpath;
   HANDLE             hf = INVALID_HANDLE_VALUE;
   BCRYPT_ALG_HANDLE  h_alg = NULL;
   BCRYPT_HASH_HANDLE h_hash = NULL;
@@ -764,6 +764,8 @@ static int cng_hash_file(LPCWSTR alg_id, const char* path, char* out_hex, size_t
   uint8_t            buf[32768];
   int                ok = 0;
 
+  if (!path || !path[0] || !out_hex || out_hex_cap == 0) return 0;
+  wpath = utf8_to_wide(path);
   if (!wpath) return 0;
   hf = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
   free(wpath);
@@ -774,9 +776,13 @@ static int cng_hash_file(LPCWSTR alg_id, const char* path, char* out_hex, size_t
       hash_len <= sizeof(digest) &&
       (size_t)(hash_len * 2 + 1) <= out_hex_cap &&
       BCryptCreateHash(h_alg, &h_hash, NULL, 0, NULL, 0, 0) == 0) {
-    DWORD got = 0;
-    int   read_ok = 1;
-    while (ReadFile(hf, buf, (DWORD)sizeof(buf), &got, NULL)) {
+    int read_ok = 1;
+    for (;;) {
+      DWORD got = 0;
+      if (!ReadFile(hf, buf, (DWORD)sizeof(buf), &got, NULL)) {
+        read_ok = 0;
+        break;
+      }
       if (got == 0) break;
       if (BCryptHashData(h_hash, buf, got, 0) != 0) {
         read_ok = 0;
@@ -793,6 +799,13 @@ static int cng_hash_file(LPCWSTR alg_id, const char* path, char* out_hex, size_t
   if (h_alg) BCryptCloseAlgorithmProvider(h_alg, 0);
   CloseHandle(hf);
   return ok;
+}
+
+static int is_valid_p256_pub_b64(const char* pub_b64) {
+  uint8_t pub[72];
+  size_t  pub_len = 0;
+  if (!pub_b64 || !pub_b64[0]) return 0;
+  return b64_decode(pub_b64, pub, sizeof(pub), &pub_len) && pub_len == 65 && pub[0] == 0x04;
 }
 
 static void random_nonce_hex(char out_hex[25]) {
@@ -924,6 +937,16 @@ static int join_url(const char* base, const char* path, char* out, size_t out_ca
   return 1;
 }
 
+static int resolve_download_url(const char* base, const char* raw_url, char* out, size_t out_cap) {
+  if (!raw_url || !raw_url[0] || !out || out_cap == 0) return 0;
+  if (strncmp(raw_url, "http://", 7) == 0 || strncmp(raw_url, "https://", 8) == 0) {
+    if (strlen(raw_url) + 1 > out_cap) return 0;
+    copy_str(out, out_cap, raw_url);
+    return 1;
+  }
+  return join_url(base, raw_url, out, out_cap);
+}
+
 static void query_http_header_utf8(HINTERNET h_req, LPCWSTR name, char* out, size_t out_cap) {
   DWORD    sz = 0;
   wchar_t* wbuf;
@@ -943,7 +966,11 @@ static void query_http_header_utf8(HINTERNET h_req, LPCWSTR name, char* out, siz
   free(wbuf);
 }
 
+/** 签名 JSON 接口单次响应体大小上限（4 MB），防止异常/劫持响应打爆内存 */
+#define MIXRAUTH_MAX_JSON_RESP_BYTES (4u * 1024u * 1024u)
+
 static int http_post_json(
+    HINTERNET   h_sess,
     const char* url,
     const char* body,
     size_t      body_len,
@@ -956,7 +983,6 @@ static int http_post_json(
     char        out_sig[160],
     char        out_err[256]) {
   ParsedUrl u;
-  HINTERNET h_sess = NULL;
   HINTERNET h_conn = NULL;
   HINTERNET h_req = NULL;
   DynBuf    hdr_u8;
@@ -970,17 +996,14 @@ static int http_post_json(
   out_sig[0] = '\0';
   out_err[0] = '\0';
 
+  if (!h_sess) {
+    copy_str(out_err, 256, "WinHTTP 会话不可用");
+    return 0;
+  }
   if (!parse_url(url, &u)) {
     copy_str(out_err, 256, "无效的服务端地址");
     return 0;
   }
-
-  h_sess = WinHttpOpen(L"MixrAuth-C-SDK/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-  if (!h_sess) {
-    copy_str(out_err, 256, "WinHttpOpen 失败");
-    return 0;
-  }
-  WinHttpSetTimeouts(h_sess, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
 
   h_conn = WinHttpConnect(h_sess, u.host, u.port, 0);
   if (!h_conn) {
@@ -994,6 +1017,7 @@ static int http_post_json(
     copy_str(out_err, 256, "创建 HTTP 请求失败");
     goto cleanup;
   }
+  WinHttpSetTimeouts(h_req, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
 
   db_init(&hdr_u8);
   if (!db_append_str(&hdr_u8, "Content-Type: application/json\r\nX-App-Id: ") ||
@@ -1041,20 +1065,28 @@ static int http_post_json(
 
   for (;;) {
     DWORD avail = 0;
+    DWORD to_read;
     DWORD got = 0;
     if (!WinHttpQueryDataAvailable(h_req, &avail)) {
       copy_str(out_err, 256, "读取响应失败");
       goto cleanup;
     }
     if (avail == 0) break;
-    if (!db_reserve(out_body, avail)) {
+    to_read = avail > 65536u ? 65536u : avail;
+    if (out_body->len >= MIXRAUTH_MAX_JSON_RESP_BYTES ||
+        to_read > MIXRAUTH_MAX_JSON_RESP_BYTES - out_body->len) {
+      copy_str(out_err, 256, "响应体超过大小上限");
+      goto cleanup;
+    }
+    if (!db_reserve(out_body, to_read)) {
       copy_str(out_err, 256, "响应体内存不足");
       goto cleanup;
     }
-    if (!WinHttpReadData(h_req, out_body->data + out_body->len, avail, &got)) {
+    if (!WinHttpReadData(h_req, out_body->data + out_body->len, to_read, &got)) {
       copy_str(out_err, 256, "读取响应体失败");
       goto cleanup;
     }
+    if (got == 0) break;
     out_body->len += got;
     out_body->data[out_body->len] = '\0';
   }
@@ -1064,13 +1096,13 @@ cleanup:
   free(hdr_w);
   if (h_req) WinHttpCloseHandle(h_req);
   if (h_conn) WinHttpCloseHandle(h_conn);
-  if (h_sess) WinHttpCloseHandle(h_sess);
   return ok;
 }
 
 typedef int (*ChunkSink)(const uint8_t* data, size_t len, void* sink_ctx);
 
 static int http_download_stream(
+    HINTERNET            h_sess,
     const char*          url,
     int                  timeout_ms,
     ChunkSink            sink,
@@ -1080,7 +1112,6 @@ static int http_download_stream(
     char                 out_md5[64],
     char                 out_err[256]) {
   ParsedUrl u;
-  HINTERNET h_sess = NULL;
   HINTERNET h_conn = NULL;
   HINTERNET h_req = NULL;
   DWORD     flags;
@@ -1091,22 +1122,20 @@ static int http_download_stream(
   int64_t   total = -1;
   int64_t   downloaded = 0;
   uint8_t   buf[32768];
+  int       recv_timeout;
   int       ok = 0;
 
   out_md5[0] = '\0';
   out_err[0] = '\0';
 
+  if (!h_sess) {
+    copy_str(out_err, 256, "WinHTTP 会话不可用");
+    return 0;
+  }
   if (!parse_url(url, &u)) {
     copy_str(out_err, 256, "无效的下载地址");
     return 0;
   }
-
-  h_sess = WinHttpOpen(L"MixrAuth-C-SDK/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-  if (!h_sess) {
-    copy_str(out_err, 256, "WinHttpOpen 失败");
-    return 0;
-  }
-  WinHttpSetTimeouts(h_sess, timeout_ms, timeout_ms, timeout_ms, timeout_ms * 4);
 
   h_conn = WinHttpConnect(h_sess, u.host, u.port, 0);
   if (!h_conn) {
@@ -1120,6 +1149,8 @@ static int http_download_stream(
     copy_str(out_err, 256, "创建下载请求失败");
     goto cleanup;
   }
+  recv_timeout = (timeout_ms > INT_MAX / 4) ? INT_MAX : (timeout_ms * 4);
+  WinHttpSetTimeouts(h_req, timeout_ms, timeout_ms, timeout_ms, recv_timeout);
 
   if (!WinHttpSendRequest(h_req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
       !WinHttpReceiveResponse(h_req, NULL)) {
@@ -1167,7 +1198,6 @@ static int http_download_stream(
 cleanup:
   if (h_req) WinHttpCloseHandle(h_req);
   if (h_conn) WinHttpCloseHandle(h_conn);
-  if (h_sess) WinHttpCloseHandle(h_sess);
   return ok;
 }
 
@@ -1249,6 +1279,13 @@ typedef struct VarItem {
   char* val;
 } VarItem;
 
+typedef struct HttpSessionRef {
+  HINTERNET handle;
+  LONG      refs;
+} HttpSessionRef;
+
+typedef struct HeartbeatCtx HeartbeatCtx;
+
 typedef struct SdkState {
   CRITICAL_SECTION mu;
   char             server_url[512];
@@ -1268,16 +1305,25 @@ typedef struct SdkState {
   VarItem*         vars;
   int              var_count;
 
+  /* 复用的 WinHTTP 会话句柄（引用计数保护，支持 HTTP Keep-Alive 与 TLS 复用） */
+  HttpSessionRef*  http_sess;
+
   /* 后台心跳线程控制 */
-  CRITICAL_SECTION      hb_mu;
-  HANDLE                hb_stop_event;
-  HANDLE                hb_thread;
-  DWORD                 hb_tid;
-  MixrInvalidCallback   hb_on_invalid;
-  MixrHeartbeatCallback hb_on_beat;
-  void*                 hb_userdata;
-  int                   hb_interval_override;
+  CRITICAL_SECTION hb_mu;
+  HeartbeatCtx*    hb_ctx;
 } SdkState;
+
+struct HeartbeatCtx {
+  SdkState*             st;
+  HANDLE                stop_event;
+  HANDLE                thread_handle;
+  DWORD                 tid;
+  MixrInvalidCallback   on_invalid;
+  MixrHeartbeatCallback on_beat;
+  void*                 userdata;
+  int                   interval_override;
+  int                   detached;
+};
 
 static INIT_ONCE g_once = INIT_ONCE_STATIC_INIT;
 static SdkState  g_st;
@@ -1299,6 +1345,43 @@ static SdkState* state_get(void) {
   return &g_st;
 }
 
+static HttpSessionRef* http_session_acquire(SdkState* st) {
+  HttpSessionRef* ref = NULL;
+  EnterCriticalSection(&st->mu);
+  if (!st->http_sess) {
+    HINTERNET h = WinHttpOpen(
+        L"MixrAuth-C-SDK/1.0",
+        WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+        WINHTTP_NO_PROXY_NAME,
+        WINHTTP_NO_PROXY_BYPASS,
+        0);
+    if (h) {
+      HttpSessionRef* created = (HttpSessionRef*)calloc(1, sizeof(HttpSessionRef));
+      if (created) {
+        created->handle = h;
+        created->refs = 1; /* 全局状态持有 1 个引用 */
+        st->http_sess = created;
+      } else {
+        WinHttpCloseHandle(h);
+      }
+    }
+  }
+  if (st->http_sess) {
+    InterlockedIncrement(&st->http_sess->refs);
+    ref = st->http_sess;
+  }
+  LeaveCriticalSection(&st->mu);
+  return ref;
+}
+
+static void http_session_release(HttpSessionRef* ref) {
+  if (!ref) return;
+  if (InterlockedDecrement(&ref->refs) == 0) {
+    if (ref->handle) WinHttpCloseHandle(ref->handle);
+    free(ref);
+  }
+}
+
 static void state_clear_vars_locked(SdkState* st) {
   int i;
   for (i = 0; i < st->var_count; ++i) {
@@ -1318,94 +1401,106 @@ static void state_set_vars_locked(SdkState* st, const JsonVal* vars_obj) {
   st->vars = (VarItem*)calloc(vars_obj->obj_len, sizeof(VarItem));
   if (!st->vars) return;
   for (i = 0; i < vars_obj->obj_len; ++i) {
-    st->vars[st->var_count].key = dup_str(vars_obj->obj[i].key);
-    st->vars[st->var_count].val = dup_str(json_str(vars_obj->obj[i].val, ""));
+    char* k = dup_str(vars_obj->obj[i].key);
+    char* v = dup_str(json_str(vars_obj->obj[i].val, ""));
+    if (!k || !v) {
+      free(k);
+      free(v);
+      continue;
+    }
+    st->vars[st->var_count].key = k;
+    st->vars[st->var_count].val = v;
     st->var_count++;
   }
 }
 
-/** 核心签名请求：发 JSON + X-App-Id + X-Nonce，强校验 X-Sig ECDSA P-256 签名与回显 Nonce */
-static int post_signed(const char* endpoint, const char* req_body, int with_auth, JsonVal** out_data) {
-  SdkState* st = state_get();
-  char      server_url[512];
-  char      app_id[64];
-  char      sign_pub[160];
-  char      sign_pub_backup[160];
-  char      token[128];
-  int       timeout_ms;
-  char      full_url[768];
-  char      nonce[25];
-  int       http_status = 0;
-  DynBuf    resp_body;
-  char      x_sig[160];
-  char      net_err[256];
-  JsonVal*  parsed = NULL;
-  int       code;
-  const char* msg;
+typedef struct RequestCfg {
+  char server_url[512];
+  char app_id[64];
+  char sign_pub[160];
+  char sign_pub_backup[160];
+  int  timeout_ms;
+} RequestCfg;
+
+/** 核心签名请求：发 JSON + X-App-Id + X-Nonce，强制校验 X-Sig ECDSA P-256 签名与回显 Nonce */
+static int post_signed_with_cfg(
+    const RequestCfg* rcfg,
+    const char*       endpoint,
+    const char*       req_body,
+    const char*       auth_token,
+    JsonVal**         out_data) {
+  SdkState*       st = state_get();
+  HttpSessionRef* sess_ref = NULL;
+  char            full_url[768];
+  char            nonce[25];
+  int             http_status = 0;
+  DynBuf          resp_body;
+  char            x_sig[160];
+  char            net_err[256];
+  JsonVal*        parsed = NULL;
+  int             sig_ok;
+  int             code;
+  const char*     msg;
 
   if (out_data) *out_data = NULL;
-
-  EnterCriticalSection(&st->mu);
-  copy_str(server_url, sizeof(server_url), st->server_url);
-  copy_str(app_id, sizeof(app_id), st->app_id);
-  copy_str(sign_pub, sizeof(sign_pub), st->sign_pub);
-  copy_str(sign_pub_backup, sizeof(sign_pub_backup), st->sign_pub_backup);
-  timeout_ms = st->timeout_ms > 0 ? st->timeout_ms : 15000;
-  token[0] = '\0';
-  if (with_auth) {
-    if (!st->logged_in || !st->session.token[0]) {
-      LeaveCriticalSection(&st->mu);
-      return set_last(MIXRAUTH_NOT_LOGGED_IN, "请先登录");
-    }
-    copy_str(token, sizeof(token), st->session.token);
-  }
-  LeaveCriticalSection(&st->mu);
-
-  if (!server_url[0] || !app_id[0]) {
+  if (!rcfg || !rcfg->server_url[0] || !rcfg->app_id[0]) {
     return set_last(MIXRAUTH_BAD_REQUEST, "请先调用 mixrauth_init(...) 初始化 SDK");
   }
-  if (!join_url(server_url, endpoint, full_url, sizeof(full_url))) {
+  if (!rcfg->sign_pub[0]) {
+    return set_last(MIXRAUTH_ERR_SIGNATURE, "缺少有效的 ECDSA P-256 验签公钥");
+  }
+  if (!join_url(rcfg->server_url, endpoint, full_url, sizeof(full_url))) {
     return set_last(MIXRAUTH_BAD_REQUEST, "服务端地址过长");
+  }
+
+  sess_ref = http_session_acquire(st);
+  if (!sess_ref) {
+    return set_last(MIXRAUTH_ERR_NETWORK, "初始化 WinHTTP 会话失败");
   }
 
   random_nonce_hex(nonce);
   db_init(&resp_body);
   if (!http_post_json(
+          sess_ref->handle,
           full_url,
           req_body ? req_body : "{}",
           req_body ? strlen(req_body) : 2,
-          app_id,
+          rcfg->app_id,
           nonce,
-          with_auth ? token : NULL,
-          timeout_ms,
+          auth_token,
+          rcfg->timeout_ms > 0 ? rcfg->timeout_ms : 15000,
           &http_status,
           &resp_body,
           x_sig,
           net_err)) {
+    http_session_release(sess_ref);
     db_free(&resp_body);
     return set_last(MIXRAUTH_ERR_NETWORK, net_err);
   }
+  http_session_release(sess_ref);
 
   parsed = json_parse(resp_body.data ? resp_body.data : "", resp_body.len);
   if (!parsed || parsed->type != JSON_OBJECT) {
     char err_msg[96];
-    snprintf(err_msg, sizeof(err_msg), "服务端返回了无效 JSON (HTTP %d)", http_status);
     json_free(parsed);
     db_free(&resp_body);
+    if (http_status >= 500) {
+      snprintf(err_msg, sizeof(err_msg), "服务端暂时不可用 (HTTP %d)", http_status);
+      return set_last(MIXRAUTH_ERR_NETWORK, err_msg);
+    }
+    snprintf(err_msg, sizeof(err_msg), "服务端返回了无效 JSON (HTTP %d)", http_status);
     return set_last(MIXRAUTH_ERR_JSON, err_msg);
   }
 
-  /* 校验应用专属 ECDSA P-256 响应签名（主公钥优先，其次备用轮换公钥） */
-  if (sign_pub[0]) {
-    int sig_ok = verify_signature(sign_pub, app_id, endpoint, nonce, resp_body.data, resp_body.len, x_sig);
-    if (!sig_ok && sign_pub_backup[0]) {
-      sig_ok = verify_signature(sign_pub_backup, app_id, endpoint, nonce, resp_body.data, resp_body.len, x_sig);
-    }
-    if (!sig_ok) {
-      json_free(parsed);
-      db_free(&resp_body);
-      return set_last(MIXRAUTH_ERR_SIGNATURE, "响应签名校验失败（公钥不匹配或响应被篡改）");
-    }
+  /* 强制校验应用专属 ECDSA P-256 响应签名（主公钥优先，其次备用轮换公钥） */
+  sig_ok = verify_signature(rcfg->sign_pub, rcfg->app_id, endpoint, nonce, resp_body.data, resp_body.len, x_sig);
+  if (!sig_ok && rcfg->sign_pub_backup[0]) {
+    sig_ok = verify_signature(rcfg->sign_pub_backup, rcfg->app_id, endpoint, nonce, resp_body.data, resp_body.len, x_sig);
+  }
+  if (!sig_ok) {
+    json_free(parsed);
+    db_free(&resp_body);
+    return set_last(MIXRAUTH_ERR_SIGNATURE, "响应签名校验失败（公钥不匹配或响应被篡改）");
   }
   db_free(&resp_body);
 
@@ -1434,6 +1529,37 @@ static int post_signed(const char* endpoint, const char* req_body, int with_auth
   return code;
 }
 
+static int post_signed(const char* endpoint, const char* req_body, int with_auth, JsonVal** out_data) {
+  SdkState*  st = state_get();
+  RequestCfg rcfg;
+  char       token[128];
+
+  if (out_data) *out_data = NULL;
+  memset(&rcfg, 0, sizeof(rcfg));
+  token[0] = '\0';
+
+  EnterCriticalSection(&st->mu);
+  if (!st->initialized || !st->server_url[0] || !st->app_id[0] || !st->sign_pub[0]) {
+    LeaveCriticalSection(&st->mu);
+    return set_last(MIXRAUTH_BAD_REQUEST, "请先调用 mixrauth_init(...) 初始化 SDK");
+  }
+  copy_str(rcfg.server_url, sizeof(rcfg.server_url), st->server_url);
+  copy_str(rcfg.app_id, sizeof(rcfg.app_id), st->app_id);
+  copy_str(rcfg.sign_pub, sizeof(rcfg.sign_pub), st->sign_pub);
+  copy_str(rcfg.sign_pub_backup, sizeof(rcfg.sign_pub_backup), st->sign_pub_backup);
+  rcfg.timeout_ms = st->timeout_ms > 0 ? st->timeout_ms : 15000;
+  if (with_auth) {
+    if (!st->logged_in || !st->session.token[0]) {
+      LeaveCriticalSection(&st->mu);
+      return set_last(MIXRAUTH_NOT_LOGGED_IN, "请先登录");
+    }
+    copy_str(token, sizeof(token), st->session.token);
+  }
+  LeaveCriticalSection(&st->mu);
+
+  return post_signed_with_cfg(&rcfg, endpoint, req_body, with_auth ? token : NULL, out_data);
+}
+
 /* ==================== 公共 API 实现 ==================== */
 
 int mixrauth_last_code(void) { return tls_last_code; }
@@ -1458,13 +1584,15 @@ int mixrauth_init(
 }
 
 int mixrauth_init_ex(const MixrConfig* cfg, MixrAppInfo* out_info) {
-  SdkState* st = state_get();
-  char      self_hash[65];
-  DynBuf    body;
-  int       first = 1;
-  JsonVal*  data = NULL;
-  int       code;
-  MixrAppInfo info;
+  SdkState*    st = state_get();
+  RequestCfg   tmp_cfg;
+  const char*  ver;
+  char         self_hash[65];
+  DynBuf       body;
+  int          first = 1;
+  JsonVal*     data = NULL;
+  int          code;
+  MixrAppInfo* info = NULL;
 
   if (!cfg || !cfg->server_url || !cfg->server_url[0]) {
     return set_last(MIXRAUTH_BAD_REQUEST, "缺少服务端地址 server_url");
@@ -1472,60 +1600,108 @@ int mixrauth_init_ex(const MixrConfig* cfg, MixrAppInfo* out_info) {
   if (!cfg->app_id || !cfg->app_id[0]) {
     return set_last(MIXRAUTH_BAD_REQUEST, "缺少应用标识 app_id");
   }
+  if (!cfg->sign_pub || !cfg->sign_pub[0]) {
+    return set_last(MIXRAUTH_BAD_REQUEST, "缺少验签公钥 sign_pub");
+  }
+  if (!is_valid_p256_pub_b64(cfg->sign_pub)) {
+    return set_last(MIXRAUTH_BAD_REQUEST, "验签公钥 sign_pub 格式无效（应为 Base64 编码的 65 字节 P-256 公钥）");
+  }
+  if (cfg->sign_pub_backup && cfg->sign_pub_backup[0] && !is_valid_p256_pub_b64(cfg->sign_pub_backup)) {
+    return set_last(MIXRAUTH_BAD_REQUEST, "备用公钥 sign_pub_backup 格式无效");
+  }
   if (!cfg->hwid || !cfg->hwid[0]) {
     return set_last(MIXRAUTH_BAD_REQUEST, "请先自行获取机器码并传入 hwid 参数");
   }
 
-  mixrauth_stop_heartbeat();
-
+  ver = (cfg->version && cfg->version[0]) ? cfg->version : "1.0.0";
   self_hash[0] = '\0';
   if (cfg->send_binary_hash) {
     mixrauth_self_sha256(self_hash);
   }
 
-  EnterCriticalSection(&st->mu);
-  copy_str(st->server_url, sizeof(st->server_url), cfg->server_url);
-  copy_str(st->app_id, sizeof(st->app_id), cfg->app_id);
-  copy_str(st->sign_pub, sizeof(st->sign_pub), cfg->sign_pub ? cfg->sign_pub : "");
-  copy_str(st->sign_pub_backup, sizeof(st->sign_pub_backup), cfg->sign_pub_backup ? cfg->sign_pub_backup : "");
-  copy_str(st->version, sizeof(st->version), (cfg->version && cfg->version[0]) ? cfg->version : "1.0.0");
-  copy_str(st->hwid, sizeof(st->hwid), cfg->hwid);
-  copy_str(st->self_hash, sizeof(st->self_hash), self_hash);
-  st->timeout_ms = cfg->timeout_ms > 0 ? cfg->timeout_ms : 15000;
-  memset(&st->app_info, 0, sizeof(st->app_info));
-  st->initialized = 0;
-  memset(&st->session, 0, sizeof(st->session));
-  st->session.heartbeat_interval = 30;
-  st->logged_in = 0;
-  state_clear_vars_locked(st);
-  LeaveCriticalSection(&st->mu);
+  /* 事务式初始化：先用临时配置完成网络请求与验签，失败时不破坏既有可用状态 */
+  memset(&tmp_cfg, 0, sizeof(tmp_cfg));
+  copy_str(tmp_cfg.server_url, sizeof(tmp_cfg.server_url), cfg->server_url);
+  copy_str(tmp_cfg.app_id, sizeof(tmp_cfg.app_id), cfg->app_id);
+  copy_str(tmp_cfg.sign_pub, sizeof(tmp_cfg.sign_pub), cfg->sign_pub);
+  copy_str(tmp_cfg.sign_pub_backup, sizeof(tmp_cfg.sign_pub_backup), cfg->sign_pub_backup ? cfg->sign_pub_backup : "");
+  tmp_cfg.timeout_ms = cfg->timeout_ms > 0 ? cfg->timeout_ms : 15000;
 
   db_init(&body);
-  db_append_ch(&body, '{');
-  jb_field_str(&body, &first, "version", (cfg->version && cfg->version[0]) ? cfg->version : "1.0.0");
-  jb_field_str(&body, &first, "hwid", cfg->hwid);
-  db_append_ch(&body, '}');
+  if (!db_append_ch(&body, '{') ||
+      !jb_field_str(&body, &first, "version", ver) ||
+      !jb_field_str(&body, &first, "hwid", cfg->hwid) ||
+      !db_append_ch(&body, '}')) {
+    db_free(&body);
+    return set_last(MIXRAUTH_ERR_BUFFER, "构造初始化请求失败（内存不足）");
+  }
 
-  code = post_signed("/api/v1/init", body.data, 0, &data);
+  code = post_signed_with_cfg(&tmp_cfg, "/api/v1/init", body.data, NULL, &data);
   db_free(&body);
   if (code != MIXRAUTH_OK) {
     json_free(data);
     return code;
   }
 
-  parse_app_info(data, &info);
+  info = (MixrAppInfo*)calloc(1, sizeof(MixrAppInfo));
+  if (!info) {
+    json_free(data);
+    return set_last(MIXRAUTH_ERR_BUFFER, "分配应用配置缓冲失败（内存不足）");
+  }
+  parse_app_info(data, info);
   json_free(data);
 
+  /* 验证通过后再停旧心跳并原子切入新配置 */
+  mixrauth_stop_heartbeat();
+
   EnterCriticalSection(&st->mu);
-  st->app_info = info;
+  copy_str(st->server_url, sizeof(st->server_url), tmp_cfg.server_url);
+  copy_str(st->app_id, sizeof(st->app_id), tmp_cfg.app_id);
+  copy_str(st->sign_pub, sizeof(st->sign_pub), tmp_cfg.sign_pub);
+  copy_str(st->sign_pub_backup, sizeof(st->sign_pub_backup), tmp_cfg.sign_pub_backup);
+  copy_str(st->version, sizeof(st->version), ver);
+  copy_str(st->hwid, sizeof(st->hwid), cfg->hwid);
+  copy_str(st->self_hash, sizeof(st->self_hash), self_hash);
+  st->timeout_ms = tmp_cfg.timeout_ms;
+  st->app_info = *info;
   st->initialized = 1;
-  if (info.heartbeat_interval > 0) {
-    st->session.heartbeat_interval = info.heartbeat_interval;
-  }
+  memset(&st->session, 0, sizeof(st->session));
+  st->session.heartbeat_interval = info->heartbeat_interval > 0 ? info->heartbeat_interval : 30;
+  st->logged_in = 0;
+  state_clear_vars_locked(st);
   LeaveCriticalSection(&st->mu);
 
-  if (out_info) *out_info = info;
+  if (out_info) *out_info = *info;
+  free(info);
   return MIXRAUTH_OK;
+}
+
+void mixrauth_cleanup(void) {
+  SdkState*       st = state_get();
+  HttpSessionRef* old_http = NULL;
+
+  mixrauth_stop_heartbeat();
+
+  EnterCriticalSection(&st->mu);
+  st->initialized = 0;
+  st->logged_in = 0;
+  st->server_url[0] = '\0';
+  st->app_id[0] = '\0';
+  st->sign_pub[0] = '\0';
+  st->sign_pub_backup[0] = '\0';
+  st->version[0] = '\0';
+  st->hwid[0] = '\0';
+  st->self_hash[0] = '\0';
+  st->timeout_ms = 15000;
+  memset(&st->app_info, 0, sizeof(st->app_info));
+  memset(&st->session, 0, sizeof(st->session));
+  st->session.heartbeat_interval = 30;
+  state_clear_vars_locked(st);
+  old_http = st->http_sess;
+  st->http_sess = NULL;
+  LeaveCriticalSection(&st->mu);
+
+  http_session_release(old_http);
 }
 
 int mixrauth_is_initialized(void) {
@@ -1599,12 +1775,15 @@ int mixrauth_login(const char* card_key, MixrSession* out_session) {
   LeaveCriticalSection(&st->mu);
 
   db_init(&body);
-  db_append_ch(&body, '{');
-  jb_field_str(&body, &first, "card_key", card_key);
-  jb_field_str(&body, &first, "hwid", hwid);
-  jb_field_str(&body, &first, "version", version);
-  if (self_hash[0]) jb_field_str(&body, &first, "binary_hash", self_hash);
-  db_append_ch(&body, '}');
+  if (!db_append_ch(&body, '{') ||
+      !jb_field_str(&body, &first, "card_key", card_key) ||
+      !jb_field_str(&body, &first, "hwid", hwid) ||
+      !jb_field_str(&body, &first, "version", version) ||
+      (self_hash[0] && !jb_field_str(&body, &first, "binary_hash", self_hash)) ||
+      !db_append_ch(&body, '}')) {
+    db_free(&body);
+    return set_last(MIXRAUTH_ERR_BUFFER, "构造登录请求失败（内存不足）");
+  }
 
   code = post_signed("/api/v1/login", body.data, 0, &data);
   db_free(&body);
@@ -1643,11 +1822,14 @@ int mixrauth_trial(MixrSession* out_session) {
   LeaveCriticalSection(&st->mu);
 
   db_init(&body);
-  db_append_ch(&body, '{');
-  jb_field_str(&body, &first, "hwid", hwid);
-  jb_field_str(&body, &first, "version", version);
-  if (self_hash[0]) jb_field_str(&body, &first, "binary_hash", self_hash);
-  db_append_ch(&body, '}');
+  if (!db_append_ch(&body, '{') ||
+      !jb_field_str(&body, &first, "hwid", hwid) ||
+      !jb_field_str(&body, &first, "version", version) ||
+      (self_hash[0] && !jb_field_str(&body, &first, "binary_hash", self_hash)) ||
+      !db_append_ch(&body, '}')) {
+    db_free(&body);
+    return set_last(MIXRAUTH_ERR_BUFFER, "构造试用请求失败（内存不足）");
+  }
 
   code = post_signed("/api/v1/trial", body.data, 0, &data);
   db_free(&body);
@@ -1668,6 +1850,11 @@ int mixrauth_trial(MixrSession* out_session) {
   return MIXRAUTH_OK;
 }
 
+/** 判断心跳错误是否属于临时可重试波动（网络抖动或限流）；其余错误均视为会话已失效 */
+static int is_heartbeat_transient_error(int code) {
+  return (code == MIXRAUTH_ERR_NETWORK || code == MIXRAUTH_RATE_LIMIT) ? 1 : 0;
+}
+
 int mixrauth_heartbeat(MixrSession* out_session) {
   SdkState*      st = state_get();
   int64_t        vars_ver;
@@ -1684,18 +1871,21 @@ int mixrauth_heartbeat(MixrSession* out_session) {
   LeaveCriticalSection(&st->mu);
 
   db_init(&body);
-  db_append_ch(&body, '{');
-  jb_field_i64(&body, &first, "vars_version", vars_ver);
-  db_append_ch(&body, '}');
+  if (!db_append_ch(&body, '{') ||
+      !jb_field_i64(&body, &first, "vars_version", vars_ver) ||
+      !db_append_ch(&body, '}')) {
+    db_free(&body);
+    return set_last(MIXRAUTH_ERR_BUFFER, "构造心跳请求失败（内存不足）");
+  }
 
   code = post_signed("/api/v1/heartbeat", body.data, 1, &data);
   db_free(&body);
   if (code != MIXRAUTH_OK) {
     json_free(data);
-    if (code == MIXRAUTH_SESSION_INVALID || code == MIXRAUTH_KICKED || code == MIXRAUTH_CARD_BANNED ||
-        code == MIXRAUTH_CARD_EXPIRED || code == MIXRAUTH_FROZEN || code == MIXRAUTH_TRIAL_ENDED) {
+    if (!is_heartbeat_transient_error(code)) {
       EnterCriticalSection(&st->mu);
       st->logged_in = 0;
+      st->session.token[0] = '\0';
       LeaveCriticalSection(&st->mu);
     }
     return code;
@@ -1747,24 +1937,17 @@ int mixrauth_logout(void) {
 }
 
 static unsigned __stdcall heartbeat_thread_proc(void* arg) {
-  SdkState* st = (SdkState*)arg;
-  for (;;) {
-    int                   iv;
-    DWORD                 wait_ms;
-    DWORD                 w;
-    MixrSession           sess;
-    int                   code;
-    char                  msg[512];
-    MixrHeartbeatCallback on_beat;
-    MixrInvalidCallback   on_invalid;
-    void*                 ud;
+  HeartbeatCtx* ctx = (HeartbeatCtx*)arg;
+  SdkState*     st = ctx->st;
+  int           self_cleanup = 0;
 
-    EnterCriticalSection(&st->hb_mu);
-    iv = st->hb_interval_override;
-    on_beat = st->hb_on_beat;
-    on_invalid = st->hb_on_invalid;
-    ud = st->hb_userdata;
-    LeaveCriticalSection(&st->hb_mu);
+  for (;;) {
+    int         iv = ctx->interval_override;
+    DWORD       wait_ms;
+    DWORD       w;
+    MixrSession sess;
+    int         code;
+    char        msg[512];
 
     if (iv <= 0) {
       EnterCriticalSection(&st->mu);
@@ -1773,20 +1956,33 @@ static unsigned __stdcall heartbeat_thread_proc(void* arg) {
       if (iv < 5) iv = 5;
     }
 
-    wait_ms = (DWORD)iv * 1000u;
-    w = WaitForSingleObject(st->hb_stop_event, wait_ms);
+    wait_ms = (iv > 86400) ? (86400u * 1000u) : ((DWORD)iv * 1000u);
+    w = WaitForSingleObject(ctx->stop_event, wait_ms);
     if (w == WAIT_OBJECT_0) break;
 
     memset(&sess, 0, sizeof(sess));
     code = mixrauth_heartbeat(&sess);
     copy_str(msg, sizeof(msg), mixrauth_last_msg());
 
-    if (on_beat) on_beat(code, msg, code == MIXRAUTH_OK ? &sess : NULL, ud);
+    if (ctx->on_beat) ctx->on_beat(code, msg, code == MIXRAUTH_OK ? &sess : NULL, ctx->userdata);
 
-    if (code != MIXRAUTH_OK && code != MIXRAUTH_ERR_NETWORK) {
-      if (on_invalid) on_invalid(code, msg, ud);
+    /* 若回调内部调用了 stop/logout，立即结束循环 */
+    if (WaitForSingleObject(ctx->stop_event, 0) == WAIT_OBJECT_0) break;
+
+    if (code != MIXRAUTH_OK && !is_heartbeat_transient_error(code)) {
+      if (ctx->on_invalid) ctx->on_invalid(code, msg, ctx->userdata);
       break;
     }
+  }
+
+  EnterCriticalSection(&st->hb_mu);
+  self_cleanup = ctx->detached;
+  LeaveCriticalSection(&st->hb_mu);
+
+  if (self_cleanup) {
+    CloseHandle(ctx->thread_handle);
+    CloseHandle(ctx->stop_event);
+    free(ctx);
   }
   return 0;
 }
@@ -1796,46 +1992,85 @@ void mixrauth_start_heartbeat(
     int                   interval_sec,
     MixrHeartbeatCallback on_beat,
     void*                 userdata) {
-  SdkState* st = state_get();
-  uintptr_t th;
+  SdkState*     st = state_get();
+  HeartbeatCtx* ctx;
+  HeartbeatCtx* prev = NULL;
+  uintptr_t     th;
+  unsigned      tid = 0;
 
   mixrauth_stop_heartbeat();
 
+  ctx = (HeartbeatCtx*)calloc(1, sizeof(HeartbeatCtx));
+  if (!ctx) return;
+  ctx->stop_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+  if (!ctx->stop_event) {
+    free(ctx);
+    return;
+  }
+  ctx->st = st;
+  ctx->on_invalid = on_invalid;
+  ctx->on_beat = on_beat;
+  ctx->userdata = userdata;
+  ctx->interval_override = interval_sec;
+
+  th = _beginthreadex(NULL, 0, heartbeat_thread_proc, ctx, CREATE_SUSPENDED, &tid);
+  if (th == 0) {
+    CloseHandle(ctx->stop_event);
+    free(ctx);
+    return;
+  }
+  ctx->thread_handle = (HANDLE)th;
+  ctx->tid = (DWORD)tid;
+
   EnterCriticalSection(&st->hb_mu);
-  st->hb_stop_event = CreateEventW(NULL, TRUE, FALSE, NULL);
-  st->hb_on_invalid = on_invalid;
-  st->hb_on_beat = on_beat;
-  st->hb_userdata = userdata;
-  st->hb_interval_override = interval_sec;
-  st->hb_tid = 0;
-  th = _beginthreadex(NULL, 0, heartbeat_thread_proc, st, 0, (unsigned*)&st->hb_tid);
-  st->hb_thread = (th != 0) ? (HANDLE)th : NULL;
+  if (st->hb_ctx) {
+    prev = st->hb_ctx;
+    SetEvent(prev->stop_event);
+    if (prev->tid == GetCurrentThreadId()) {
+      prev->detached = 1;
+      prev = NULL;
+    } else {
+      prev->detached = 0;
+    }
+  }
+  st->hb_ctx = ctx;
   LeaveCriticalSection(&st->hb_mu);
+
+  ResumeThread(ctx->thread_handle);
+
+  if (prev) {
+    WaitForSingleObject(prev->thread_handle, INFINITE);
+    CloseHandle(prev->thread_handle);
+    CloseHandle(prev->stop_event);
+    free(prev);
+  }
 }
 
 void mixrauth_stop_heartbeat(void) {
-  SdkState* st = state_get();
-  HANDLE    th = NULL;
-  HANDLE    ev = NULL;
-  DWORD     tid = 0;
+  SdkState*     st = state_get();
+  HeartbeatCtx* ctx = NULL;
 
   EnterCriticalSection(&st->hb_mu);
-  if (st->hb_stop_event) SetEvent(st->hb_stop_event);
-  tid = st->hb_tid;
-  if (tid != GetCurrentThreadId()) {
-    th = st->hb_thread;
-    ev = st->hb_stop_event;
-    st->hb_thread = NULL;
-    st->hb_stop_event = NULL;
-    st->hb_tid = 0;
+  if (st->hb_ctx) {
+    ctx = st->hb_ctx;
+    SetEvent(ctx->stop_event);
+    st->hb_ctx = NULL;
+    if (ctx->tid == GetCurrentThreadId()) {
+      /* 在心跳回调线程内部自停：标记 detached，待线程返回前自行回收句柄，避免死锁与泄漏 */
+      ctx->detached = 1;
+      ctx = NULL;
+    } else {
+      ctx->detached = 0;
+    }
   }
   LeaveCriticalSection(&st->hb_mu);
 
-  if (th) {
-    WaitForSingleObject(th, INFINITE);
-    CloseHandle(th);
+  if (ctx) {
+    WaitForSingleObject(ctx->thread_handle, INFINITE);
+    CloseHandle(ctx->thread_handle);
+    CloseHandle(ctx->stop_event);
+    free(ctx);
   }
-  if (ev) CloseHandle(ev);
 }
 
 int mixrauth_query(const char* card_key, MixrCardInfo* out_card) {
@@ -1857,10 +2092,13 @@ int mixrauth_query(const char* card_key, MixrCardInfo* out_card) {
   LeaveCriticalSection(&st->mu);
 
   db_init(&body);
-  db_append_ch(&body, '{');
-  jb_field_str(&body, &first, "card_key", card_key);
-  if (hwid[0]) jb_field_str(&body, &first, "hwid", hwid);
-  db_append_ch(&body, '}');
+  if (!db_append_ch(&body, '{') ||
+      !jb_field_str(&body, &first, "card_key", card_key) ||
+      (hwid[0] && !jb_field_str(&body, &first, "hwid", hwid)) ||
+      !db_append_ch(&body, '}')) {
+    db_free(&body);
+    return set_last(MIXRAUTH_ERR_BUFFER, "构造查卡请求失败（内存不足）");
+  }
 
   code = post_signed("/api/v1/query", body.data, 0, &data);
   db_free(&body);
@@ -1905,6 +2143,7 @@ int mixrauth_unbind(const char* card_key, MixrUnbindInfo* out_unbind) {
   JsonVal*       data = NULL;
   int            code;
   MixrUnbindInfo u;
+  int            was_current = 0;
 
   if (!card_key || !card_key[0]) {
     return set_last(MIXRAUTH_BAD_REQUEST, "请输入卡密");
@@ -1915,10 +2154,13 @@ int mixrauth_unbind(const char* card_key, MixrUnbindInfo* out_unbind) {
   LeaveCriticalSection(&st->mu);
 
   db_init(&body);
-  db_append_ch(&body, '{');
-  jb_field_str(&body, &first, "card_key", card_key);
-  jb_field_str(&body, &first, "hwid", hwid);
-  db_append_ch(&body, '}');
+  if (!db_append_ch(&body, '{') ||
+      !jb_field_str(&body, &first, "card_key", card_key) ||
+      !jb_field_str(&body, &first, "hwid", hwid) ||
+      !db_append_ch(&body, '}')) {
+    db_free(&body);
+    return set_last(MIXRAUTH_ERR_BUFFER, "构造解绑请求失败（内存不足）");
+  }
 
   code = post_signed("/api/v1/unbind", body.data, 0, &data);
   db_free(&body);
@@ -1937,6 +2179,25 @@ int mixrauth_unbind(const char* card_key, MixrUnbindInfo* out_unbind) {
   u.remaining_seconds = json_is_null(json_get(data, "remaining_seconds")) ? -1 : json_i64(json_get(data, "remaining_seconds"), -1);
   json_free(data);
 
+  /* 若解绑的正是当前已登录卡密，服务端已踢出会话，本地同步停心跳并清理登录态 */
+  EnterCriticalSection(&st->mu);
+  if (st->logged_in && !st->session.is_trial && strcmp(st->session.card_key, card_key) == 0) {
+    was_current = 1;
+  }
+  LeaveCriticalSection(&st->mu);
+
+  if (was_current) {
+    mixrauth_stop_heartbeat();
+    EnterCriticalSection(&st->mu);
+    if (st->logged_in && !st->session.is_trial && strcmp(st->session.card_key, card_key) == 0) {
+      st->logged_in = 0;
+      memset(&st->session, 0, sizeof(st->session));
+      st->session.heartbeat_interval = st->app_info.heartbeat_interval > 0 ? st->app_info.heartbeat_interval : 30;
+      state_clear_vars_locked(st);
+    }
+    LeaveCriticalSection(&st->mu);
+  }
+
   if (out_unbind) *out_unbind = u;
   return MIXRAUTH_OK;
 }
@@ -1954,9 +2215,12 @@ int mixrauth_check_update(MixrUpdateInfo* out_update) {
   LeaveCriticalSection(&st->mu);
 
   db_init(&body);
-  db_append_ch(&body, '{');
-  jb_field_str(&body, &first, "version", version);
-  db_append_ch(&body, '}');
+  if (!db_append_ch(&body, '{') ||
+      !jb_field_str(&body, &first, "version", version) ||
+      !db_append_ch(&body, '}')) {
+    db_free(&body);
+    return set_last(MIXRAUTH_ERR_BUFFER, "构造检查更新请求失败（内存不足）");
+  }
 
   code = post_signed("/api/v1/check-update", body.data, 0, &data);
   db_free(&body);
@@ -2052,11 +2316,18 @@ int mixrauth_consume_points(int64_t amount, const char* reason, int64_t* out_poi
   int       code;
   int64_t   pts;
 
+  if (amount <= 0) {
+    return set_last(MIXRAUTH_BAD_REQUEST, "扣除点数 amount 必须大于 0");
+  }
+
   db_init(&body);
-  db_append_ch(&body, '{');
-  jb_field_i64(&body, &first, "amount", amount);
-  if (reason && reason[0]) jb_field_str(&body, &first, "reason", reason);
-  db_append_ch(&body, '}');
+  if (!db_append_ch(&body, '{') ||
+      !jb_field_i64(&body, &first, "amount", amount) ||
+      (reason && reason[0] && !jb_field_str(&body, &first, "reason", reason)) ||
+      !db_append_ch(&body, '}')) {
+    db_free(&body);
+    return set_last(MIXRAUTH_ERR_BUFFER, "构造扣点请求失败（内存不足）");
+  }
 
   code = post_signed("/api/v1/consume-points", body.data, 1, &data);
   db_free(&body);
@@ -2083,16 +2354,33 @@ int mixrauth_call(const char* func_name, const char* params_json, char* out_json
   JsonVal*       data = NULL;
   int            code;
   const JsonVal* pts;
+  const char*    raw_params;
 
   if (!func_name || !func_name[0]) {
     return set_last(MIXRAUTH_BAD_REQUEST, "缺少云函数名");
   }
+  if (out_json && out_size == 0) {
+    return set_last(MIXRAUTH_ERR_BUFFER, "输出缓冲区长度不能为 0");
+  }
+
+  raw_params = (params_json && params_json[0]) ? params_json : "{}";
+  if (params_json && params_json[0]) {
+    JsonVal* chk = json_parse(params_json, strlen(params_json));
+    if (!chk || chk->type != JSON_OBJECT) {
+      json_free(chk);
+      return set_last(MIXRAUTH_BAD_REQUEST, "params_json 必须是合法的 JSON 对象");
+    }
+    json_free(chk);
+  }
 
   db_init(&body);
-  db_append_ch(&body, '{');
-  jb_field_str(&body, &first, "name", func_name);
-  jb_field_raw(&body, &first, "params", (params_json && params_json[0]) ? params_json : "{}");
-  db_append_ch(&body, '}');
+  if (!db_append_ch(&body, '{') ||
+      !jb_field_str(&body, &first, "name", func_name) ||
+      !jb_field_raw(&body, &first, "params", raw_params) ||
+      !db_append_ch(&body, '}')) {
+    db_free(&body);
+    return set_last(MIXRAUTH_ERR_BUFFER, "构造云函数请求失败（内存不足）");
+  }
 
   code = post_signed("/api/v1/call", body.data, 1, &data);
   db_free(&body);
@@ -2109,14 +2397,28 @@ int mixrauth_call(const char* func_name, const char* params_json, char* out_json
     LeaveCriticalSection(&st->mu);
   }
 
-  if (out_json && out_size > 0) {
-    DynBuf dumped;
+  if (out_json) {
+    DynBuf      dumped;
+    const char* res_str;
+    size_t      need;
     db_init(&dumped);
-    if (json_dump_into(&dumped, json_get(data, "result"))) {
-      copy_str(out_json, out_size, dumped.data ? dumped.data : "null");
-    } else {
-      copy_str(out_json, out_size, "null");
+    if (!json_dump_into(&dumped, json_get(data, "result"))) {
+      db_free(&dumped);
+      json_free(data);
+      out_json[0] = '\0';
+      return set_last(MIXRAUTH_ERR_BUFFER, "序列化云函数结果失败（内存不足）");
     }
+    res_str = dumped.data ? dumped.data : "null";
+    need = strlen(res_str) + 1;
+    if (need > out_size) {
+      char err_msg[128];
+      out_json[0] = '\0';
+      snprintf(err_msg, sizeof(err_msg), "云函数返回缓冲区不足（需要 %zu 字节，当前 %zu 字节）", need, out_size);
+      db_free(&dumped);
+      json_free(data);
+      return set_last(MIXRAUTH_ERR_BUFFER, err_msg);
+    }
+    memcpy(out_json, res_str, need);
     db_free(&dumped);
   }
   json_free(data);
@@ -2131,11 +2433,14 @@ int mixrauth_card_data_set(const char* key, const char* value) {
 
   if (!key || !key[0]) return set_last(MIXRAUTH_BAD_REQUEST, "缺少数据键名 key");
   db_init(&body);
-  db_append_ch(&body, '{');
-  jb_field_str(&body, &first, "op", "set");
-  jb_field_str(&body, &first, "key", key);
-  jb_field_str(&body, &first, "value", value ? value : "");
-  db_append_ch(&body, '}');
+  if (!db_append_ch(&body, '{') ||
+      !jb_field_str(&body, &first, "op", "set") ||
+      !jb_field_str(&body, &first, "key", key) ||
+      !jb_field_str(&body, &first, "value", value ? value : "") ||
+      !db_append_ch(&body, '}')) {
+    db_free(&body);
+    return set_last(MIXRAUTH_ERR_BUFFER, "构造写入数据请求失败（内存不足）");
+  }
 
   code = post_signed("/api/v1/card-data", body.data, 1, &data);
   db_free(&body);
@@ -2143,21 +2448,32 @@ int mixrauth_card_data_set(const char* key, const char* value) {
   return code;
 }
 
-int mixrauth_card_data_get(const char* key, char* out_val, size_t val_size) {
+int mixrauth_card_data_get(const char* key, char* out_val, size_t val_size, int* out_exists) {
   DynBuf         body;
   int            first = 1;
   JsonVal*       data = NULL;
   int            code;
+  const JsonVal* ex_node;
+  const JsonVal* v;
   const JsonVal* kv_obj;
+  int            exists = 0;
+  const char*    val_str = "";
 
+  if (out_exists) *out_exists = 0;
   if (!key || !key[0]) return set_last(MIXRAUTH_BAD_REQUEST, "缺少数据键名 key");
-  if (out_val && val_size > 0) out_val[0] = '\0';
+  if (out_val && val_size == 0) {
+    return set_last(MIXRAUTH_ERR_BUFFER, "输出缓冲区长度不能为 0");
+  }
+  if (out_val) out_val[0] = '\0';
 
   db_init(&body);
-  db_append_ch(&body, '{');
-  jb_field_str(&body, &first, "op", "get");
-  jb_field_str(&body, &first, "key", key);
-  db_append_ch(&body, '}');
+  if (!db_append_ch(&body, '{') ||
+      !jb_field_str(&body, &first, "op", "get") ||
+      !jb_field_str(&body, &first, "key", key) ||
+      !db_append_ch(&body, '}')) {
+    db_free(&body);
+    return set_last(MIXRAUTH_ERR_BUFFER, "构造读取数据请求失败（内存不足）");
+  }
 
   code = post_signed("/api/v1/card-data", body.data, 1, &data);
   db_free(&body);
@@ -2166,14 +2482,37 @@ int mixrauth_card_data_get(const char* key, char* out_val, size_t val_size) {
     return code;
   }
 
-  if (out_val && val_size > 0) {
-    const JsonVal* v = json_get(data, "value");
+  v = json_get(data, "value");
+  ex_node = json_get(data, "exists");
+  if (!json_is_null(ex_node)) {
+    exists = json_bool(ex_node, 0);
+  } else if (!json_is_null(v)) {
+    exists = 1;
+  } else {
+    kv_obj = json_get(data, "data");
+    exists = (json_get(kv_obj, key) != NULL) ? 1 : 0;
+  }
+
+  if (exists) {
     if (!json_is_null(v)) {
-      copy_str(out_val, val_size, json_str(v, ""));
+      val_str = json_str(v, "");
     } else {
       kv_obj = json_get(data, "data");
-      copy_str(out_val, val_size, json_str(json_get(kv_obj, key), ""));
+      val_str = json_str(json_get(kv_obj, key), "");
     }
+  }
+  if (out_exists) *out_exists = exists;
+
+  if (out_val) {
+    size_t need = strlen(val_str) + 1;
+    if (need > val_size) {
+      char err_msg[128];
+      out_val[0] = '\0';
+      snprintf(err_msg, sizeof(err_msg), "云数据输出缓冲区不足（需要 %zu 字节，当前 %zu 字节）", need, val_size);
+      json_free(data);
+      return set_last(MIXRAUTH_ERR_BUFFER, err_msg);
+    }
+    memcpy(out_val, val_str, need);
   }
   json_free(data);
   return MIXRAUTH_OK;
@@ -2187,10 +2526,13 @@ int mixrauth_card_data_del(const char* key) {
 
   if (!key || !key[0]) return set_last(MIXRAUTH_BAD_REQUEST, "缺少数据键名 key");
   db_init(&body);
-  db_append_ch(&body, '{');
-  jb_field_str(&body, &first, "op", "del");
-  jb_field_str(&body, &first, "key", key);
-  db_append_ch(&body, '}');
+  if (!db_append_ch(&body, '{') ||
+      !jb_field_str(&body, &first, "op", "del") ||
+      !jb_field_str(&body, &first, "key", key) ||
+      !db_append_ch(&body, '}')) {
+    db_free(&body);
+    return set_last(MIXRAUTH_ERR_BUFFER, "构造删除数据请求失败（内存不足）");
+  }
 
   code = post_signed("/api/v1/card-data", body.data, 1, &data);
   db_free(&body);
@@ -2247,16 +2589,19 @@ int mixrauth_download_file(
     const char*          expected_md5,
     MixrProgressCallback on_progress,
     void*                userdata) {
-  SdkState* st = state_get();
-  wchar_t*  wpath;
-  HANDLE    hf;
-  int       timeout_ms;
-  char      srv_md5[64];
-  char      err[256];
-  char      want[64];
-  char      actual[33];
+  SdkState*       st = state_get();
+  HttpSessionRef* sess_ref = NULL;
+  wchar_t*        wpath;
+  HANDLE          hf;
+  int             timeout_ms;
+  char            srv_md5[64];
+  char            err[256];
+  char            want[64];
+  char            actual[33];
 
-  if (!url || !save_path) return set_last(MIXRAUTH_BAD_REQUEST, "参数不能为空");
+  if (!url || !url[0] || !save_path || !save_path[0]) {
+    return set_last(MIXRAUTH_BAD_REQUEST, "下载地址与保存路径不能为空");
+  }
   wpath = utf8_to_wide(save_path);
   if (!wpath) return set_last(MIXRAUTH_ERR_IO, "路径编码失败");
   hf = CreateFileW(wpath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -2269,12 +2614,22 @@ int mixrauth_download_file(
   timeout_ms = st->timeout_ms > 0 ? st->timeout_ms : 15000;
   LeaveCriticalSection(&st->mu);
 
-  if (!http_download_stream(url, timeout_ms, file_sink, hf, on_progress, userdata, srv_md5, err)) {
+  sess_ref = http_session_acquire(st);
+  if (!sess_ref) {
+    CloseHandle(hf);
+    DeleteFileW(wpath);
+    free(wpath);
+    return set_last(MIXRAUTH_ERR_NETWORK, "初始化 WinHTTP 会话失败");
+  }
+
+  if (!http_download_stream(sess_ref->handle, url, timeout_ms, file_sink, hf, on_progress, userdata, srv_md5, err)) {
+    http_session_release(sess_ref);
     CloseHandle(hf);
     DeleteFileW(wpath);
     free(wpath);
     return set_last(MIXRAUTH_ERR_NETWORK, err);
   }
+  http_session_release(sess_ref);
   CloseHandle(hf);
 
   copy_str(want, sizeof(want), (expected_md5 && expected_md5[0]) ? expected_md5 : srv_md5);
@@ -2297,15 +2652,18 @@ int mixrauth_download_mem(
     const char*          expected_md5,
     MixrProgressCallback on_progress,
     void*                userdata) {
-  SdkState* st = state_get();
-  DynBuf    buf;
-  int       timeout_ms;
-  char      srv_md5[64];
-  char      err[256];
-  char      want[64];
-  char      actual[33];
+  SdkState*       st = state_get();
+  HttpSessionRef* sess_ref = NULL;
+  DynBuf          buf;
+  int             timeout_ms;
+  char            srv_md5[64];
+  char            err[256];
+  char            want[64];
+  char            actual[33];
 
-  if (!url || !out_data || !out_len) return set_last(MIXRAUTH_BAD_REQUEST, "参数不能为空");
+  if (!url || !url[0] || !out_data || !out_len) {
+    return set_last(MIXRAUTH_BAD_REQUEST, "参数不能为空");
+  }
   *out_data = NULL;
   *out_len = 0;
 
@@ -2313,11 +2671,18 @@ int mixrauth_download_mem(
   timeout_ms = st->timeout_ms > 0 ? st->timeout_ms : 15000;
   LeaveCriticalSection(&st->mu);
 
+  sess_ref = http_session_acquire(st);
+  if (!sess_ref) {
+    return set_last(MIXRAUTH_ERR_NETWORK, "初始化 WinHTTP 会话失败");
+  }
+
   db_init(&buf);
-  if (!http_download_stream(url, timeout_ms, mem_sink, &buf, on_progress, userdata, srv_md5, err)) {
+  if (!http_download_stream(sess_ref->handle, url, timeout_ms, mem_sink, &buf, on_progress, userdata, srv_md5, err)) {
+    http_session_release(sess_ref);
     db_free(&buf);
     return set_last(MIXRAUTH_ERR_NETWORK, err);
   }
+  http_session_release(sess_ref);
 
   copy_str(want, sizeof(want), (expected_md5 && expected_md5[0]) ? expected_md5 : srv_md5);
   to_lower_ascii(want);
@@ -2328,6 +2693,11 @@ int mixrauth_download_mem(
     }
   }
 
+  /* 即使是 0 字节文件也分配 1 字节返回非 NULL 指针，避免调用方误判 */
+  if (!buf.data) {
+    buf.data = (char*)calloc(1, 1);
+    if (!buf.data) return set_last(MIXRAUTH_ERR_BUFFER, "内存不足");
+  }
   *out_data = (uint8_t*)buf.data;
   *out_len = buf.len;
   return set_last(MIXRAUTH_OK, "下载完成");
@@ -2344,14 +2714,17 @@ int mixrauth_download_resource(
   JsonVal*  tok = NULL;
   int       code;
   char      base[512];
-  char      url[768];
+  char      url[1024];
   char      md5[64];
 
   if (!name || !name[0]) return set_last(MIXRAUTH_BAD_REQUEST, "缺少资源名");
   db_init(&body);
-  db_append_ch(&body, '{');
-  jb_field_str(&body, &first, "name", name);
-  db_append_ch(&body, '}');
+  if (!db_append_ch(&body, '{') ||
+      !jb_field_str(&body, &first, "name", name) ||
+      !db_append_ch(&body, '}')) {
+    db_free(&body);
+    return set_last(MIXRAUTH_ERR_BUFFER, "构造资源请求失败（内存不足）");
+  }
 
   code = post_signed("/api/v1/resource-token", body.data, 1, &tok);
   db_free(&body);
@@ -2364,9 +2737,9 @@ int mixrauth_download_resource(
   copy_str(base, sizeof(base), st->server_url);
   LeaveCriticalSection(&st->mu);
 
-  if (!join_url(base, json_str(json_get(tok, "url"), ""), url, sizeof(url))) {
+  if (!resolve_download_url(base, json_str(json_get(tok, "url"), ""), url, sizeof(url))) {
     json_free(tok);
-    return set_last(MIXRAUTH_BAD_REQUEST, "下载地址过长");
+    return set_last(MIXRAUTH_BAD_REQUEST, "下载地址无效或过长");
   }
   copy_str(md5, sizeof(md5), json_str(json_get(tok, "md5"), ""));
   json_free(tok);
@@ -2385,14 +2758,17 @@ int mixrauth_download_resource_mem(
   JsonVal*  tok = NULL;
   int       code;
   char      base[512];
-  char      url[768];
+  char      url[1024];
   char      md5[64];
 
   if (!name || !name[0]) return set_last(MIXRAUTH_BAD_REQUEST, "缺少资源名");
   db_init(&body);
-  db_append_ch(&body, '{');
-  jb_field_str(&body, &first, "name", name);
-  db_append_ch(&body, '}');
+  if (!db_append_ch(&body, '{') ||
+      !jb_field_str(&body, &first, "name", name) ||
+      !db_append_ch(&body, '}')) {
+    db_free(&body);
+    return set_last(MIXRAUTH_ERR_BUFFER, "构造资源请求失败（内存不足）");
+  }
 
   code = post_signed("/api/v1/resource-token", body.data, 1, &tok);
   db_free(&body);
@@ -2405,9 +2781,9 @@ int mixrauth_download_resource_mem(
   copy_str(base, sizeof(base), st->server_url);
   LeaveCriticalSection(&st->mu);
 
-  if (!join_url(base, json_str(json_get(tok, "url"), ""), url, sizeof(url))) {
+  if (!resolve_download_url(base, json_str(json_get(tok, "url"), ""), url, sizeof(url))) {
     json_free(tok);
-    return set_last(MIXRAUTH_BAD_REQUEST, "下载地址过长");
+    return set_last(MIXRAUTH_BAD_REQUEST, "下载地址无效或过长");
   }
   copy_str(md5, sizeof(md5), json_str(json_get(tok, "md5"), ""));
   json_free(tok);
@@ -2425,12 +2801,15 @@ int mixrauth_report(const char* type, const char* reason, const char* detail, in
   int      code;
 
   db_init(&body);
-  db_append_ch(&body, '{');
-  jb_field_str(&body, &first, "type", (type && type[0]) ? type : "warn");
-  jb_field_str(&body, &first, "reason", reason ? reason : "");
-  if (detail && detail[0]) jb_field_str(&body, &first, "detail", detail);
-  if (ban_card) jb_field_bool(&body, &first, "ban_card", 1);
-  db_append_ch(&body, '}');
+  if (!db_append_ch(&body, '{') ||
+      !jb_field_str(&body, &first, "type", (type && type[0]) ? type : "warn") ||
+      !jb_field_str(&body, &first, "reason", reason ? reason : "") ||
+      (detail && detail[0] && !jb_field_str(&body, &first, "detail", detail)) ||
+      (ban_card && !jb_field_bool(&body, &first, "ban_card", 1)) ||
+      !db_append_ch(&body, '}')) {
+    db_free(&body);
+    return set_last(MIXRAUTH_ERR_BUFFER, "构造风控上报请求失败（内存不足）");
+  }
 
   code = post_signed("/api/v1/report", body.data, 1, &data);
   db_free(&body);
@@ -2497,19 +2876,39 @@ const char* mixrauth_format_time(int64_t ms_timestamp, char* out_buf, size_t buf
 }
 
 int mixrauth_file_sha256(const char* path, char out_hex[65]) {
+  if (!out_hex) return 0;
   out_hex[0] = '\0';
+  if (!path || !path[0]) return 0;
   return cng_hash_file(BCRYPT_SHA256_ALGORITHM, path, out_hex, 65);
 }
 
 int mixrauth_self_sha256(char out_hex[65]) {
-  wchar_t wbuf[MAX_PATH];
-  DWORD   n;
-  char*   u8;
-  int     ok;
+  DWORD    cap = 512;
+  wchar_t* wbuf = NULL;
+  char*    u8 = NULL;
+  int      ok = 0;
+
+  if (!out_hex) return 0;
   out_hex[0] = '\0';
-  n = GetModuleFileNameW(NULL, wbuf, MAX_PATH);
-  if (n == 0 || n >= MAX_PATH) return 0;
+
+  while (cap <= 32768u) {
+    DWORD n;
+    wbuf = (wchar_t*)malloc((size_t)cap * sizeof(wchar_t));
+    if (!wbuf) return 0;
+    n = GetModuleFileNameW(NULL, wbuf, cap);
+    if (n == 0) {
+      free(wbuf);
+      return 0;
+    }
+    if (n < cap) break;
+    free(wbuf);
+    wbuf = NULL;
+    cap *= 2;
+  }
+  if (!wbuf) return 0;
+
   u8 = wide_to_utf8(wbuf);
+  free(wbuf);
   if (!u8) return 0;
   ok = mixrauth_file_sha256(u8, out_hex);
   free(u8);
@@ -2517,14 +2916,18 @@ int mixrauth_self_sha256(char out_hex[65]) {
 }
 
 int mixrauth_file_md5(const char* path, char out_hex[33]) {
+  if (!out_hex) return 0;
   out_hex[0] = '\0';
+  if (!path || !path[0]) return 0;
   return cng_hash_file(BCRYPT_MD5_ALGORITHM, path, out_hex, 33);
 }
 
 int mixrauth_bytes_md5(const uint8_t* data, size_t len, char out_hex[33]) {
   uint8_t digest[16];
   DWORD   dlen = 0;
+  if (!out_hex) return 0;
   out_hex[0] = '\0';
+  if (len > 0 && !data) return 0;
   if (!cng_hash(BCRYPT_MD5_ALGORITHM, data, len, digest, sizeof(digest), &dlen) || dlen != 16) return 0;
   bytes_to_hex(digest, 16, out_hex);
   return 1;

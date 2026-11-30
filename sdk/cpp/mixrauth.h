@@ -69,8 +69,8 @@ typedef enum MixrCode {
 
 /* ==================== 数据结构 ==================== */
 
-/** MixrAppInfo 中单次最多携带的公告条数 */
-#define MIXRAUTH_MAX_ANNOUNCEMENTS 16
+/** MixrAppInfo 中单次最多携带的公告条数（超出部分可调用 mixrauth_announcements 拉取） */
+#define MIXRAUTH_MAX_ANNOUNCEMENTS 6
 
 /**
  * 高级初始化配置（传给 mixrauth_init_ex）。
@@ -79,7 +79,7 @@ typedef enum MixrCode {
 typedef struct MixrConfig {
   const char* server_url;       /* [必填] 服务端根地址，如 "https://auth.mixrnet.com"（末尾无需斜杠） */
   const char* app_id;           /* [必填] 应用标识，如 "demo" */
-  const char* sign_pub;         /* [必填] 该应用的 ECDSA P-256 Base64 验签公钥（从管理后台复制） */
+  const char* sign_pub;         /* [必填] 该应用的 ECDSA P-256 Base64 验签公钥（65 字节非压缩格式，不可为空） */
   const char* sign_pub_backup;  /* [可选] 密钥无停机轮换过渡期备用公钥；不用时传 NULL */
   const char* version;          /* [可选] 当前客户端版本号，如 "1.0.0"；传 NULL 默认 "1.0.0" */
   const char* hwid;             /* [必填] 机器码，由开发者按自身策略自行采集后传入，不可为空 */
@@ -93,7 +93,7 @@ typedef struct MixrUpdateInfo {
   char min_version[32];         /* 最低允许登录的版本号（为空表示不限制） */
   int  force_update;            /* 是否强制更新：1=是，0=否 */
   char update_url[512];         /* 新版本下载地址 */
-  char update_notes[1024];      /* 更新日志说明 */
+  char update_notes[512];       /* 更新日志说明 */
   char update_md5[64];          /* 更新包 MD5 校验值（可能为空） */
   int  has_update;              /* 当前客户端版本是否低于 latest_version：1=有更新，0=已是最新 */
 } MixrUpdateInfo;
@@ -102,7 +102,7 @@ typedef struct MixrUpdateInfo {
 typedef struct MixrAnnouncement {
   int64_t id;                   /* 公告唯一 ID */
   char    title[128];           /* 公告标题 */
-  char    content[1024];        /* 公告正文内容 */
+  char    content[512];         /* 公告正文内容 */
   char    type[16];             /* 展示类型："info" 普通 | "warning" 警告 | "popup" 弹窗 */
 } MixrAnnouncement;
 
@@ -210,8 +210,8 @@ typedef void (*MixrProgressCallback)(int64_t downloaded, int64_t total, void* us
 typedef void (*MixrInvalidCallback)(int code, const char* msg, void* userdata);
 
 /**
- * 后台每次心跳完成后的回调（运行在后台心跳线程中，包含成功与网络临时波动）。
- * @param code     本次心跳返回码（MIXRAUTH_OK 表示成功，MIXRAUTH_ERR_NETWORK 表示网络波动等待下次重试）
+ * 后台每次心跳完成后的回调（运行在后台心跳线程中，包含成功与网络/限流临时波动）。
+ * @param code     本次心跳返回码（MIXRAUTH_OK 表示成功，MIXRAUTH_ERR_NETWORK / MIXRAUTH_RATE_LIMIT 表示临时波动等待下次重试）
  * @param msg      本次心跳状态文案
  * @param session  仅当 code == MIXRAUTH_OK 时非 NULL，指向最新会话快照（回调结束后失效，如需保存请自行拷贝）
  * @param userdata 调用 mixrauth_start_heartbeat 时传入的自定义指针
@@ -222,9 +222,10 @@ typedef void (*MixrHeartbeatCallback)(int code, const char* msg, const MixrSessi
 
 /**
  * 初始化 SDK 并向服务端拉取当前应用的公共策略（无状态，不依赖登录）。
+ * 强制校验 sign_pub 格式与响应 ECDSA P-256 签名；若初始化失败，不会破坏此前已成功的初始化或登录状态。
  * @param server_url 服务端根地址，如 "https://auth.mixrnet.com"
  * @param app_id     应用标识，如 "demo"
- * @param sign_pub   该应用的 ECDSA P-256 Base64 验签公钥
+ * @param sign_pub   该应用的 ECDSA P-256 Base64 验签公钥（必填，不可为空）
  * @param version    客户端当前版本号，如 "1.0.0"（传 NULL 默认 "1.0.0"）
  * @param hwid       机器码，由开发者自行采集后传入（不可为 NULL 或空串）
  * @param out_info   [可选] 接收应用公共配置（品牌名、状态、心跳间隔、解绑扣时、试用、更新与公告），不需要可传 NULL
@@ -245,6 +246,13 @@ int mixrauth_init(
  * @return MIXRAUTH_OK (0) 表示成功，非 0 表示失败
  */
 int mixrauth_init_ex(const MixrConfig* cfg, MixrAppInfo* out_info);
+
+/**
+ * 清理 SDK 内部所有运行时资源（停止并回收后台心跳线程、关闭复用的 WinHTTP 会话、释放远程变量缓存并重置状态）。
+ * 适用于程序退出前或 DLL 卸载前（请勿在 DllMain 加载器锁内或心跳回调线程内部调用）。
+ * 清理后如需再次使用，重新调用 mixrauth_init(...) 即可。
+ */
+void mixrauth_cleanup(void);
 
 /** 获取当前线程最近一次接口调用的返回码（线程独立，互不干扰） */
 int mixrauth_last_code(void);
@@ -339,6 +347,7 @@ int mixrauth_query(const char* card_key, MixrCardInfo* out_card);
 
 /**
  * 对指定卡密执行自助解绑（无需先登录；超过免费次数按应用规则扣除时长并踢出旧设备会话）。
+ * 若解绑的正是当前已登录卡密，解绑成功后会自动停止后台心跳并清理本地登录态。
  * @param card_key   要解绑的卡密
  * @param out_unbind [可选] 接收解绑结果（是否免费、实扣小时数、剩余免费次数等），可传 NULL
  * @return MIXRAUTH_OK (0) 表示成功；可通过 mixrauth_last_msg() 直接获取扣时结果文案
@@ -402,10 +411,10 @@ int mixrauth_consume_points(int64_t amount, const char* reason, int64_t* out_poi
 /**
  * 调用服务端部署的 JS 云函数（核心逻辑运行在服务端隔离沙箱中，若收费云函数执行报错会自动退点）。
  * @param func_name   云函数名称（如 "add_fn"）
- * @param params_json [可选] JSON 对象参数字符串（如 "{\"a\":18,\"b\":24}"）；传 NULL 或空串表示 "{}"
+ * @param params_json [可选] 合法 JSON 对象参数字符串（如 "{\"a\":18,\"b\":24}"）；传 NULL 或空串表示 "{}"
  * @param out_json    [可选] 接收云函数返回值 result 的 JSON 字符串，可传 NULL
- * @param out_size    out_json 缓冲区长度
- * @return MIXRAUTH_OK (0) 表示执行成功
+ * @param out_size    out_json 缓冲区长度（若返回值超出该长度，将返回 MIXRAUTH_ERR_BUFFER 并清空 out_json）
+ * @return MIXRAUTH_OK (0) 表示执行成功；缓冲区不足返回 MIXRAUTH_ERR_BUFFER
  */
 int mixrauth_call(const char* func_name, const char* params_json, char* out_json, size_t out_size);
 
@@ -418,13 +427,14 @@ int mixrauth_call(const char* func_name, const char* params_json, char* out_json
 int mixrauth_card_data_set(const char* key, const char* value);
 
 /**
- * 读取当前卡密的云端 KV 配置。
- * @param key      数据键名
- * @param out_val  接收数据值的缓冲区（键不存在时写入空串 ""）
- * @param val_size 缓冲区字节长度
- * @return MIXRAUTH_OK (0) 表示请求成功
+ * 读取当前卡密的云端 KV 配置（可区分「键不存在」与「值为空字符串 ""」）。
+ * @param key        数据键名
+ * @param out_val    [可选] 接收数据值的缓冲区（可传 NULL 仅检测存在性；键不存在时写入 ""；长度不足返回 MIXRAUTH_ERR_BUFFER）
+ * @param val_size   out_val 缓冲区字节长度
+ * @param out_exists [可选] 返回键是否存在：1=存在，0=不存在（不需要可传 NULL）
+ * @return MIXRAUTH_OK (0) 表示请求成功；缓冲区不足返回 MIXRAUTH_ERR_BUFFER
  */
-int mixrauth_card_data_get(const char* key, char* out_val, size_t val_size);
+int mixrauth_card_data_get(const char* key, char* out_val, size_t val_size, int* out_exists);
 
 /**
  * 删除当前卡密的指定云端 KV 配置（若后台将该键设为锁定，则客户端不可删除）。

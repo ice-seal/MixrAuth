@@ -85,8 +85,8 @@ static void print_heartbeat(int code, const char* msg, const MixrSession* sess) 
       g_last_vars_version = sess->vars_version;
       print_vars();
     }
-  } else if (code == MIXRAUTH_ERR_NETWORK) {
-    printf("[%s] 心跳网络异常: %s\n", clock_str, msg);
+  } else if (code == MIXRAUTH_ERR_NETWORK || code == MIXRAUTH_RATE_LIMIT) {
+    printf("[%s] 心跳暂时异常: %s\n", clock_str, msg);
   }
   LeaveCriticalSection(&g_io_mu);
 }
@@ -189,9 +189,11 @@ int main(void) {
     printf("  quote   : %s\n", buf1);
     printf("  剩余点数: %lld\n", (long long)cur.points);
   }
-  if (mixrauth_card_data_set("last_preset", "fast_mode") == MIXRAUTH_OK &&
-      mixrauth_card_data_get("last_preset", buf1, sizeof(buf1)) == MIXRAUTH_OK) {
-    printf("  云数据  : last_preset = %s\n", buf1);
+  if (mixrauth_card_data_set("last_preset", "fast_mode") == MIXRAUTH_OK) {
+    int exists = 0;
+    if (mixrauth_card_data_get("last_preset", buf1, sizeof(buf1), &exists) == MIXRAUTH_OK && exists) {
+      printf("  云数据  : last_preset = %s\n", buf1);
+    }
   }
   if (mixrauth_list_resources(resources, 16, &res_count) == MIXRAUTH_OK && res_count > 0) {
     uint8_t* bytes = NULL;
@@ -225,7 +227,7 @@ int main(void) {
       } else if (ch == 'h' || ch == 'H') {
         MixrSession hb;
         int         hrc = mixrauth_heartbeat(&hb);
-        if (hrc == MIXRAUTH_OK || hrc == MIXRAUTH_ERR_NETWORK) {
+        if (hrc == MIXRAUTH_OK || hrc == MIXRAUTH_ERR_NETWORK || hrc == MIXRAUTH_RATE_LIMIT) {
           print_heartbeat(hrc, mixrauth_last_msg(), hrc == MIXRAUTH_OK ? &hb : NULL);
         } else {
           on_session_invalid(hrc, mixrauth_last_msg(), NULL);
@@ -250,6 +252,7 @@ int main(void) {
     printf("\n%s\n", mixrauth_last_msg());
   }
 
+  mixrauth_cleanup();
   DeleteCriticalSection(&g_io_mu);
   return InterlockedCompareExchange(&g_invalidated, 0, 0) ? 2 : 0;
 }
