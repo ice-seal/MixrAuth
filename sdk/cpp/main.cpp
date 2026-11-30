@@ -68,14 +68,13 @@ int main() {
 
   // 1. 初始化 SDK：直接传入服务端地址、应用标识、公钥、版本号（第 5 参 hwid 留空时在 init 内自动采集本机指纹）
   title("1. 初始化应用配置（硬件指纹 / 心跳间隔 / 解绑扣时 / 试用 / 更新 / 公告）");
-  mixrauth::Client client;
-  auto init = client.init(kServerUrl, kAppId, kSignPub, "1.0.0");
+  auto init = mixrauth::init(kServerUrl, kAppId, kSignPub, "1.0.0");
   if (!init) {
     std::cout << "初始化失败 [" << init.code << "]: " << init.msg << "\n";
     return 1;
   }
   const auto& info = init.data;
-  std::cout << "本机硬件指纹 (HWID): " << info.hwid << "\n";
+  std::cout << init.msg << " | 本机硬件指纹 (HWID): " << info.hwid << "\n";
   std::cout << "品牌 / 应用: " << info.brand_name << " / " << info.app_name << " (" << info.app_id << ")"
             << " | 状态: " << info.status << (info.frozen ? " [已冻结]" : "") << "\n";
   if (info.status == "maintenance" && !info.maintenance_msg.empty()) {
@@ -92,11 +91,12 @@ int main() {
     std::cout << "  - [" << a.type << "] " << a.title << "\n";
   }
 
-  // 3. 查卡：登录/解绑前可先知道状态、免费解绑剩余次数以及下次解绑将扣多少小时
+  // 2. 查卡：登录/解绑前可先知道状态、剩余时间、免费解绑剩余次数以及下次解绑将扣多少小时
   title("2. 查询卡密状态与解绑扣时规则");
-  if (auto q = client.query(kCardKey)) {
+  if (auto q = mixrauth::query(kCardKey)) {
     std::cout << "卡种: " << q.data.card_type
               << " | 状态: " << q.data.status
+              << " | 剩余: " << q.data.remainingText()
               << " | 剩余点数: " << (q.data.has_points ? std::to_string(q.data.points) : "非点卡") << "\n";
     std::cout << "已解绑 " << q.data.unbind_count << "/" << q.data.max_unbinds
               << " | 本周期免费解绑剩余: " << q.data.free_unbinds_left
@@ -105,26 +105,27 @@ int main() {
     std::cout << "查卡失败 [" << q.code << "]: " << q.msg << "\n";
   }
 
-  // 4. 卡密登录（自动绑定本机硬件码并拉取远程变量）
+  // 3. 卡密登录（自动绑定本机硬件码并拉取远程变量）
   title("3. 卡密登录 & 远程变量");
-  auto login = client.login(kCardKey);
+  auto login = mixrauth::login(kCardKey);
   if (!login) {
     std::cout << "登录失败 [" << login.code << "]: " << login.msg << "\n";
     return 1;
   }
-  std::cout << "登录成功！卡种=" << login.data.card_type
-            << " | 剩余秒数=" << login.data.remaining_seconds
+  std::cout << login.msg << "！卡种=" << login.data.card_type
+            << " | 剩余=" << login.data.remainingText()
+            << " | 到期=" << login.data.expireText()
             << " | 心跳间隔=" << login.data.heartbeat_interval << "s\n";
-  std::cout << "远程变量 hello = " << client.var("hello", "(未配置)") << "\n";
-  std::cout << "远程变量 api_url = " << client.var("api_url", "(未配置)") << "\n";
+  std::cout << "远程变量 hello = " << mixrauth::var("hello", "(未配置)") << "\n";
+  std::cout << "远程变量 api_url = " << mixrauth::var("api_url", "(未配置)") << "\n";
 
-  // 5. 调用服务端云函数（核心算法放服务端，防止本地逆向）
+  // 4. 调用服务端云函数（核心算法放服务端，防止本地逆向）
   title("4. 调用云函数（免费 add_fn & 扣点 quote）");
   {
     mixrauth::Json args = mixrauth::Json::object();
     args["a"] = 18;
     args["b"] = 24;
-    if (auto r = client.call("add_fn", args)) {
+    if (auto r = mixrauth::call("add_fn", args)) {
       std::cout << "add_fn(18, 24) => " << r.data.dump() << "\n";
     } else {
       std::cout << "add_fn 失败 [" << r.code << "]: " << r.msg << "\n";
@@ -133,48 +134,48 @@ int main() {
   {
     mixrauth::Json args = mixrauth::Json::object();
     args["symbol"] = "MIXRAUTH";
-    if (auto r = client.call("quote", args)) {
+    if (auto r = mixrauth::call("quote", args)) {
       std::cout << "quote => " << r.data.dump()
-                << " | 剩余点数=" << client.session().points << "\n";
+                << " | 剩余点数=" << mixrauth::session().points << "\n";
     } else {
       std::cout << "quote 失败 [" << r.code << "]: " << r.msg << "\n";
     }
   }
 
-  // 6. 卡密云端 KV 存取（可用于跨设备同步用户配置）
+  // 5. 卡密云端 KV 存取（可用于跨设备同步用户配置）
   title("5. 卡密云端数据 KV");
-  if (client.setCardData("last_preset", "fast_mode")) {
-    if (auto kv = client.getCardData("last_preset")) {
+  if (mixrauth::setCardData("last_preset", "fast_mode")) {
+    if (auto kv = mixrauth::getCardData("last_preset")) {
       std::cout << "读取云端配置 last_preset = " << kv.data["last_preset"] << "\n";
     }
   }
 
-  // 7. 资源文件直读内存（自动校验 MD5，不落地磁盘）
+  // 6. 资源文件直读内存（自动校验 MD5，不落地磁盘）
   title("6. 资源文件内存加载");
-  if (auto list = client.listResources()) {
+  if (auto list = mixrauth::listResources()) {
     std::cout << "可下载资源数: " << list.data.size() << "\n";
     if (!list.data.empty()) {
       std::vector<uint8_t> bytes;
       const std::string& resName = list.data[0].name;
-      if (auto dl = client.downloadResourceToMemory(resName, bytes)) {
-        std::cout << "内存加载 [" << resName << "] 成功，字节数=" << bytes.size() << " (MD5 已校验)\n";
+      if (auto dl = mixrauth::downloadResourceToMemory(resName, bytes)) {
+        std::cout << "内存加载 [" << resName << "] " << dl.msg << "，字节数=" << bytes.size() << " (MD5 已校验)\n";
       } else {
         std::cout << "资源加载失败 [" << dl.code << "]: " << dl.msg << "\n";
       }
     }
   }
 
-  // 8. 环境安全检测
+  // 7. 环境安全检测
   title("7. 环境安全检测");
   std::string dbg = mixrauth::guard::checkAll();
   if (!dbg.empty()) {
     std::cout << "检测到调试器 (" << dbg << ")，上报风险事件...\n";
-    client.report("warn", dbg, "demo self-check", false);
+    mixrauth::report("warn", dbg, "demo self-check", false);
   } else {
     std::cout << "环境检测正常（未发现调试器）\n";
   }
 
-  // 9. 启动后台心跳保活循环（间隔由服务端下发，修改后台「应用管理 -> 设置」后下一跳自动动态生效）
+  // 8. 启动后台心跳保活循环（间隔由服务端下发，修改后台「应用管理 -> 设置」后下一跳自动动态生效）
   title("8. 持续在线心跳保活");
   std::atomic<int> beatCount{0};
   std::atomic<int> lastHbInterval{login.data.heartbeat_interval};
@@ -184,12 +185,12 @@ int main() {
     std::lock_guard<std::mutex> lk(g_io_mu);
     if (hb) {
       int n = ++beatCount;
-      std::cout << "[" << nowClock() << "] " << tag << " #" << n << " 成功"
+      std::cout << "[" << nowClock() << "] " << tag << " #" << n << " " << hb.msg
                 << " | 间隔=" << hb.data.heartbeat_interval << "s"
-                << " | 剩余秒数=" << hb.data.remaining_seconds
+                << " | 剩余=" << hb.data.remainingText()
                 << (hb.data.has_points ? (" | 剩余点数=" + std::to_string(hb.data.points)) : "")
                 << " | 变量版本=" << hb.data.vars_version
-                << " | 服务端时间=" << hb.data.server_time << "\n";
+                << " | 服务端时间=" << mixrauth::formatTime(hb.data.server_time) << "\n";
       int prevIv = lastHbInterval.exchange(hb.data.heartbeat_interval);
       if (hb.data.heartbeat_interval != prevIv) {
         std::cout << "  ↳ 检测到服务端心跳间隔变更（" << prevIv << "s -> " << hb.data.heartbeat_interval
@@ -212,7 +213,7 @@ int main() {
   std::cout << "现在可以打开管理后台「在线会话」查看本机在线记录，或测试踢下线 / 封禁 / 冻结 / 热更新远程变量。\n";
   std::cout << "快捷键：[h] 立即发送一次心跳  |  [v] 查看当前远程变量  |  [q / Esc / Ctrl+C] 主动下线并退出\n\n";
 
-  client.startHeartbeat(
+  mixrauth::startHeartbeat(
       [](int code, const std::string& msg) {
         std::lock_guard<std::mutex> lk(g_io_mu);
         std::cout << "\n[" << nowClock() << "] 会话已失效 [" << code << "]: " << msg << "\n";
@@ -233,7 +234,7 @@ int main() {
         g_running.store(false);
         break;
       } else if (ch == 'h' || ch == 'H') {
-        auto hb = client.heartbeat();
+        auto hb = mixrauth::heartbeat();
         if (hb || hb.code == mixrauth::ERR_NETWORK) {
           printHeartbeat(hb, "手动心跳");
         } else {
@@ -244,7 +245,7 @@ int main() {
           break;
         }
       } else if (ch == 'v' || ch == 'V') {
-        auto s = client.session();
+        auto s = mixrauth::session();
         std::lock_guard<std::mutex> lk(g_io_mu);
         std::cout << "[" << nowClock() << "] 当前远程变量 (v" << s.vars_version << "):\n";
         if (s.vars.empty()) {
@@ -260,11 +261,11 @@ int main() {
     std::this_thread::sleep_for(std::chrono::milliseconds(150));
   }
 
-  client.stopHeartbeat();
-  if (!g_invalidated.load() && client.isLoggedIn()) {
+  mixrauth::stopHeartbeat();
+  if (!g_invalidated.load() && mixrauth::isLoggedIn()) {
     title("9. 主动退出登录");
-    client.logout();
-    std::cout << "已安全下线，退出程序。\n";
+    auto lo = mixrauth::logout();
+    std::cout << lo.msg << "，退出程序。\n";
   }
   return g_invalidated.load() ? 2 : 0;
 }

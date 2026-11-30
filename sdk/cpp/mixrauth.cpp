@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <iomanip>
 #include <mutex>
@@ -853,9 +854,44 @@ std::string checkAll() {
 }
 }  // namespace guard
 
-// ======================== Client 实现 ========================
+// ======================== 本地格式化辅助 ========================
 
-struct Client::Impl {
+std::string formatDuration(int64_t seconds) {
+  if (seconds < 0) return "永久";
+  if (seconds == 0) return "已到期";
+  const int64_t days = seconds / 86400;
+  const int64_t hours = (seconds % 86400) / 3600;
+  const int64_t mins = (seconds % 3600) / 60;
+  if (days > 0) return hours > 0 ? (std::to_string(days) + "天 " + std::to_string(hours) + "小时") : (std::to_string(days) + "天");
+  if (hours > 0) return mins > 0 ? (std::to_string(hours) + "小时 " + std::to_string(mins) + "分") : (std::to_string(hours) + "小时");
+  if (mins > 0) return std::to_string(mins) + "分钟";
+  return std::to_string(seconds) + "秒";
+}
+
+std::string formatTime(int64_t ms_timestamp) {
+  if (ms_timestamp <= 0) return "永久";
+  std::time_t t = static_cast<std::time_t>(ms_timestamp / 1000);
+  std::tm tmBuf{};
+  if (localtime_s(&tmBuf, &t) != 0) return std::to_string(ms_timestamp);
+  char buf[32]{};
+  std::snprintf(
+      buf,
+      sizeof(buf),
+      "%04d-%02d-%02d %02d:%02d:%02d",
+      tmBuf.tm_year + 1900,
+      tmBuf.tm_mon + 1,
+      tmBuf.tm_mday,
+      tmBuf.tm_hour,
+      tmBuf.tm_min,
+      tmBuf.tm_sec);
+  return buf;
+}
+
+// ======================== 全局内部状态与函数式 API ========================
+
+namespace {
+
+struct SdkState {
   mutable std::mutex mu;
   Config cfg;
   std::string hwid;
@@ -870,11 +906,7 @@ struct Client::Impl {
   std::thread hb_thread;
   std::atomic<bool> hb_stop{true};
 
-  Impl() = default;
-
-  explicit Impl(Config c) { applyConfig(std::move(c)); }
-
-  ~Impl() { stopHeartbeat(); }
+  ~SdkState() { stopHeartbeat(); }
 
   void applyConfig(Config c) {
     stopHeartbeat();
@@ -915,7 +947,7 @@ struct Client::Impl {
     }
     if (c.server_url.empty() || c.app_id.empty()) {
       res.code = BAD_REQUEST;
-      res.msg = "请先调用 client.init(...) 初始化 SDK";
+      res.msg = "请先调用 mixrauth::init(...) 初始化 SDK";
       return res;
     }
 
@@ -967,11 +999,14 @@ struct Client::Impl {
   }
 };
 
-Client::Client() : impl_(std::make_unique<Impl>()) {}
-Client::Client(Config cfg) : impl_(std::make_unique<Impl>(std::move(cfg))) {}
-Client::~Client() = default;
+SdkState& state() {
+  static SdkState s;
+  return s;
+}
 
-Result<AppInfo> Client::init(
+}  // namespace
+
+Result<AppInfo> init(
     const std::string& server_url,
     const std::string& app_id,
     const std::string& sign_pub,
@@ -986,133 +1021,139 @@ Result<AppInfo> Client::init(
   return init(std::move(cfg));
 }
 
-Result<AppInfo> Client::init(Config cfg) {
-  impl_->applyConfig(std::move(cfg));
+Result<AppInfo> init(Config cfg) {
+  auto& st = state();
+  st.applyConfig(std::move(cfg));
   Json body = Json::object();
   std::string resolvedHwid;
   {
-    std::lock_guard<std::mutex> lk(impl_->mu);
-    body["version"] = impl_->cfg.version;
-    body["hwid"] = impl_->hwid;
-    resolvedHwid = impl_->hwid;
+    std::lock_guard<std::mutex> lk(st.mu);
+    body["version"] = st.cfg.version;
+    body["hwid"] = st.hwid;
+    resolvedHwid = st.hwid;
   }
-  auto raw = impl_->postSigned("/api/v1/init", body, false);
+  auto raw = st.postSigned("/api/v1/init", body, false);
   Result<AppInfo> out{raw.code, raw.msg, {}};
   if (!raw) return out;
   out.data = parseAppInfo(raw.data);
   out.data.hwid = resolvedHwid;
   {
-    std::lock_guard<std::mutex> lk(impl_->mu);
-    impl_->app_info = out.data;
-    impl_->initialized = true;
+    std::lock_guard<std::mutex> lk(st.mu);
+    st.app_info = out.data;
+    st.initialized = true;
     if (out.data.heartbeat_interval > 0) {
-      impl_->session.heartbeat_interval = out.data.heartbeat_interval;
+      st.session.heartbeat_interval = out.data.heartbeat_interval;
     }
   }
   return out;
 }
 
-Result<SessionInfo> Client::login(const std::string& card_key) {
+Result<SessionInfo> login(const std::string& card_key) {
+  auto& st = state();
   Json body = Json::object();
   body["card_key"] = card_key;
   {
-    std::lock_guard<std::mutex> lk(impl_->mu);
-    body["hwid"] = impl_->hwid;
-    body["version"] = impl_->cfg.version;
-    if (!impl_->self_hash.empty()) body["binary_hash"] = impl_->self_hash;
+    std::lock_guard<std::mutex> lk(st.mu);
+    body["hwid"] = st.hwid;
+    body["version"] = st.cfg.version;
+    if (!st.self_hash.empty()) body["binary_hash"] = st.self_hash;
   }
 
-  auto raw = impl_->postSigned("/api/v1/login", body, false);
+  auto raw = st.postSigned("/api/v1/login", body, false);
   Result<SessionInfo> out{raw.code, raw.msg, {}};
   if (!raw) return out;
   out.data = parseSessionInfo(raw.data);
   {
-    std::lock_guard<std::mutex> lk(impl_->mu);
-    impl_->session = out.data;
-    impl_->logged_in = true;
+    std::lock_guard<std::mutex> lk(st.mu);
+    st.session = out.data;
+    st.logged_in = true;
   }
   return out;
 }
 
-Result<SessionInfo> Client::trial() {
+Result<SessionInfo> trial() {
+  auto& st = state();
   Json body = Json::object();
   {
-    std::lock_guard<std::mutex> lk(impl_->mu);
-    body["hwid"] = impl_->hwid;
-    body["version"] = impl_->cfg.version;
-    if (!impl_->self_hash.empty()) body["binary_hash"] = impl_->self_hash;
+    std::lock_guard<std::mutex> lk(st.mu);
+    body["hwid"] = st.hwid;
+    body["version"] = st.cfg.version;
+    if (!st.self_hash.empty()) body["binary_hash"] = st.self_hash;
   }
 
-  auto raw = impl_->postSigned("/api/v1/trial", body, false);
+  auto raw = st.postSigned("/api/v1/trial", body, false);
   Result<SessionInfo> out{raw.code, raw.msg, {}};
   if (!raw) return out;
   out.data = parseSessionInfo(raw.data);
   {
-    std::lock_guard<std::mutex> lk(impl_->mu);
-    impl_->session = out.data;
-    impl_->logged_in = true;
+    std::lock_guard<std::mutex> lk(st.mu);
+    st.session = out.data;
+    st.logged_in = true;
   }
   return out;
 }
 
-Result<SessionInfo> Client::heartbeat() {
+Result<SessionInfo> heartbeat() {
+  auto& st = state();
   Json body = Json::object();
   {
-    std::lock_guard<std::mutex> lk(impl_->mu);
-    body["vars_version"] = impl_->session.vars_version;
+    std::lock_guard<std::mutex> lk(st.mu);
+    body["vars_version"] = st.session.vars_version;
   }
-  auto raw = impl_->postSigned("/api/v1/heartbeat", body, true);
+  auto raw = st.postSigned("/api/v1/heartbeat", body, true);
   Result<SessionInfo> out{raw.code, raw.msg, {}};
   if (!raw) {
     if (raw.code == SESSION_INVALID || raw.code == KICKED || raw.code == CARD_BANNED ||
         raw.code == CARD_EXPIRED || raw.code == FROZEN || raw.code == TRIAL_ENDED) {
-      std::lock_guard<std::mutex> lk(impl_->mu);
-      impl_->logged_in = false;
+      std::lock_guard<std::mutex> lk(st.mu);
+      st.logged_in = false;
     }
     return out;
   }
 
-  std::lock_guard<std::mutex> lk(impl_->mu);
-  impl_->session.expire_at = raw.data.at("expire_at").isNull() ? 0 : raw.data.at("expire_at").i64(0);
-  impl_->session.remaining_seconds = raw.data.at("remaining_seconds").isNull() ? -1 : raw.data.at("remaining_seconds").i64(-1);
+  std::lock_guard<std::mutex> lk(st.mu);
+  st.session.expire_at = raw.data.at("expire_at").isNull() ? 0 : raw.data.at("expire_at").i64(0);
+  st.session.remaining_seconds = raw.data.at("remaining_seconds").isNull() ? -1 : raw.data.at("remaining_seconds").i64(-1);
   if (!raw.data.at("points").isNull()) {
-    impl_->session.has_points = true;
-    impl_->session.points = raw.data.at("points").i64(0);
+    st.session.has_points = true;
+    st.session.points = raw.data.at("points").i64(0);
   }
   const int64_t nextIv = raw.data.at("heartbeat_interval").i64(0);
   if (nextIv > 0) {
-    impl_->session.heartbeat_interval = static_cast<int>(nextIv);
-    impl_->app_info.heartbeat_interval = static_cast<int>(nextIv);
+    st.session.heartbeat_interval = static_cast<int>(nextIv);
+    st.app_info.heartbeat_interval = static_cast<int>(nextIv);
   }
-  impl_->session.vars_version = raw.data.at("vars_version").i64(impl_->session.vars_version);
-  impl_->session.server_time = raw.data.at("server_time").i64(0);
+  st.session.vars_version = raw.data.at("vars_version").i64(st.session.vars_version);
+  st.session.server_time = raw.data.at("server_time").i64(0);
   if (raw.data.at("vars").isObject()) {
-    impl_->session.vars.clear();
-    for (const auto& kv : raw.data.at("vars").obj()) impl_->session.vars[kv.first] = kv.second.str("");
+    st.session.vars.clear();
+    for (const auto& kv : raw.data.at("vars").obj()) st.session.vars[kv.first] = kv.second.str("");
   }
-  out.data = impl_->session;
+  out.data = st.session;
   return out;
 }
 
-Result<bool> Client::logout() {
+Result<bool> logout() {
+  auto& st = state();
   stopHeartbeat();
-  auto raw = impl_->postSigned("/api/v1/logout", Json::object(), true);
+  auto raw = st.postSigned("/api/v1/logout", Json::object(), true);
   {
-    std::lock_guard<std::mutex> lk(impl_->mu);
-    impl_->logged_in = false;
-    impl_->session = {};
+    std::lock_guard<std::mutex> lk(st.mu);
+    st.logged_in = false;
+    st.session = {};
   }
   return Result<bool>{raw.code, raw.msg, static_cast<bool>(raw)};
 }
 
-Result<CardInfo> Client::query(const std::string& card_key) {
+Result<CardInfo> query(const std::string& card_key) {
+  auto& st = state();
   Json body = Json::object();
   body["card_key"] = card_key;
   {
-    std::lock_guard<std::mutex> lk(impl_->mu);
-    body["hwid"] = impl_->hwid;
+    std::lock_guard<std::mutex> lk(st.mu);
+    body["hwid"] = st.hwid;
   }
-  auto raw = impl_->postSigned("/api/v1/query", body, false);
+  auto raw = st.postSigned("/api/v1/query", body, false);
   Result<CardInfo> out{raw.code, raw.msg, {}};
   if (!raw) return out;
   const Json& d = raw.data;
@@ -1138,14 +1179,15 @@ Result<CardInfo> Client::query(const std::string& card_key) {
   return out;
 }
 
-Result<UnbindInfo> Client::unbind(const std::string& card_key) {
+Result<UnbindInfo> unbind(const std::string& card_key) {
+  auto& st = state();
   Json body = Json::object();
   body["card_key"] = card_key;
   {
-    std::lock_guard<std::mutex> lk(impl_->mu);
-    body["hwid"] = impl_->hwid;
+    std::lock_guard<std::mutex> lk(st.mu);
+    body["hwid"] = st.hwid;
   }
-  auto raw = impl_->postSigned("/api/v1/unbind", body, false);
+  auto raw = st.postSigned("/api/v1/unbind", body, false);
   Result<UnbindInfo> out{raw.code, raw.msg, {}};
   if (!raw) return out;
   const Json& d = raw.data;
@@ -1159,27 +1201,29 @@ Result<UnbindInfo> Client::unbind(const std::string& card_key) {
   return out;
 }
 
-Result<UpdateInfo> Client::checkUpdate() {
+Result<UpdateInfo> checkUpdate() {
+  auto& st = state();
   Json body = Json::object();
   {
-    std::lock_guard<std::mutex> lk(impl_->mu);
-    body["version"] = impl_->cfg.version;
+    std::lock_guard<std::mutex> lk(st.mu);
+    body["version"] = st.cfg.version;
   }
-  auto raw = impl_->postSigned("/api/v1/check-update", body, false);
+  auto raw = st.postSigned("/api/v1/check-update", body, false);
   Result<UpdateInfo> out{raw.code, raw.msg, {}};
   if (raw) out.data = parseUpdateInfo(raw.data);
   return out;
 }
 
-Result<std::vector<Announcement>> Client::announcements() {
-  auto raw = impl_->postSigned("/api/v1/announcements", Json::object(), false);
+Result<std::vector<Announcement>> announcements() {
+  auto raw = state().postSigned("/api/v1/announcements", Json::object(), false);
   Result<std::vector<Announcement>> out{raw.code, raw.msg, {}};
   if (raw) out.data = parseAnnouncements(raw.data.at("announcements"));
   return out;
 }
 
-Result<std::map<std::string, std::string>> Client::refreshVars() {
-  auto raw = impl_->postSigned("/api/v1/vars", Json::object(), true);
+Result<std::map<std::string, std::string>> refreshVars() {
+  auto& st = state();
+  auto raw = st.postSigned("/api/v1/vars", Json::object(), true);
   Result<std::map<std::string, std::string>> out{raw.code, raw.msg, {}};
   if (!raw) return out;
   std::map<std::string, std::string> vars;
@@ -1187,57 +1231,60 @@ Result<std::map<std::string, std::string>> Client::refreshVars() {
     for (const auto& kv : raw.data.at("vars").obj()) vars[kv.first] = kv.second.str("");
   }
   {
-    std::lock_guard<std::mutex> lk(impl_->mu);
-    impl_->session.vars = vars;
-    impl_->session.vars_version = raw.data.at("vars_version").i64(impl_->session.vars_version);
+    std::lock_guard<std::mutex> lk(st.mu);
+    st.session.vars = vars;
+    st.session.vars_version = raw.data.at("vars_version").i64(st.session.vars_version);
   }
   out.data = std::move(vars);
   return out;
 }
 
-std::string Client::var(const std::string& key, const std::string& def) const {
-  std::lock_guard<std::mutex> lk(impl_->mu);
-  auto it = impl_->session.vars.find(key);
-  return it == impl_->session.vars.end() ? def : it->second;
+std::string var(const std::string& key, const std::string& def) {
+  auto& st = state();
+  std::lock_guard<std::mutex> lk(st.mu);
+  auto it = st.session.vars.find(key);
+  return it == st.session.vars.end() ? def : it->second;
 }
 
-Result<int64_t> Client::consumePoints(int64_t amount, const std::string& reason) {
+Result<int64_t> consumePoints(int64_t amount, const std::string& reason) {
+  auto& st = state();
   Json body = Json::object();
   body["amount"] = amount;
   if (!reason.empty()) body["reason"] = reason;
-  auto raw = impl_->postSigned("/api/v1/consume-points", body, true);
+  auto raw = st.postSigned("/api/v1/consume-points", body, true);
   Result<int64_t> out{raw.code, raw.msg, 0};
   if (raw) {
     out.data = raw.data.at("points").i64(0);
-    std::lock_guard<std::mutex> lk(impl_->mu);
-    impl_->session.has_points = true;
-    impl_->session.points = out.data;
+    std::lock_guard<std::mutex> lk(st.mu);
+    st.session.has_points = true;
+    st.session.points = out.data;
   }
   return out;
 }
 
-Result<Json> Client::call(const std::string& name, const Json& params) {
+Result<Json> call(const std::string& name, const Json& params) {
+  auto& st = state();
   Json body = Json::object();
   body["name"] = name;
   body["params"] = params;
-  auto raw = impl_->postSigned("/api/v1/call", body, true);
+  auto raw = st.postSigned("/api/v1/call", body, true);
   Result<Json> out{raw.code, raw.msg, {}};
   if (raw) {
     out.data = raw.data.at("result");
     if (raw.data.has("points") && !raw.data.at("points").isNull()) {
-      std::lock_guard<std::mutex> lk(impl_->mu);
-      impl_->session.has_points = true;
-      impl_->session.points = raw.data.at("points").i64(0);
+      std::lock_guard<std::mutex> lk(st.mu);
+      st.session.has_points = true;
+      st.session.points = raw.data.at("points").i64(0);
     }
   }
   return out;
 }
 
-Result<std::map<std::string, std::string>> Client::getCardData(const std::string& key) {
+Result<std::map<std::string, std::string>> getCardData(const std::string& key) {
   Json body = Json::object();
   body["op"] = "get";
   if (!key.empty()) body["key"] = key;
-  auto raw = impl_->postSigned("/api/v1/card-data", body, true);
+  auto raw = state().postSigned("/api/v1/card-data", body, true);
   Result<std::map<std::string, std::string>> out{raw.code, raw.msg, {}};
   if (raw && raw.data.at("data").isObject()) {
     for (const auto& kv : raw.data.at("data").obj()) out.data[kv.first] = kv.second.str("");
@@ -1245,25 +1292,25 @@ Result<std::map<std::string, std::string>> Client::getCardData(const std::string
   return out;
 }
 
-Result<bool> Client::setCardData(const std::string& key, const std::string& value) {
+Result<bool> setCardData(const std::string& key, const std::string& value) {
   Json body = Json::object();
   body["op"] = "set";
   body["key"] = key;
   body["value"] = value;
-  auto raw = impl_->postSigned("/api/v1/card-data", body, true);
+  auto raw = state().postSigned("/api/v1/card-data", body, true);
   return Result<bool>{raw.code, raw.msg, static_cast<bool>(raw)};
 }
 
-Result<bool> Client::delCardData(const std::string& key) {
+Result<bool> delCardData(const std::string& key) {
   Json body = Json::object();
   body["op"] = "del";
   body["key"] = key;
-  auto raw = impl_->postSigned("/api/v1/card-data", body, true);
+  auto raw = state().postSigned("/api/v1/card-data", body, true);
   return Result<bool>{raw.code, raw.msg, static_cast<bool>(raw)};
 }
 
-Result<std::vector<ResourceItem>> Client::listResources() {
-  auto raw = impl_->postSigned("/api/v1/resources", Json::object(), true);
+Result<std::vector<ResourceItem>> listResources() {
+  auto raw = state().postSigned("/api/v1/resources", Json::object(), true);
   Result<std::vector<ResourceItem>> out{raw.code, raw.msg, {}};
   if (raw && raw.data.at("resources").isArray()) {
     for (const auto& r : raw.data.at("resources").arr()) {
@@ -1281,37 +1328,39 @@ Result<std::vector<ResourceItem>> Client::listResources() {
   return out;
 }
 
-Result<std::string> Client::downloadResource(const std::string& name, const std::string& save_path, ProgressCallback on_progress) {
+Result<std::string> downloadResource(const std::string& name, const std::string& save_path, ProgressCallback on_progress) {
+  auto& st = state();
   Json body = Json::object();
   body["name"] = name;
-  auto tok = impl_->postSigned("/api/v1/resource-token", body, true);
+  auto tok = st.postSigned("/api/v1/resource-token", body, true);
   if (!tok) return Result<std::string>{tok.code, tok.msg, ""};
   std::string baseUrl;
   {
-    std::lock_guard<std::mutex> lk(impl_->mu);
-    baseUrl = impl_->cfg.server_url;
+    std::lock_guard<std::mutex> lk(st.mu);
+    baseUrl = st.cfg.server_url;
   }
   const std::string url = joinUrl(baseUrl, tok.data.at("url").str(""));
   const std::string md5 = tok.data.at("md5").str("");
   return downloadFile(url, save_path, md5, std::move(on_progress));
 }
 
-Result<bool> Client::downloadResourceToMemory(const std::string& name, std::vector<uint8_t>& out_bytes, ProgressCallback on_progress) {
+Result<bool> downloadResourceToMemory(const std::string& name, std::vector<uint8_t>& out_bytes, ProgressCallback on_progress) {
+  auto& st = state();
   Json body = Json::object();
   body["name"] = name;
-  auto tok = impl_->postSigned("/api/v1/resource-token", body, true);
+  auto tok = st.postSigned("/api/v1/resource-token", body, true);
   if (!tok) return Result<bool>{tok.code, tok.msg, false};
   std::string baseUrl;
   {
-    std::lock_guard<std::mutex> lk(impl_->mu);
-    baseUrl = impl_->cfg.server_url;
+    std::lock_guard<std::mutex> lk(st.mu);
+    baseUrl = st.cfg.server_url;
   }
   const std::string url = joinUrl(baseUrl, tok.data.at("url").str(""));
   const std::string md5 = tok.data.at("md5").str("");
   return downloadToMemory(url, out_bytes, md5, std::move(on_progress));
 }
 
-Result<std::string> Client::downloadFile(
+Result<std::string> downloadFile(
     const std::string& url,
     const std::string& save_path,
     const std::string& expected_md5,
@@ -1320,10 +1369,11 @@ Result<std::string> Client::downloadFile(
   std::ofstream ofs(wpath, std::ios::binary | std::ios::trunc);
   if (!ofs) return Result<std::string>{ERR_IO, "无法创建目标文件: " + save_path, ""};
 
+  auto& st = state();
   int timeoutMs = 15000;
   {
-    std::lock_guard<std::mutex> lk(impl_->mu);
-    timeoutMs = impl_->cfg.timeout_ms;
+    std::lock_guard<std::mutex> lk(st.mu);
+    timeoutMs = st.cfg.timeout_ms;
   }
   std::string serverMd5, err;
   bool ok = httpDownloadStream(
@@ -1346,19 +1396,20 @@ Result<std::string> Client::downloadFile(
       return Result<std::string>{ERR_HASH, "文件 MD5 校验不一致", ""};
     }
   }
-  return Result<std::string>{OK, "ok", save_path};
+  return Result<std::string>{OK, "下载完成", save_path};
 }
 
-Result<bool> Client::downloadToMemory(
+Result<bool> downloadToMemory(
     const std::string& url,
     std::vector<uint8_t>& out_bytes,
     const std::string& expected_md5,
     ProgressCallback on_progress) {
   out_bytes.clear();
+  auto& st = state();
   int timeoutMs = 15000;
   {
-    std::lock_guard<std::mutex> lk(impl_->mu);
-    timeoutMs = impl_->cfg.timeout_ms;
+    std::lock_guard<std::mutex> lk(st.mu);
+    timeoutMs = st.cfg.timeout_ms;
   }
   std::string serverMd5, err;
   bool ok = httpDownloadStream(
@@ -1380,37 +1431,38 @@ Result<bool> Client::downloadToMemory(
       return Result<bool>{ERR_HASH, "内存资源 MD5 校验不一致", false};
     }
   }
-  return Result<bool>{OK, "ok", true};
+  return Result<bool>{OK, "下载完成", true};
 }
 
-Result<bool> Client::report(const std::string& type, const std::string& reason, const std::string& detail, bool ban_card) {
+Result<bool> report(const std::string& type, const std::string& reason, const std::string& detail, bool ban_card) {
   Json body = Json::object();
   body["type"] = type;
   body["reason"] = reason;
   if (!detail.empty()) body["detail"] = detail;
   if (ban_card) body["ban_card"] = true;
-  auto raw = impl_->postSigned("/api/v1/report", body, true);
+  auto raw = state().postSigned("/api/v1/report", body, true);
   return Result<bool>{raw.code, raw.msg, static_cast<bool>(raw)};
 }
 
-void Client::startHeartbeat(InvalidCallback on_invalid, int interval_sec, HeartbeatCallback on_beat) {
-  stopHeartbeat();
-  impl_->hb_stop.store(false);
-  impl_->hb_thread = std::thread([this, on_invalid = std::move(on_invalid), on_beat = std::move(on_beat), interval_sec]() {
-    std::unique_lock<std::mutex> lk(impl_->hb_mu);
-    while (!impl_->hb_stop.load()) {
+void startHeartbeat(InvalidCallback on_invalid, int interval_sec, HeartbeatCallback on_beat) {
+  auto& st = state();
+  st.stopHeartbeat();
+  st.hb_stop.store(false);
+  st.hb_thread = std::thread([&st, on_invalid = std::move(on_invalid), on_beat = std::move(on_beat), interval_sec]() {
+    std::unique_lock<std::mutex> lk(st.hb_mu);
+    while (!st.hb_stop.load()) {
       int iv = interval_sec;
       if (iv <= 0) {
-        std::lock_guard<std::mutex> slk(impl_->mu);
-        iv = (std::max)(5, impl_->session.heartbeat_interval);
+        std::lock_guard<std::mutex> slk(st.mu);
+        iv = (std::max)(5, st.session.heartbeat_interval);
       }
-      if (impl_->hb_cv.wait_for(lk, std::chrono::seconds(iv), [this] { return impl_->hb_stop.load(); })) break;
+      if (st.hb_cv.wait_for(lk, std::chrono::seconds(iv), [&st] { return st.hb_stop.load(); })) break;
       lk.unlock();
       auto r = heartbeat();
       if (on_beat) on_beat(r);
       if (!r && r.code != ERR_NETWORK) {
         if (on_invalid) on_invalid(r.code, r.msg);
-        impl_->hb_stop.store(true);
+        st.hb_stop.store(true);
         return;
       }
       lk.lock();
@@ -1418,31 +1470,36 @@ void Client::startHeartbeat(InvalidCallback on_invalid, int interval_sec, Heartb
   });
 }
 
-void Client::stopHeartbeat() { impl_->stopHeartbeat(); }
+void stopHeartbeat() { state().stopHeartbeat(); }
 
-bool Client::isInitialized() const {
-  std::lock_guard<std::mutex> lk(impl_->mu);
-  return impl_->initialized;
+bool isInitialized() {
+  auto& st = state();
+  std::lock_guard<std::mutex> lk(st.mu);
+  return st.initialized;
 }
 
-AppInfo Client::appInfo() const {
-  std::lock_guard<std::mutex> lk(impl_->mu);
-  return impl_->app_info;
+AppInfo appInfo() {
+  auto& st = state();
+  std::lock_guard<std::mutex> lk(st.mu);
+  return st.app_info;
 }
 
-bool Client::isLoggedIn() const {
-  std::lock_guard<std::mutex> lk(impl_->mu);
-  return impl_->logged_in;
+bool isLoggedIn() {
+  auto& st = state();
+  std::lock_guard<std::mutex> lk(st.mu);
+  return st.logged_in;
 }
 
-SessionInfo Client::session() const {
-  std::lock_guard<std::mutex> lk(impl_->mu);
-  return impl_->session;
+SessionInfo session() {
+  auto& st = state();
+  std::lock_guard<std::mutex> lk(st.mu);
+  return st.session;
 }
 
-std::string Client::hwid() const {
-  std::lock_guard<std::mutex> lk(impl_->mu);
-  return impl_->hwid;
+std::string hwid() {
+  auto& st = state();
+  std::lock_guard<std::mutex> lk(st.mu);
+  return st.hwid;
 }
 
 }  // namespace mixrauth

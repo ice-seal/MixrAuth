@@ -9,7 +9,6 @@
 #include <cstdint>
 #include <functional>
 #include <map>
-#include <memory>
 #include <string>
 #include <vector>
 
@@ -162,6 +161,10 @@ struct AppInfo {
   int64_t server_time = 0;
 };
 
+/** 本地展示格式化辅助（按用户本机时区，纯本地计算不发起网络请求） */
+std::string formatDuration(int64_t seconds);
+std::string formatTime(int64_t ms_timestamp);
+
 struct SessionInfo {
   std::string token;
   std::string card_key;
@@ -178,6 +181,9 @@ struct SessionInfo {
   std::vector<Announcement> announcements;
   UpdateInfo update;
   int64_t server_time = 0;
+
+  std::string remainingText() const { return formatDuration(remaining_seconds); }
+  std::string expireText() const { return formatTime(expire_at); }
 };
 
 struct CardInfo {
@@ -195,12 +201,14 @@ struct CardInfo {
   int bound_devices = 0;
   bool hwid_bound = false;
   int unbind_count = 0;
-  int max_unbinds = -1;        // -1 表示不限
-  int free_unbinds_left = 0;   // 当前周期剩余免费解绑次数
+  int max_unbinds = -1;             // -1 表示不限
+  int free_unbinds_left = 0;        // 当前周期剩余免费解绑次数
   double unbind_deduct_hours = 0.0; // 超出免费次数后，每次解绑扣除小时数
 
   /** 预计下一次自助解绑将会扣除的小时数（有免费次数则为 0） */
   double nextUnbindDeductHours() const { return free_unbinds_left > 0 ? 0.0 : unbind_deduct_hours; }
+  std::string remainingText() const { return formatDuration(remaining_seconds); }
+  std::string expireText() const { return formatTime(expire_at); }
 };
 
 struct UnbindInfo {
@@ -260,72 +268,59 @@ bool isDebuggerPresent();
 std::string checkAll();
 }  // namespace guard
 
-/** MixrAuth 客户端（线程安全，内置后台心跳线程管理） */
-class Client {
- public:
-  Client();
-  explicit Client(Config cfg);
-  ~Client();
+// ======================== 核心函数式 API（全局线程安全） ========================
 
-  Client(const Client&) = delete;
-  Client& operator=(const Client&) = delete;
+// 无状态初始化：传入服务端地址、应用标识、公钥、版本号与可选设备码（hwid 留空则在 init 内自动采集本机指纹）
+Result<AppInfo> init(
+    const std::string& server_url,
+    const std::string& app_id,
+    const std::string& sign_pub,
+    const std::string& version = "1.0.0",
+    const std::string& hwid = "");
+Result<AppInfo> init(Config cfg);
 
-  // 无状态初始化：传入服务端地址、应用标识、公钥、版本号与可选设备码（hwid 留空则在 init 内自动采集本机指纹）
-  Result<AppInfo> init(
-      const std::string& server_url,
-      const std::string& app_id,
-      const std::string& sign_pub,
-      const std::string& version = "1.0.0",
-      const std::string& hwid = "");
-  Result<AppInfo> init(Config cfg);
+// 认证与会话
+Result<SessionInfo> login(const std::string& card_key);
+Result<SessionInfo> trial();
+Result<SessionInfo> heartbeat();
+Result<bool> logout();
 
-  // 认证与会话
-  Result<SessionInfo> login(const std::string& card_key);
-  Result<SessionInfo> trial();
-  Result<SessionInfo> heartbeat();
-  Result<bool> logout();
+// 无需登录的公开查询与解绑
+Result<CardInfo> query(const std::string& card_key);
+Result<UnbindInfo> unbind(const std::string& card_key);
+Result<UpdateInfo> checkUpdate();
+Result<std::vector<Announcement>> announcements();
 
-  // 无需登录的公开查询与解绑
-  Result<CardInfo> query(const std::string& card_key);
-  Result<UnbindInfo> unbind(const std::string& card_key);
-  Result<UpdateInfo> checkUpdate();
-  Result<std::vector<Announcement>> announcements();
+// 登录后可用能力
+Result<std::map<std::string, std::string>> refreshVars();
+std::string var(const std::string& key, const std::string& def = "");
+Result<int64_t> consumePoints(int64_t amount, const std::string& reason = "");
+Result<Json> call(const std::string& name, const Json& params = Json::object());
 
-  // 登录后可用能力
-  Result<std::map<std::string, std::string>> refreshVars();
-  std::string var(const std::string& key, const std::string& def = "") const;
-  Result<int64_t> consumePoints(int64_t amount, const std::string& reason = "");
-  Result<Json> call(const std::string& name, const Json& params = Json::object());
+// 卡密云端 KV
+Result<std::map<std::string, std::string>> getCardData(const std::string& key = "");
+Result<bool> setCardData(const std::string& key, const std::string& value);
+Result<bool> delCardData(const std::string& key);
 
-  // 卡密云端 KV
-  Result<std::map<std::string, std::string>> getCardData(const std::string& key = "");
-  Result<bool> setCardData(const std::string& key, const std::string& value);
-  Result<bool> delCardData(const std::string& key);
+// 资源分发与文件下载（内置 MD5 校验）
+Result<std::vector<ResourceItem>> listResources();
+Result<std::string> downloadResource(const std::string& name, const std::string& save_path, ProgressCallback on_progress = nullptr);
+Result<bool> downloadResourceToMemory(const std::string& name, std::vector<uint8_t>& out_bytes, ProgressCallback on_progress = nullptr);
+Result<std::string> downloadFile(const std::string& url, const std::string& save_path, const std::string& expected_md5 = "", ProgressCallback on_progress = nullptr);
+Result<bool> downloadToMemory(const std::string& url, std::vector<uint8_t>& out_bytes, const std::string& expected_md5 = "", ProgressCallback on_progress = nullptr);
 
-  // 资源分发与文件下载（内置 MD5 校验）
-  Result<std::vector<ResourceItem>> listResources();
-  Result<std::string> downloadResource(const std::string& name, const std::string& save_path, ProgressCallback on_progress = nullptr);
-  Result<bool> downloadResourceToMemory(const std::string& name, std::vector<uint8_t>& out_bytes, ProgressCallback on_progress = nullptr);
-  Result<std::string> downloadFile(const std::string& url, const std::string& save_path, const std::string& expected_md5 = "", ProgressCallback on_progress = nullptr);
-  Result<bool> downloadToMemory(const std::string& url, std::vector<uint8_t>& out_bytes, const std::string& expected_md5 = "", ProgressCallback on_progress = nullptr);
+// 风控上报（type = "warn" | "report"）
+Result<bool> report(const std::string& type, const std::string& reason, const std::string& detail = "", bool ban_card = false);
 
-  // 风控上报（type = "warn" | "report"）
-  Result<bool> report(const std::string& type, const std::string& reason, const std::string& detail = "", bool ban_card = false);
+// 后台定时心跳（interval_sec <= 0 时自动跟随服务端下发的 heartbeat_interval，并在后台修改后下一跳动态热更新）
+void startHeartbeat(InvalidCallback on_invalid, int interval_sec = 0, HeartbeatCallback on_beat = nullptr);
+void stopHeartbeat();
 
-  // 后台定时心跳（interval_sec <= 0 时自动跟随服务端下发的 heartbeat_interval，并在后台修改后下一跳动态热更新）
-  void startHeartbeat(InvalidCallback on_invalid, int interval_sec = 0, HeartbeatCallback on_beat = nullptr);
-  void stopHeartbeat();
-
-  // 状态访问
-  bool isInitialized() const;
-  AppInfo appInfo() const;
-  bool isLoggedIn() const;
-  SessionInfo session() const;
-  std::string hwid() const;
-
- private:
-  struct Impl;
-  std::unique_ptr<Impl> impl_;
-};
+// 状态访问
+bool isInitialized();
+AppInfo appInfo();
+bool isLoggedIn();
+SessionInfo session();
+std::string hwid();
 
 }  // namespace mixrauth

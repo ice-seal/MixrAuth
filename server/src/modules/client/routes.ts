@@ -176,7 +176,7 @@ export function registerClientRoutes(fastify: FastifyInstance): void {
 
   function signedPost(
     endpoint: string,
-    opts: { auth: boolean },
+    opts: { auth: boolean; msg?: string | ((data: Record<string, unknown>) => string) },
     handler: (ctx: V2Context) => Promise<Record<string, unknown>> | Record<string, unknown>,
   ): void {
     fastify.post(endpoint, { config: rateCfg }, async (req, reply) => {
@@ -212,7 +212,8 @@ export function registerClientRoutes(fastify: FastifyInstance): void {
           session = authenticateSession(appRow.app_id, token);
         }
         const data = await handler({ req, app: appRow, session, ip: req.ip });
-        return sendSigned(reply, appRow, endpoint, nonce, E.OK, 'ok', data);
+        const okMsg = typeof opts.msg === 'function' ? opts.msg(data) : (opts.msg ?? 'ok');
+        return sendSigned(reply, appRow, endpoint, nonce, E.OK, okMsg, data);
       } catch (err) {
         if (err instanceof ApiError) {
           return sendSigned(reply, appRow, endpoint, nonce, err.code, err.message, err.data ?? null);
@@ -224,7 +225,7 @@ export function registerClientRoutes(fastify: FastifyInstance): void {
   }
 
   // 0. 无状态应用初始化（按 X-App-Id 拉取该应用的公共策略、心跳间隔、解绑扣时、试用开关、更新与公告）
-  signedPost('/api/v1/init', { auth: false }, ({ req, app }) => {
+  signedPost('/api/v1/init', { auth: false, msg: '初始化成功' }, ({ req, app }) => {
     const b = parseOr400(initBody, req.body ?? {});
     if (b.hwid && isBlacklisted(app.app_id, 'hwid', b.hwid)) {
       throw new ApiError(E.BLACKLISTED);
@@ -259,19 +260,19 @@ export function registerClientRoutes(fastify: FastifyInstance): void {
   });
 
   // 1. 卡密登录/激活
-  signedPost('/api/v1/login', { auth: false }, ({ req, app, ip }) => {
+  signedPost('/api/v1/login', { auth: false, msg: '登录成功' }, ({ req, app, ip }) => {
     const b = parseOr400(loginBody, req.body);
     return clientLogin({ app, ...b, ip });
   });
 
   // 2. 免费试用
-  signedPost('/api/v1/trial', { auth: false }, ({ req, app, ip }) => {
+  signedPost('/api/v1/trial', { auth: false, msg: '免费试用已开启' }, ({ req, app, ip }) => {
     const b = parseOr400(trialBody, req.body);
     return clientTrial({ app, ...b, ip });
   });
 
-  // 3. 心跳保活（含变量热更新）
-  signedPost('/api/v1/heartbeat', { auth: true }, ({ req, app, session, ip }) => {
+  // 3. 心跳保活（含变量热更新与心跳间隔同步）
+  signedPost('/api/v1/heartbeat', { auth: true, msg: '心跳正常' }, ({ req, app, session, ip }) => {
     const b = parseOr400(heartbeatBody, req.body ?? {});
     return clientHeartbeat({
       app,
@@ -285,58 +286,77 @@ export function registerClientRoutes(fastify: FastifyInstance): void {
   });
 
   // 4. 退出登录
-  signedPost('/api/v1/logout', { auth: true }, ({ session }) => {
+  signedPost('/api/v1/logout', { auth: true, msg: '已退出登录' }, ({ session }) => {
     deleteSession(session!.token_hash);
     return { logged_out: true };
   });
 
   // 5. 卡密查询（含解绑扣时与免费解绑剩余预告）
-  signedPost('/api/v1/query', { auth: false }, ({ req, app }) => {
+  signedPost('/api/v1/query', { auth: false, msg: '查询成功' }, ({ req, app }) => {
     const b = parseOr400(queryBody, req.body);
     return clientQueryCard(app, b.card_key, b.hwid);
   });
 
   // 6. 自助解绑（返回实际扣除小时数）
-  signedPost('/api/v1/unbind', { auth: false }, ({ req, app, ip }) => {
-    const b = parseOr400(unbindBody, req.body);
-    return clientUnbindCard(app, b.card_key, b.hwid, ip);
-  });
+  signedPost(
+    '/api/v1/unbind',
+    {
+      auth: false,
+      msg: (d) =>
+        d.free_unbind
+          ? '解绑成功（使用免费次数）'
+          : Number(d.deduct_hours) > 0
+            ? `解绑成功（已扣除 ${d.deduct_hours} 小时）`
+            : '解绑成功',
+    },
+    ({ req, app, ip }) => {
+      const b = parseOr400(unbindBody, req.body);
+      return clientUnbindCard(app, b.card_key, b.hwid, ip);
+    },
+  );
 
   // 7. 版本检查
-  signedPost('/api/v1/check-update', { auth: false }, ({ req, app }) => {
-    const b = parseOr400(checkUpdateBody, req.body ?? {});
-    const hasUpdate = !!b.version && !!app.latest_version && compareVersion(b.version, app.latest_version) < 0;
-    return {
-      latest_version: app.latest_version,
-      min_version: app.min_version,
-      force_update: Boolean(app.force_update),
-      update_url: app.update_url,
-      update_notes: app.update_notes,
-      update_md5: app.update_md5,
-      has_update: hasUpdate,
-    };
-  });
+  signedPost(
+    '/api/v1/check-update',
+    {
+      auth: false,
+      msg: (d) => (d.has_update ? `发现新版本 v${d.latest_version}` : '当前已是最新版本'),
+    },
+    ({ req, app }) => {
+      const b = parseOr400(checkUpdateBody, req.body ?? {});
+      const hasUpdate = !!b.version && !!app.latest_version && compareVersion(b.version, app.latest_version) < 0;
+      return {
+        latest_version: app.latest_version,
+        min_version: app.min_version,
+        force_update: Boolean(app.force_update),
+        update_url: app.update_url,
+        update_notes: app.update_notes,
+        update_md5: app.update_md5,
+        has_update: hasUpdate,
+      };
+    },
+  );
 
   // 8. 客户端公告
-  signedPost('/api/v1/announcements', { auth: false }, ({ app }) => ({
+  signedPost('/api/v1/announcements', { auth: false, msg: '获取公告成功' }, ({ app }) => ({
     announcements: getActiveAnnouncements(app.app_id),
   }));
 
   // 9. 拉取远程变量
-  signedPost('/api/v1/vars', { auth: true }, ({ app, session }) => ({
+  signedPost('/api/v1/vars', { auth: true, msg: '远程变量已刷新' }, ({ app, session }) => ({
     vars_version: app.vars_version,
     vars: getVars(app.app_id, Boolean(session!.is_trial)),
   }));
 
   // 10. 扣点
-  signedPost('/api/v1/consume-points', { auth: true }, ({ req, app, session, ip }) => {
+  signedPost('/api/v1/consume-points', { auth: true, msg: '扣点成功' }, ({ req, app, session, ip }) => {
     const card = requireActiveCardForSession(app, session!);
     const b = parseOr400(consumePointsBody, req.body);
     return clientConsumePoints(app.app_id, card.card_key, b.amount, b.reason ?? '', ip);
   });
 
   // 11. 调用服务端云函数
-  signedPost('/api/v1/call', { auth: true }, async ({ req, app, session, ip }) => {
+  signedPost('/api/v1/call', { auth: true, msg: '云函数执行成功' }, async ({ req, app, session, ip }) => {
     const b = parseOr400(callBody, req.body);
     const s = session!;
     let cardType = '免费试用';
@@ -370,7 +390,7 @@ export function registerClientRoutes(fastify: FastifyInstance): void {
   });
 
   // 12. 卡密云端 KV 存取
-  signedPost('/api/v1/card-data', { auth: true }, ({ req, app, session }) => {
+  signedPost('/api/v1/card-data', { auth: true, msg: '操作成功' }, ({ req, app, session }) => {
     const card = requireActiveCardForSession(app, session!);
     const b = parseOr400(cardDataBody, req.body);
     if (b.op === 'get') {
@@ -390,7 +410,7 @@ export function registerClientRoutes(fastify: FastifyInstance): void {
   });
 
   // 13. 可下载资源列表
-  signedPost('/api/v1/resources', { auth: true }, ({ app }) => ({
+  signedPost('/api/v1/resources', { auth: true, msg: '获取资源列表成功' }, ({ app }) => ({
     resources: listResources(app.app_id, true).map((r) => ({
       name: r.name,
       filename: r.filename,
@@ -403,7 +423,7 @@ export function registerClientRoutes(fastify: FastifyInstance): void {
   }));
 
   // 14. 申请资源流式下载令牌
-  signedPost('/api/v1/resource-token', { auth: true }, ({ req, app }) => {
+  signedPost('/api/v1/resource-token', { auth: true, msg: '资源令牌已签发' }, ({ req, app }) => {
     const b = parseOr400(resourceTokenBody, req.body);
     const res = getResourceByName(app.app_id, b.name);
     if (!res || !res.enabled) throw new ApiError(E.RESOURCE_NOT_FOUND);
@@ -421,7 +441,7 @@ export function registerClientRoutes(fastify: FastifyInstance): void {
   });
 
   // 15. 客户端反调试/篡改风控上报（warn 只记录；report 可选自动封卡）
-  signedPost('/api/v1/report', { auth: true }, ({ req, app, session, ip }) => {
+  signedPost('/api/v1/report', { auth: true, msg: '上报成功' }, ({ req, app, session, ip }) => {
     const b = parseOr400(reportBody, req.body);
     const s = session!;
     let banned = false;

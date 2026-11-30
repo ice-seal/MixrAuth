@@ -20,9 +20,10 @@ static const char* kCardKey   = "DEMO-XXXX-XXXX-XXXX-XXXX";
 ```
 
 ```cpp
-mixrauth::Client client;
-// 第 5 参数 hwid 可省略（省略时在 init 内部自动采集本机硬件指纹，结果同步返回在 init.data.hwid）
-auto init = client.init(kServerUrl, kAppId, kSignPub, "1.0.0");
+// 纯函数式调用，无需管理客户端对象生命周期（第 5 参数 hwid 可省略，省略时在 init 内自动采集本机指纹）
+auto init = mixrauth::init(kServerUrl, kAppId, kSignPub, "1.0.0");
+auto lg   = mixrauth::login(kCardKey);
+mixrauth::startHeartbeat([](int code, const std::string& msg) { /* 会话失效处理 */ });
 ```
 
 3. 构建方式：
@@ -37,14 +38,15 @@ auto init = client.init(kServerUrl, kAppId, kSignPub, "1.0.0");
 
 | 能力 | 方法 |
 | --- | --- |
-| 初始化拉取应用公共配置 | `client.init(serverUrl, appId, signPub, "1.0.0", hwid)`（`hwid` 可省略自动采集，也支持 `client.init(cfg)`） |
-| 卡密登录 / 免费试用 | `client.login(cardKey)` / `client.trial()` |
-| 后台自动心跳 & 踢下线/每跳回调 | `client.startHeartbeat(onInvalid, 0, onBeat)` |
-| 查询卡密 & 预估下次解绑扣时 | `auto q = client.query(cardKey); q.data.nextUnbindDeductHours();` |
-| 自助解绑 & 获取实扣小时数 | `auto u = client.unbind(cardKey); u.data.deduct_hours;` |
-| 远程变量热读取 | `client.var("api_url")`（心跳自动热更新） |
-| 服务端云函数调用 | `client.call("add_fn", params)` |
-| 卡密云端 KV 存取 | `client.setCardData(k, v)` / `client.getCardData()` |
-| 资源文件加载到磁盘或内存 | `client.downloadResource(...)` / `client.downloadResourceToMemory(...)` |
-| 反调试检测与风险上报 | `mixrauth::guard::checkAll()` / `client.report("warn", ...)` |
-| 密钥无停机轮换 | 同时配置 `cfg.sign_pub` 与 `cfg.sign_pub_backup` |
+| 初始化拉取应用公共配置 | `mixrauth::init(serverUrl, appId, signPub, "1.0.0", hwid)`（`hwid` 可省略自动采集，也支持 `mixrauth::init(cfg)`） |
+| 卡密登录 / 免费试用 | `mixrauth::login(cardKey)` / `mixrauth::trial()` |
+| 后台自动心跳 & 踢下线/每跳回调 | `mixrauth::startHeartbeat(onInvalid, 0, onBeat)` |
+| 查询卡密 & 预估下次解绑扣时 | `auto q = mixrauth::query(cardKey); q.data.nextUnbindDeductHours();` |
+| 自助解绑 & 获取实扣小时数 | `auto u = mixrauth::unbind(cardKey); u.data.deduct_hours;` |
+| 远程变量热读取 | `mixrauth::var("api_url")`（心跳自动热更新） |
+| 服务端云函数调用 | `mixrauth::call("add_fn", params)` |
+| 卡密云端 KV 存取 | `mixrauth::setCardData(k, v)` / `mixrauth::getCardData()` |
+| 资源文件加载到磁盘或内存 | `mixrauth::downloadResource(...)` / `mixrauth::downloadResourceToMemory(...)` |
+| 反调试检测与风险上报 | `mixrauth::guard::checkAll()` / `mixrauth::report("warn", ...)` |
+| 本地时间/剩余时长格式化 | `lg.data.remainingText()` / `lg.data.expireText()` / `mixrauth::formatDuration(sec)` |
+| 密钥无停机轮换 | 通过 `mixrauth::init(cfg)` 同时配置 `cfg.sign_pub` 与 `cfg.sign_pub_backup` |

@@ -139,6 +139,7 @@ describe('MixrAuth 全链路集成测试', () => {
     // 无状态应用初始化：按 X-App-Id 一次拉取品牌名、心跳间隔、解绑扣时、试用开关、版本更新与公告
     const init = await v2Call('/api/v1/init', 'demo', demoPub, { version: '1.0.0', hwid });
     assert.equal(init.code, E.OK);
+    assert.equal(init.msg, '初始化成功');
     assert.equal(init.data.brand_name, 'NovaAuth');
     assert.equal(init.data.app_id, 'demo');
     assert.equal(init.data.status, 'enabled');
@@ -236,6 +237,7 @@ describe('MixrAuth 全链路集成测试', () => {
     // 1st unbind (free, deduct 0)
     const u1 = await v2Call('/api/v1/unbind', 'demo', demoPub, { card_key: demoCard, hwid });
     assert.equal(u1.code, E.OK);
+    assert.match(u1.msg, /免费次数/);
     assert.equal(u1.data.free_unbind, true);
     assert.equal(u1.data.deduct_hours, 0);
     assert.equal(u1.data.free_unbinds_left, 1);
@@ -250,9 +252,11 @@ describe('MixrAuth 全链路集成测试', () => {
 
     // Re-login & 3rd unbind (paid, deduct 2h!)
     const l3 = await v2Call('/api/v1/login', 'demo', demoPub, { card_key: demoCard, hwid: 'HWID-3', version: '1.0.0' });
+    assert.equal(l3.msg, '登录成功');
     const beforeExp = l3.data.expire_at;
     const u3 = await v2Call('/api/v1/unbind', 'demo', demoPub, { card_key: demoCard, hwid: 'HWID-3' });
     assert.equal(u3.code, E.OK);
+    assert.match(u3.msg, /扣除 2 小时/);
     assert.equal(u3.data.free_unbind, false);
     assert.equal(u3.data.deduct_hours, 2);
     assert.equal(u3.data.expire_at, beforeExp - 2 * 3600_000);
