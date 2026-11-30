@@ -1267,7 +1267,7 @@ Result<bool> Client::report(const std::string& type, const std::string& reason, 
   return Result<bool>{raw.code, raw.msg, static_cast<bool>(raw)};
 }
 
-void Client::startHeartbeat(InvalidCallback on_invalid, int interval_sec) {
+void Client::startHeartbeat(InvalidCallback on_invalid, int interval_sec, HeartbeatCallback on_beat) {
   stopHeartbeat();
   int iv = interval_sec;
   if (iv <= 0) {
@@ -1275,12 +1275,13 @@ void Client::startHeartbeat(InvalidCallback on_invalid, int interval_sec) {
     iv = (std::max)(5, impl_->session.heartbeat_interval);
   }
   impl_->hb_stop.store(false);
-  impl_->hb_thread = std::thread([this, on_invalid = std::move(on_invalid), iv]() {
+  impl_->hb_thread = std::thread([this, on_invalid = std::move(on_invalid), on_beat = std::move(on_beat), iv]() {
     std::unique_lock<std::mutex> lk(impl_->hb_mu);
     while (!impl_->hb_stop.load()) {
       if (impl_->hb_cv.wait_for(lk, std::chrono::seconds(iv), [this] { return impl_->hb_stop.load(); })) break;
       lk.unlock();
       auto r = heartbeat();
+      if (on_beat) on_beat(r);
       if (!r && r.code != ERR_NETWORK) {
         if (on_invalid) on_invalid(r.code, r.msg);
         impl_->hb_stop.store(true);

@@ -32,7 +32,7 @@ static const char* kCardKey   = "DEMO-XXXX-XXXX-XXXX-XXXX";
 | 能力 | 方法 |
 | --- | --- |
 | 卡密登录 / 免费试用 | `client.login(cardKey)` / `client.trial()` |
-| 后台自动心跳 & 踢下线回调 | `client.startHeartbeat([](int code, const std::string& msg){ ... })` |
+| 后台自动心跳 & 踢下线/每跳回调 | `client.startHeartbeat(onInvalid, 0, onBeat)` |
 | 查询卡密 & 预估下次解绑扣时 | `auto q = client.query(cardKey); q.data.nextUnbindDeductHours();` |
 | 自助解绑 & 获取实扣小时数 | `auto u = client.unbind(cardKey); u.data.deduct_hours;` |
 | 远程变量热读取 | `client.var("api_url")`（心跳自动热更新） |

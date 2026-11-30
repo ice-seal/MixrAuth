@@ -3,25 +3,58 @@
  *
  * 使用方法：
  *   1. 安装好服务端后，把下方 4 个常量改成后台「演示应用 demo」对应的地址、应用标识、公钥和卡密；
- *   2. 编译并运行即可依次体验全部接口（查卡/扣时预告 -> 登录 -> 变量 -> 云函数 -> 扣点 -> 云数据 -> 资源内存加载 -> 心跳 -> 退出）。
+ *   2. 编译并运行即可依次体验全部接口，随后自动进入后台心跳保活循环（保持在线以便测试心跳、后台踢下线、封禁/冻结及远程变量热更新）。
  */
 #include "mixrauth.h"
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
+#include <ctime>
 #include <iostream>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifdef _WIN32
+#include <conio.h>
 #include <windows.h>
 #endif
 
 // ==================== 只需修改下面 4 行配置 ====================
-static const char* kServerUrl = "https://auth.mixrnet.com";
-static const char* kAppId     = "demo";
-static const char* kSignPub   = "请替换为后台应用详情页复制的 ECDSA P-256 公钥";
-static const char* kCardKey   = "DEMO-XXXX-XXXX-XXXX-XXXX";
+static const char* kServerUrl = "http://23.80.88.152";
+static const char* kAppId = "demo";
+static const char* kSignPub = "BHqK98Qr2jD+16wQ0EwnI69lc3dwrgVkCnsKPrsn8aobfVQJLq0lT4jDss9aOOxhjToWsgBaVf7ge7hKk7iYzaI=";
+static const char* kCardKey = "DEMO-GQ6T-T2SR-BWDZ-3EGQ";
 // ==============================================================
+
+static std::mutex g_io_mu;
+static std::atomic<bool> g_running{true};
+static std::atomic<bool> g_invalidated{false};
+
+#ifdef _WIN32
+static BOOL WINAPI onConsoleCtrl(DWORD ctrlType) {
+  if (ctrlType == CTRL_C_EVENT || ctrlType == CTRL_BREAK_EVENT || ctrlType == CTRL_CLOSE_EVENT) {
+    g_running.store(false);
+    return TRUE;
+  }
+  return FALSE;
+}
+#endif
+
+static std::string nowClock() {
+  std::time_t t = std::time(nullptr);
+  std::tm tmBuf{};
+#ifdef _WIN32
+  localtime_s(&tmBuf, &t);
+#else
+  localtime_r(&t, &tmBuf);
+#endif
+  char buf[16]{};
+  std::snprintf(buf, sizeof(buf), "%02d:%02d:%02d", tmBuf.tm_hour, tmBuf.tm_min, tmBuf.tm_sec);
+  return buf;
+}
 
 static void title(const char* name) {
   std::cout << "\n========== " << name << " ==========\n";
@@ -30,6 +63,7 @@ static void title(const char* name) {
 int main() {
 #ifdef _WIN32
   SetConsoleOutputCP(CP_UTF8);
+  SetConsoleCtrlHandler(onConsoleCtrl, TRUE);
 #endif
 
   // 1. 初始化客户端（按应用独立 ECDSA P-256 验签，零握手）
@@ -130,12 +164,8 @@ int main() {
     }
   }
 
-  // 8. 心跳保活（正式项目可直接调用 client.startHeartbeat(...) 在后台自动保活）
-  title("7. 心跳与安全检测");
-  if (auto hb = client.heartbeat()) {
-    std::cout << "心跳正常，服务端时间戳=" << hb.data.server_time
-              << " | 变量版本=" << hb.data.vars_version << "\n";
-  }
+  // 8. 环境安全检测
+  title("7. 环境安全检测");
   std::string dbg = mixrauth::guard::checkAll();
   if (!dbg.empty()) {
     std::cout << "检测到调试器 (" << dbg << ")，上报风险事件...\n";
@@ -144,9 +174,90 @@ int main() {
     std::cout << "环境检测正常（未发现调试器）\n";
   }
 
-  // 9. 退出登录
-  title("8. 退出登录");
-  client.logout();
-  std::cout << "全部演示执行完毕！\n";
-  return 0;
+  // 9. 启动后台心跳保活循环（保持在线，直到后台踢下线/封禁/冻结/到期，或用户手动按 q / Ctrl+C 退出）
+  title("8. 持续在线心跳保活");
+  const int hbInterval = login.data.heartbeat_interval > 0 ? login.data.heartbeat_interval : 30;
+  std::atomic<int> beatCount{0};
+  std::atomic<int64_t> lastVarsVersion{login.data.vars_version};
+
+  auto printHeartbeat = [&](const mixrauth::Result<mixrauth::SessionInfo>& hb, const char* tag) {
+    std::lock_guard<std::mutex> lk(g_io_mu);
+    if (hb) {
+      int n = ++beatCount;
+      std::cout << "[" << nowClock() << "] " << tag << " #" << n << " 成功"
+                << " | 剩余秒数=" << hb.data.remaining_seconds
+                << (hb.data.has_points ? (" | 剩余点数=" + std::to_string(hb.data.points)) : "")
+                << " | 变量版本=" << hb.data.vars_version
+                << " | 服务端时间=" << hb.data.server_time << "\n";
+      int64_t prevVer = lastVarsVersion.exchange(hb.data.vars_version);
+      if (hb.data.vars_version != prevVer) {
+        std::cout << "  ↳ 检测到远程变量热更新（v" << prevVer << " -> v" << hb.data.vars_version << "）：\n";
+        for (const auto& kv : hb.data.vars) {
+          std::cout << "      " << kv.first << " = " << kv.second << "\n";
+        }
+      }
+    } else if (hb.code == mixrauth::ERR_NETWORK) {
+      std::cout << "[" << nowClock() << "] " << tag << " 网络波动（将在下个周期重试）: " << hb.msg << "\n";
+    }
+  };
+
+  std::cout << "已保持在线状态，每 " << hbInterval << " 秒自动向服务端发送一次心跳。\n";
+  std::cout << "现在可以打开管理后台「在线会话」查看本机在线记录，或测试踢下线 / 封禁 / 冻结 / 热更新远程变量。\n";
+  std::cout << "快捷键：[h] 立即发送一次心跳  |  [v] 查看当前远程变量  |  [q / Esc / Ctrl+C] 主动下线并退出\n\n";
+
+  client.startHeartbeat(
+      [](int code, const std::string& msg) {
+        std::lock_guard<std::mutex> lk(g_io_mu);
+        std::cout << "\n[" << nowClock() << "] 会话已失效 [" << code << "]: " << msg << "\n";
+        std::cout << "心跳保活自动停止，客户端退出。\n";
+        g_invalidated.store(true);
+        g_running.store(false);
+      },
+      hbInterval,
+      [&](const mixrauth::Result<mixrauth::SessionInfo>& hb) {
+        printHeartbeat(hb, "定时心跳");
+      });
+
+  while (g_running.load()) {
+#ifdef _WIN32
+    if (_kbhit()) {
+      int ch = _getch();
+      if (ch == 'q' || ch == 'Q' || ch == 27) {
+        g_running.store(false);
+        break;
+      } else if (ch == 'h' || ch == 'H') {
+        auto hb = client.heartbeat();
+        if (hb || hb.code == mixrauth::ERR_NETWORK) {
+          printHeartbeat(hb, "手动心跳");
+        } else {
+          std::lock_guard<std::mutex> lk(g_io_mu);
+          std::cout << "[" << nowClock() << "] 手动心跳失败 [" << hb.code << "]: " << hb.msg << "\n";
+          g_invalidated.store(true);
+          g_running.store(false);
+          break;
+        }
+      } else if (ch == 'v' || ch == 'V') {
+        auto s = client.session();
+        std::lock_guard<std::mutex> lk(g_io_mu);
+        std::cout << "[" << nowClock() << "] 当前远程变量 (v" << s.vars_version << "):\n";
+        if (s.vars.empty()) {
+          std::cout << "  (空)\n";
+        } else {
+          for (const auto& kv : s.vars) {
+            std::cout << "  " << kv.first << " = " << kv.second << "\n";
+          }
+        }
+      }
+    }
+#endif
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  }
+
+  client.stopHeartbeat();
+  if (!g_invalidated.load() && client.isLoggedIn()) {
+    title("9. 主动退出登录");
+    client.logout();
+    std::cout << "已安全下线，退出程序。\n";
+  }
+  return g_invalidated.load() ? 2 : 0;
 }

@@ -202,8 +202,9 @@ struct ResourceItem {
   int64_t updated_at = 0;
 };
 
-using ProgressCallback = std::function<void(int64_t downloaded, int64_t total)>;
-using InvalidCallback  = std::function<void(int code, const std::string& msg)>;
+using ProgressCallback  = std::function<void(int64_t downloaded, int64_t total)>;
+using InvalidCallback   = std::function<void(int code, const std::string& msg)>;
+using HeartbeatCallback = std::function<void(const Result<SessionInfo>& result)>;
 
 /** 编译期轻量字符串 XOR 混淆（减少二进制明文公钥/地址暴露） */
 namespace detail {
@@ -280,8 +281,8 @@ class Client {
   // 风控上报（type = "warn" | "report"）
   Result<bool> report(const std::string& type, const std::string& reason, const std::string& detail = "", bool ban_card = false);
 
-  // 后台定时心跳
-  void startHeartbeat(InvalidCallback on_invalid, int interval_sec = 0);
+  // 后台定时心跳（on_invalid 在会话被踢/封禁/冻结/到期时触发；on_beat 可选，每次心跳完成后回调）
+  void startHeartbeat(InvalidCallback on_invalid, int interval_sec = 0, HeartbeatCallback on_beat = nullptr);
   void stopHeartbeat();
 
   // 状态访问
