@@ -822,6 +822,7 @@ export function clientHeartbeat(input: {
     expire_at: expireAt,
     remaining_seconds: expireAt === null ? null : Math.max(0, Math.floor((expireAt - now) / 1000)),
     points,
+    heartbeat_interval: app.heartbeat_interval,
     vars_version: app.vars_version,
     ...(varsChanged ? { vars: getVars(app.app_id, input.isTrial) } : {}),
     server_time: now,

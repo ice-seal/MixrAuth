@@ -174,10 +174,10 @@ int main() {
     std::cout << "环境检测正常（未发现调试器）\n";
   }
 
-  // 9. 启动后台心跳保活循环（保持在线，直到后台踢下线/封禁/冻结/到期，或用户手动按 q / Ctrl+C 退出）
+  // 9. 启动后台心跳保活循环（间隔由服务端下发，修改后台「应用管理 -> 设置」后下一跳自动动态生效）
   title("8. 持续在线心跳保活");
-  const int hbInterval = login.data.heartbeat_interval > 0 ? login.data.heartbeat_interval : 30;
   std::atomic<int> beatCount{0};
+  std::atomic<int> lastHbInterval{login.data.heartbeat_interval};
   std::atomic<int64_t> lastVarsVersion{login.data.vars_version};
 
   auto printHeartbeat = [&](const mixrauth::Result<mixrauth::SessionInfo>& hb, const char* tag) {
@@ -185,10 +185,16 @@ int main() {
     if (hb) {
       int n = ++beatCount;
       std::cout << "[" << nowClock() << "] " << tag << " #" << n << " 成功"
+                << " | 间隔=" << hb.data.heartbeat_interval << "s"
                 << " | 剩余秒数=" << hb.data.remaining_seconds
                 << (hb.data.has_points ? (" | 剩余点数=" + std::to_string(hb.data.points)) : "")
                 << " | 变量版本=" << hb.data.vars_version
                 << " | 服务端时间=" << hb.data.server_time << "\n";
+      int prevIv = lastHbInterval.exchange(hb.data.heartbeat_interval);
+      if (hb.data.heartbeat_interval != prevIv) {
+        std::cout << "  ↳ 检测到服务端心跳间隔变更（" << prevIv << "s -> " << hb.data.heartbeat_interval
+                  << "s），下一跳起自动生效\n";
+      }
       int64_t prevVer = lastVarsVersion.exchange(hb.data.vars_version);
       if (hb.data.vars_version != prevVer) {
         std::cout << "  ↳ 检测到远程变量热更新（v" << prevVer << " -> v" << hb.data.vars_version << "）：\n";
@@ -201,7 +207,8 @@ int main() {
     }
   };
 
-  std::cout << "已保持在线状态，每 " << hbInterval << " 秒自动向服务端发送一次心跳。\n";
+  std::cout << "已保持在线状态，当前心跳间隔 " << login.data.heartbeat_interval
+            << " 秒（由服务端下发；在后台「应用管理 -> 设置」修改后，下一跳自动热生效）。\n";
   std::cout << "现在可以打开管理后台「在线会话」查看本机在线记录，或测试踢下线 / 封禁 / 冻结 / 热更新远程变量。\n";
   std::cout << "快捷键：[h] 立即发送一次心跳  |  [v] 查看当前远程变量  |  [q / Esc / Ctrl+C] 主动下线并退出\n\n";
 
@@ -213,7 +220,7 @@ int main() {
         g_invalidated.store(true);
         g_running.store(false);
       },
-      hbInterval,
+      0,  // 传 0 表示完全跟随服务端下发的 heartbeat_interval（支持运行期动态热更新）
       [&](const mixrauth::Result<mixrauth::SessionInfo>& hb) {
         printHeartbeat(hb, "定时心跳");
       });

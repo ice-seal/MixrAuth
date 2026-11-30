@@ -161,8 +161,17 @@ describe('MixrAuth 全链路集成测试', () => {
     });
     assert.equal(updVar.statusCode, 200);
 
+    const updApp = await app.inject({
+      method: 'PUT',
+      url: '/admin/api/apps/demo',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { heartbeat_interval: 15 },
+    });
+    assert.equal(updApp.statusCode, 200);
+
     const hb = await v2Call('/api/v1/heartbeat', 'demo', demoPub, { vars_version: oldVarsVer }, clientToken);
     assert.equal(hb.code, E.OK);
+    assert.equal(hb.data.heartbeat_interval, 15);
     assert.equal(hb.data.vars_version, oldVarsVer + 1);
     assert.equal(hb.data.vars.hello, '热更新后的欢迎语');
 

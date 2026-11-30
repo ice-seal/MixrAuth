@@ -987,6 +987,10 @@ Result<SessionInfo> Client::heartbeat() {
     impl_->session.has_points = true;
     impl_->session.points = raw.data.at("points").i64(0);
   }
+  const int64_t nextIv = raw.data.at("heartbeat_interval").i64(0);
+  if (nextIv > 0) {
+    impl_->session.heartbeat_interval = static_cast<int>(nextIv);
+  }
   impl_->session.vars_version = raw.data.at("vars_version").i64(impl_->session.vars_version);
   impl_->session.server_time = raw.data.at("server_time").i64(0);
   if (raw.data.at("vars").isObject()) {
@@ -1269,15 +1273,15 @@ Result<bool> Client::report(const std::string& type, const std::string& reason, 
 
 void Client::startHeartbeat(InvalidCallback on_invalid, int interval_sec, HeartbeatCallback on_beat) {
   stopHeartbeat();
-  int iv = interval_sec;
-  if (iv <= 0) {
-    std::lock_guard<std::mutex> lk(impl_->mu);
-    iv = (std::max)(5, impl_->session.heartbeat_interval);
-  }
   impl_->hb_stop.store(false);
-  impl_->hb_thread = std::thread([this, on_invalid = std::move(on_invalid), on_beat = std::move(on_beat), iv]() {
+  impl_->hb_thread = std::thread([this, on_invalid = std::move(on_invalid), on_beat = std::move(on_beat), interval_sec]() {
     std::unique_lock<std::mutex> lk(impl_->hb_mu);
     while (!impl_->hb_stop.load()) {
+      int iv = interval_sec;
+      if (iv <= 0) {
+        std::lock_guard<std::mutex> slk(impl_->mu);
+        iv = (std::max)(5, impl_->session.heartbeat_interval);
+      }
       if (impl_->hb_cv.wait_for(lk, std::chrono::seconds(iv), [this] { return impl_->hb_stop.load(); })) break;
       lk.unlock();
       auto r = heartbeat();

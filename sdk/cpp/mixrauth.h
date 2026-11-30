@@ -281,7 +281,7 @@ class Client {
   // 风控上报（type = "warn" | "report"）
   Result<bool> report(const std::string& type, const std::string& reason, const std::string& detail = "", bool ban_card = false);
 
-  // 后台定时心跳（on_invalid 在会话被踢/封禁/冻结/到期时触发；on_beat 可选，每次心跳完成后回调）
+  // 后台定时心跳（interval_sec <= 0 时自动跟随服务端下发的 heartbeat_interval，并在后台修改后下一跳动态热更新）
   void startHeartbeat(InvalidCallback on_invalid, int interval_sec = 0, HeartbeatCallback on_beat = nullptr);
   void stopHeartbeat();
 
