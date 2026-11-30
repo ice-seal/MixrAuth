@@ -1,0 +1,70 @@
+/**
+ * MixrAuth 服务端入口。
+ */
+import { config } from './config.js';
+import { migrate, isInstalled } from './db/schema.js';
+import { tightenDataPermissions } from './db/index.js';
+import { pruneLogs, sweepScheduledVars } from './core/audit.js';
+import { sweepSessions } from './modules/cards/sessions.js';
+import { pruneFunctionCalls } from './modules/apps/functions.js';
+import { sweepResourceBlobs } from './modules/apps/resources.js';
+import { ensureDefaultAdmin } from './modules/install/routes.js';
+import { closeFunctionPool } from './worker/function-pool.js';
+import { buildApp } from './app.js';
+
+async function main() {
+  migrate();
+  tightenDataPermissions();
+  ensureDefaultAdmin();
+
+  const app = await buildApp();
+
+  // 定时清理任务（unref 不阻碍优雅退出）
+  const fastTimer = setInterval(() => {
+    try {
+      sweepSessions();
+      sweepScheduledVars();
+    } catch (err) {
+      app.log.error({ err }, 'periodic sweep error');
+    }
+  }, 60_000);
+  fastTimer.unref();
+
+  const slowTimer = setInterval(() => {
+    try {
+      pruneLogs();
+      pruneFunctionCalls();
+      sweepResourceBlobs();
+    } catch (err) {
+      app.log.error({ err }, 'daily prune error');
+    }
+  }, 3600_000);
+  slowTimer.unref();
+
+  const shutdown = async (signal: string) => {
+    app.log.info({ signal }, 'shutting down MixrAuth...');
+    clearInterval(fastTimer);
+    clearInterval(slowTimer);
+    try {
+      await app.close();
+      await closeFunctionPool();
+    } finally {
+      process.exit(0);
+    }
+  };
+  process.on('SIGINT', () => void shutdown('SIGINT'));
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+
+  await app.listen({ host: config.host, port: config.port });
+
+  const displayHost = config.host === '0.0.0.0' ? '127.0.0.1' : config.host;
+  console.log(`\n  MixrAuth v${config.version} (by MixrNet) 已启动 -> http://${displayHost}:${config.port}`);
+  if (!isInstalled()) {
+    console.log(`  首次安装向导：http://${displayHost}:${config.port}/install\n`);
+  }
+}
+
+main().catch((err) => {
+  console.error('[MixrAuth] 启动失败:', err);
+  process.exit(1);
+});

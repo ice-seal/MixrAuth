@@ -1,0 +1,136 @@
+/**
+ * C++ SDK v2 <-> Node.js v2 真实 Socket 互操作测试驱动（仅用于自动化测试，非用户示例）
+ * 参数：sdk_e2e.exe <server_url> <app_id> <sign_pub> <card_key> [backup_pub] [mode]
+ */
+#include "mixrauth.h"
+
+#include <cmath>
+#include <iostream>
+#include <string>
+#include <vector>
+
+static int fail(const std::string& step, int code, const std::string& msg) {
+  std::cerr << "[FAIL] " << step << " code=" << code << " msg=" << msg << "\n";
+  return 1;
+}
+
+int main(int argc, char** argv) {
+  if (argc < 5) {
+    std::cerr << "usage: sdk_e2e <url> <app_id> <sign_pub> <card_key> [backup_pub] [mode]\n";
+    return 2;
+  }
+  mixrauth::Config cfg;
+  cfg.server_url = argv[1];
+  cfg.app_id     = argv[2];
+  cfg.sign_pub   = argv[3];
+  std::string cardKey = argv[4];
+  if (argc >= 6 && std::string(argv[5]) != "-") cfg.sign_pub_backup = argv[5];
+  std::string mode = (argc >= 7) ? argv[6] : "full";
+  cfg.version = "1.0.0";
+  cfg.hwid    = "CPP-E2E-HWID-001";
+
+  mixrauth::Client client(cfg);
+
+  if (mode == "bad_sig") {
+    auto r = client.announcements();
+    if (r.code != mixrauth::ERR_SIGNATURE) {
+      return fail("bad_sig_expect_ERR_SIGNATURE", r.code, r.msg);
+    }
+    std::cout << "BAD_SIG_OK\n";
+    return 0;
+  }
+
+  if (mode == "ping") {
+    auto r = client.announcements();
+    if (!r) return fail("ping_announcements", r.code, r.msg);
+    std::cout << "PING_OK\n";
+    return 0;
+  }
+
+  // 1. checkUpdate & announcements
+  auto upd = client.checkUpdate();
+  if (!upd || upd.data.latest_version != "1.0.0") return fail("checkUpdate", upd.code, upd.msg);
+
+  auto ann = client.announcements();
+  if (!ann || ann.data.empty()) return fail("announcements", ann.code, ann.msg);
+
+  // 2. query before login (check free_unbinds_left & unbind_deduct_hours)
+  auto q0 = client.query(cardKey);
+  if (!q0) return fail("query", q0.code, q0.msg);
+  if (q0.data.free_unbinds_left != 2 || std::fabs(q0.data.unbind_deduct_hours - 2.0) > 1e-6) {
+    return fail("query_unbind_fields", q0.code, "unexpected free/deduct values");
+  }
+  if (std::fabs(q0.data.nextUnbindDeductHours() - 0.0) > 1e-6) {
+    return fail("nextUnbindDeductHours", q0.code, "expected 0 while free unbinds remain");
+  }
+
+  // 3. login & vars
+  auto lg = client.login(cardKey);
+  if (!lg || !lg.data.has_points || lg.data.points != 100) return fail("login", lg.code, lg.msg);
+  if (client.var("api_url") != "https://api.mixrnet.com/v1") return fail("var", 0, "unexpected api_url");
+
+  // 4. heartbeat
+  auto hb = client.heartbeat();
+  if (!hb) return fail("heartbeat", hb.code, hb.msg);
+
+  // 5. cloud functions (free + paid)
+  mixrauth::Json pAdd = mixrauth::Json::object();
+  pAdd["a"] = 17;
+  pAdd["b"] = 25;
+  auto rAdd = client.call("add_fn", pAdd);
+  if (!rAdd || rAdd.data.at("sum").i64() != 42) return fail("call_add_fn", rAdd.code, rAdd.msg);
+
+  mixrauth::Json pQuote = mixrauth::Json::object();
+  pQuote["symbol"] = "CPP";
+  auto rQuote = client.call("quote", pQuote);
+  if (!rQuote || rQuote.data.at("symbol").str() != "CPP" || client.session().points != 99) {
+    return fail("call_quote", rQuote.code, rQuote.msg);
+  }
+
+  // 6. consumePoints
+  auto pts = client.consumePoints(4, "cpp-e2e");
+  if (!pts || pts.data != 95) return fail("consumePoints", pts.code, pts.msg);
+
+  // 7. cardData set/get/del
+  if (!client.setCardData("k1", "v1")) return fail("setCardData", -1, "set failed");
+  auto kv = client.getCardData("k1");
+  if (!kv || kv.data["k1"] != "v1") return fail("getCardData", kv.code, kv.msg);
+  if (!client.delCardData("k1")) return fail("delCardData", -1, "del failed");
+
+  // 8. resources list + memory download + MD5 verification
+  auto rlist = client.listResources();
+  if (!rlist || rlist.data.empty()) return fail("listResources", rlist.code, rlist.msg);
+  std::vector<uint8_t> bytes;
+  auto dl = client.downloadResourceToMemory("sample.bin", bytes);
+  if (!dl || bytes.empty()) return fail("downloadResourceToMemory", dl.code, dl.msg);
+
+  // 9. report warn
+  auto rep = client.report("warn", "e2e_probe", "testing warn", false);
+  if (!rep) return fail("report", rep.code, rep.msg);
+
+  // 10. unbind 3 times: 1st free (0h), 2nd free (0h), 3rd paid (2h)
+  auto u1 = client.unbind(cardKey);
+  if (!u1 || !u1.data.free_unbind || std::fabs(u1.data.deduct_hours - 0.0) > 1e-6) {
+    return fail("unbind_1", u1.code, u1.msg);
+  }
+
+  if (!client.login(cardKey)) return fail("relogin_2", -1, "failed");
+  auto u2 = client.unbind(cardKey);
+  if (!u2 || !u2.data.free_unbind || u2.data.free_unbinds_left != 0) {
+    return fail("unbind_2", u2.code, u2.msg);
+  }
+
+  // Before 3rd unbind, query should report nextUnbindDeductHours() == 2.0
+  if (!client.login(cardKey)) return fail("relogin_3", -1, "failed");
+  auto q3 = client.query(cardKey);
+  if (!q3 || std::fabs(q3.data.nextUnbindDeductHours() - 2.0) > 1e-6) {
+    return fail("query_before_paid_unbind", q3.code, "expected 2.0h next deduct");
+  }
+  auto u3 = client.unbind(cardKey);
+  if (!u3 || u3.data.free_unbind || std::fabs(u3.data.deduct_hours - 2.0) > 1e-6) {
+    return fail("unbind_3_paid", u3.code, u3.msg);
+  }
+
+  std::cout << "FULL_E2E_OK\n";
+  return 0;
+}

@@ -1,0 +1,30 @@
+# MixrAuth Docker 生产部署示例（by MixrNet）：
+#   docker compose up -d --build
+#   浏览器访问 http://<服务器IP>:8080/install 创建管理员账号即可完成初始化
+#
+# 所有站点域名、验证码策略、日志留存、JWT 密钥、每应用签名密钥与会话均存在 SQLite 数据库中，
+# 零额外环境变量负担；反代与 Cloudflare 回源 IP 识别已内置自动生效。
+services:
+  mixrauth:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: mixrauth
+    restart: unless-stopped
+    stop_grace_period: 15s
+    ports:
+      - "${MIXRAUTH_PORT:-8080}:8080"
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 8080
+      DATA_DIR: /app/server/data
+    volumes:
+      - mixrauth_data:/app/server/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  mixrauth_data:

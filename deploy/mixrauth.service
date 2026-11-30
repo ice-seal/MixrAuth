@@ -1,0 +1,29 @@
+# systemd 单元示例：复制到 /etc/systemd/system/mixrauth.service
+#   sudo systemctl daemon-reload && sudo systemctl enable --now mixrauth
+#   sudo journalctl -u mixrauth -f
+[Unit]
+Description=MixrAuth 软件授权与网络验证服务端 (by MixrNet)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mixrauth
+WorkingDirectory=/opt/mixrauth/server
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=PORT=8080
+ExecStart=/usr/bin/node dist/index.js
+Restart=always
+RestartSec=3
+KillSignal=SIGTERM
+TimeoutStopSec=15
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/mixrauth/server/data
+NoNewPrivileges=true
+UMask=0077
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

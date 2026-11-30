@@ -1,0 +1,74 @@
+# MixrAuth
+
+**MixrNet** 旗下极简、高性能、自托管的软件授权与云端验证平台（Node.js 22+ / SQLite / Vue 3 / Windows C++17 SDK）。
+
+- 品牌官网：`mixrnet.com` · 推荐部署子域名：`auth.mixrnet.com`
+- 代码仓库：`https://github.com/ice-seal/MixrAuth`
+
+## 核心特性
+
+- **单一真相源（单 SQLite 文件）**：全部应用、卡密、代理、系统设置、JWT 密钥、**每个应用独立的 ECDSA P-256 签名密钥**与持久化客户端会话均保存在 `data/mixrauth.db` 中；配置修改实时生效、零重启、进程重启不掉线，支持后台一键在线热备 `.db` 快照。
+- **极简无状态防伪协议 (`/api/v1/*`)**：
+  - 标准 HTTPS/HTTP JSON，请求带 `X-App-Id` + `X-Nonce`；
+  - 服务端使用该应用专属 ECDSA P-256 私钥对 `MIXRAUTH-V1|<app_id>|<endpoint>|<nonce>|<raw_body>` 签名并通过 `X-Sig` 返回；
+  - 零自定义加密握手，任何语言（C++ / Python / C# / Go / Rust）均可用标准库 30 行完成防篡改验签；
+  - 支持每个应用独立两步无停机密钥轮换（备用公钥过渡 -> 升格主密钥）。
+- **完整授权与防破解能力**：
+  - 多应用、时长卡 / 永久卡 / 点卡、多设备绑定、自助解绑（支持周期免费解绑与超时扣时预告/实扣）、按设备免费试用、版本强更、客户端公告、IP/HWID 黑白名单；
+  - 远程变量（定时生效、试用可见性、心跳自动热更新）、服务端 JS 云函数（`worker_threads` + 硬化 `node:vm` 双层隔离，支持扣点/日限/失败退点）、程序 SHA-256 指纹白名单、客户端风控上报；
+  - 多级代理分销体系（独立代理后台 `/agent/login`、树形下级、防价格倒挂校验、1:1 余额划转、完整账本流水）；
+  - 资源文件分发（内容寻址落盘、短时令牌流式下载、MD5 磁盘/内存直读校验）。
+- **零依赖 Windows C++17 SDK (`sdk/cpp/`)**：仅依赖 Windows 系统库（WinHTTP + CNG BCrypt），头文件 `mixrauth.h` 不引入 `<windows.h>`；附带单文件控制台演示程序 `main.cpp`（顶部仅 4 行明文常量，零环境变量）。
+- **极简现代后台 (`web/`)**：全新 Vue 3 + TypeScript + Tailwind CSS v4 + Lucide 图标（仅 ~90 KB gzip JS），内置浅色/深色主题与首次安装向导（默认预置演示应用 `demo` 与测试卡密/云函数/资源，装完即测）。
+
+## 快速启动（本地开发）
+
+需要 **Node.js >= 22.13**（内置 `node:sqlite`，零原生 C++ 编译依赖）：
+
+```bash
+# 1. 启动后端（监听 http://127.0.0.1:8080）
+cd server && npm install && npm run dev
+
+# 2. 启动前端（另开终端，监听 http://127.0.0.1:5173）
+cd web && npm install && npm run dev
+```
+
+浏览器访问 `/install` 创建超级管理员即可开始使用。
+
+## Docker 一键部署
+
+```bash
+git clone https://github.com/ice-seal/MixrAuth.git
+cd MixrAuth
+docker compose up -d --build
+```
+
+更多部署方式（Linux systemd、Caddy/Nginx 自动 HTTPS、升级脚本）见 [docs/DEPLOY.md](docs/DEPLOY.md)。
+
+## 目录结构
+
+```text
+├── server/          # Fastify + TypeScript + node:sqlite 服务端
+├── web/             # Vue 3 + Tailwind CSS v4 管理后台与代理独立端
+├── sdk/cpp/         # Windows C++17 零依赖 SDK (mixrauth.h/.cpp)、控制台示例与 VS 解决方案
+├── deploy/          # systemd / Caddy / Nginx / Linux 一键安装与升级脚本
+├── scripts/         # 打包 (package.mjs) 与 SSH 一键部署 (deploy.mjs)
+└── docs/            # 协议规范 (PROTOCOL.md)、部署指南 (DEPLOY.md) 与防破解接入指南
+```
+
+## 测试与验证
+
+```bash
+# 服务端单元测试 + 全链路集成测试 + Windows C++ SDK 真实 Socket 互操作测试
+cd server && npm run typecheck && npm test
+
+# 前端类型检查与生产构建
+cd web && npm run type-check && npm run build
+```
+
+## 文档
+
+- [客户端无状态签名协议规范（含 C++ / Python / C# 验签示例）](docs/PROTOCOL.md)
+- [生产部署与升级指南](docs/DEPLOY.md)
+- [Windows C++17 SDK 说明](sdk/cpp/README.md)
+- [客户端防破解接入指南](docs/防破解接入指南.md)

@@ -1,0 +1,417 @@
+/**
+ * 应用相关后台路由：应用管理、按应用签名密钥轮换、版本、指纹、远程变量、云函数、资源文件、客户端公告。
+ */
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { config } from '../../config.js';
+import { one, run } from '../../db/index.js';
+import type { CloudFunctionRow } from '../../db/types.js';
+import { addLog, getApp, getVars } from '../../core/audit.js';
+import { verifyPassword } from '../../crypto/index.js';
+import { ApiError, E } from '../../errors.js';
+import { requireAdmin } from '../auth/index.js';
+import { idParam, isSafeHttpUrl, nullableTs, ok, opOf, parseOr400 } from '../shared.js';
+import {
+  addAppHash,
+  clearStandbySignKey,
+  createApp,
+  deleteAnnouncement,
+  deleteApp,
+  deleteAppHash,
+  deleteVariable,
+  deleteVersion,
+  freezeApp,
+  generateStandbySignKey,
+  listAnnouncements,
+  listAppHashes,
+  listApps,
+  listVariables,
+  listVersions,
+  promoteStandbySignKey,
+  publishVersion,
+  sanitizeApp,
+  saveAnnouncement,
+  unfreezeApp,
+  updateApp,
+  upsertVariable,
+} from './service.js';
+import { executeCode, getFunctionById, listFunctions } from './functions.js';
+import { deleteResource, listResources, putResource, updateResourceMeta } from './resources.js';
+
+const urlString = z.string().max(1024).refine(isSafeHttpUrl, '仅支持 http:// 或 https:// 地址');
+
+const createAppSchema = z.object({
+  app_id: z.string().trim().regex(/^[a-zA-Z0-9_-]{2,40}$/, '应用标识仅允许 2-40 位字母、数字、下划线或短横线'),
+  name: z.string().trim().min(1, '请输入应用名称').max(64),
+  latest_version: z.string().trim().max(32).optional(),
+  min_version: z.string().trim().max(32).optional(),
+  heartbeat_interval: z.number().int().min(5).max(3600).optional(),
+  allow_multi_login: z.boolean().optional(),
+  max_unbinds: z.number().int().min(-1).max(1000).optional(),
+  unbind_deduct_hours: z.number().min(0).max(8760).optional(),
+  trial_enabled: z.boolean().optional(),
+  trial_seconds: z.number().int().min(60).max(365 * 86400).optional(),
+  integrity_mode: z.enum(['off', 'log', 'enforce']).optional(),
+});
+
+const updateAppSchema = z.object({
+  name: z.string().trim().min(1).max(64).optional(),
+  status: z.enum(['enabled', 'disabled', 'maintenance']).optional(),
+  maintenance_msg: z.string().max(500).optional(),
+  latest_version: z.string().trim().max(32).optional(),
+  min_version: z.string().trim().max(32).optional(),
+  force_update: z.boolean().optional(),
+  update_url: urlString.optional(),
+  update_notes: z.string().max(2000).optional(),
+  update_md5: z.string().trim().max(64).optional(),
+  heartbeat_interval: z.number().int().min(5).max(3600).optional(),
+  allow_multi_login: z.boolean().optional(),
+  max_unbinds: z.number().int().min(-1).max(1000).optional(),
+  unbind_deduct_hours: z.number().min(0).max(8760).optional(),
+  trial_enabled: z.boolean().optional(),
+  trial_seconds: z.number().int().min(60).max(365 * 86400).optional(),
+  integrity_mode: z.enum(['off', 'log', 'enforce']).optional(),
+});
+
+const versionSchema = z.object({
+  version: z.string().trim().min(1).max(32),
+  min_version: z.string().trim().max(32).optional(),
+  force_update: z.boolean().optional(),
+  update_url: urlString.optional(),
+  update_notes: z.string().max(2000).optional(),
+  update_md5: z.string().trim().max(64).optional(),
+  apply_to_app: z.boolean().optional(),
+});
+
+const hashSchema = z.object({
+  sha256: z.string().trim().min(64).max(64),
+  version: z.string().trim().max(32).optional(),
+  note: z.string().max(200).optional(),
+});
+
+const variableSchema = z.object({
+  key: z.string().trim().regex(/^[a-zA-Z0-9_.-]{1,64}$/, '变量名仅允许字母、数字及 _ . -'),
+  value: z.string().max(65536),
+  remark: z.string().max(200).optional(),
+  start_at: nullableTs.optional(),
+  trial_visible: z.boolean().optional(),
+});
+
+const functionSchema = z.object({
+  name: z.string().trim().regex(/^[a-zA-Z0-9_-]{1,64}$/, '函数名仅允许字母、数字、下划线或短横线'),
+  code: z.string().min(1, '请输入函数代码').max(128 * 1024),
+  enabled: z.boolean().optional(),
+  timeout_ms: z.number().int().min(50).max(5000).optional(),
+  daily_limit: z.number().int().min(0).max(1_000_000).optional(),
+  cost: z.number().int().min(0).max(1_000_000).optional(),
+  remark: z.string().max(200).optional(),
+});
+
+const functionTestSchema = z.object({
+  code: z.string().min(1).max(128 * 1024),
+  params: z.unknown().optional(),
+  timeout_ms: z.number().int().min(50).max(5000).optional(),
+});
+
+const resourceUploadSchema = z.object({
+  name: z.string().trim().regex(/^[a-zA-Z0-9_.-]{1,64}$/, '资源名仅允许字母、数字及 _ . -'),
+  filename: z.string().trim().min(1).max(128).optional(),
+  content_type: z.string().trim().max(128).optional(),
+  data_base64: z.string().min(1, '文件内容不能为空'),
+  remark: z.string().max(200).optional(),
+  enabled: z.boolean().optional(),
+});
+
+const resourceMetaSchema = z.object({
+  enabled: z.boolean().optional(),
+  remark: z.string().max(200).optional(),
+  filename: z.string().trim().min(1).max(128).optional(),
+});
+
+const announcementSchema = z.object({
+  title: z.string().trim().min(1, '请输入标题').max(120),
+  content: z.string().max(5000).optional(),
+  type: z.enum(['info', 'warning', 'popup']).optional(),
+  enabled: z.boolean().optional(),
+  sort: z.number().int().min(-9999).max(9999).optional(),
+  start_at: nullableTs.optional(),
+  end_at: nullableTs.optional(),
+});
+
+const confirmPasswordSchema = z.object({
+  password: z.string().min(1, '请输入当前密码以确认高危操作'),
+});
+
+const writeRoles = ['super_admin', 'admin'] as ('super_admin' | 'admin')[];
+const superOnly = ['super_admin'] as ['super_admin'];
+
+export function registerAppRoutes(app: FastifyInstance): void {
+  // ---------- 应用 CRUD ----------
+  app.get('/admin/api/apps', { preHandler: requireAdmin() }, async (_req, reply) => ok(reply, listApps()));
+
+  app.get('/admin/api/apps/:appId', { preHandler: requireAdmin() }, async (req, reply) => {
+    const { appId } = req.params as { appId: string };
+    const row = getApp(appId);
+    if (!row) throw new ApiError(E.APP_DISABLED, '应用不存在', undefined, 404);
+    return ok(reply, sanitizeApp(row, true));
+  });
+
+  app.post('/admin/api/apps', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+    const body = parseOr400(createAppSchema, req.body);
+    return ok(reply, createApp(body, opOf(req), req.ip));
+  });
+
+  app.put('/admin/api/apps/:appId', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+    const { appId } = req.params as { appId: string };
+    const body = parseOr400(updateAppSchema, req.body);
+    return ok(reply, updateApp(appId, body, opOf(req), req.ip));
+  });
+
+  app.delete('/admin/api/apps/:appId', { preHandler: requireAdmin(superOnly) }, async (req, reply) => {
+    const { appId } = req.params as { appId: string };
+    deleteApp(appId, opOf(req), req.ip);
+    return ok(reply, { deleted: true });
+  });
+
+  app.post('/admin/api/apps/:appId/freeze', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+    const { appId } = req.params as { appId: string };
+    return ok(reply, freezeApp(appId, opOf(req), req.ip));
+  });
+
+  app.post('/admin/api/apps/:appId/unfreeze', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+    const { appId } = req.params as { appId: string };
+    return ok(reply, unfreezeApp(appId, opOf(req), req.ip));
+  });
+
+  // ---------- 按应用独立 ECDSA P-256 签名密钥轮换 ----------
+  app.post('/admin/api/apps/:appId/sign-key/standby', { preHandler: requireAdmin(superOnly) }, async (req, reply) => {
+    const { appId } = req.params as { appId: string };
+    const { password } = parseOr400(confirmPasswordSchema, req.body);
+    if (!verifyPassword(password, req.admin!.pass_hash)) throw new ApiError(E.BAD_REQUEST, '密码验证失败');
+    return ok(reply, generateStandbySignKey(appId, opOf(req), req.ip));
+  });
+
+  app.post('/admin/api/apps/:appId/sign-key/promote', { preHandler: requireAdmin(superOnly) }, async (req, reply) => {
+    const { appId } = req.params as { appId: string };
+    const { password } = parseOr400(confirmPasswordSchema, req.body);
+    if (!verifyPassword(password, req.admin!.pass_hash)) throw new ApiError(E.BAD_REQUEST, '密码验证失败');
+    return ok(reply, promoteStandbySignKey(appId, opOf(req), req.ip));
+  });
+
+  app.delete('/admin/api/apps/:appId/sign-key/standby', { preHandler: requireAdmin(superOnly) }, async (req, reply) => {
+    const { appId } = req.params as { appId: string };
+    return ok(reply, clearStandbySignKey(appId, opOf(req), req.ip));
+  });
+
+  // ---------- 版本管理 ----------
+  app.get('/admin/api/apps/:appId/versions', { preHandler: requireAdmin() }, async (req, reply) => {
+    const { appId } = req.params as { appId: string };
+    return ok(reply, listVersions(appId));
+  });
+
+  app.post('/admin/api/apps/:appId/versions', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+    const { appId } = req.params as { appId: string };
+    const body = parseOr400(versionSchema, req.body);
+    return ok(reply, publishVersion(appId, body, opOf(req), req.ip));
+  });
+
+  app.delete('/admin/api/versions/:id', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+    const id = idParam((req.params as { id: string }).id, '版本 ID');
+    deleteVersion(id, opOf(req), req.ip);
+    return ok(reply, { deleted: true });
+  });
+
+  // ---------- 程序指纹 ----------
+  app.get('/admin/api/apps/:appId/hashes', { preHandler: requireAdmin() }, async (req, reply) => {
+    const { appId } = req.params as { appId: string };
+    return ok(reply, listAppHashes(appId));
+  });
+
+  app.post('/admin/api/apps/:appId/hashes', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+    const { appId } = req.params as { appId: string };
+    const body = parseOr400(hashSchema, req.body);
+    return ok(reply, addAppHash(appId, body, opOf(req), req.ip));
+  });
+
+  app.delete('/admin/api/hashes/:id', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+    const id = idParam((req.params as { id: string }).id, '指纹 ID');
+    deleteAppHash(id, opOf(req), req.ip);
+    return ok(reply, { deleted: true });
+  });
+
+  // ---------- 远程变量 ----------
+  app.get('/admin/api/apps/:appId/variables', { preHandler: requireAdmin() }, async (req, reply) => {
+    const { appId } = req.params as { appId: string };
+    return ok(reply, listVariables(appId));
+  });
+
+  app.post('/admin/api/apps/:appId/variables', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+    const { appId } = req.params as { appId: string };
+    const body = parseOr400(variableSchema, req.body);
+    return ok(reply, upsertVariable(appId, body, opOf(req), req.ip));
+  });
+
+  app.delete('/admin/api/apps/:appId/variables/:key', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+    const { appId, key } = req.params as { appId: string; key: string };
+    deleteVariable(appId, key, opOf(req), req.ip);
+    return ok(reply, { deleted: true });
+  });
+
+  // ---------- 云函数（读写与在线测试仅 super_admin） ----------
+  app.get('/admin/api/apps/:appId/functions', { preHandler: requireAdmin() }, async (req, reply) => {
+    const { appId } = req.params as { appId: string };
+    return ok(reply, listFunctions(appId, req.admin!.role === 'super_admin'));
+  });
+
+  app.post('/admin/api/apps/:appId/functions', { preHandler: requireAdmin(superOnly) }, async (req, reply) => {
+    const { appId } = req.params as { appId: string };
+    if (!getApp(appId)) throw new ApiError(E.APP_DISABLED, '应用不存在', undefined, 404);
+    const body = parseOr400(functionSchema, req.body);
+    const now = Date.now();
+    run(
+      `INSERT INTO cloud_functions (app_id, name, code, enabled, timeout_ms, daily_limit, cost, remark, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?)
+       ON CONFLICT(app_id, name) DO UPDATE SET
+         code = excluded.code, enabled = excluded.enabled, timeout_ms = excluded.timeout_ms,
+         daily_limit = excluded.daily_limit, cost = excluded.cost, remark = excluded.remark, updated_at = excluded.updated_at`,
+      appId,
+      body.name,
+      body.code,
+      body.enabled === false ? 0 : 1,
+      body.timeout_ms ?? 1000,
+      body.daily_limit ?? 0,
+      body.cost ?? 0,
+      body.remark ?? '',
+      now,
+      now,
+    );
+    const row = one<CloudFunctionRow>('SELECT * FROM cloud_functions WHERE app_id = ? AND name = ?', appId, body.name)!;
+    addLog('func_save', { appId, ip: req.ip, detail: { name: body.name }, operator: opOf(req) });
+    return ok(reply, row);
+  });
+
+  app.put('/admin/api/functions/:id', { preHandler: requireAdmin(superOnly) }, async (req, reply) => {
+    const id = idParam((req.params as { id: string }).id, '云函数 ID');
+    const cur = getFunctionById(id);
+    if (!cur) throw new ApiError(E.FUNC_NOT_FOUND, '云函数不存在', undefined, 404);
+    const body = parseOr400(functionSchema.partial(), req.body);
+    run(
+      `UPDATE cloud_functions SET
+        name = ?, code = ?, enabled = ?, timeout_ms = ?, daily_limit = ?, cost = ?, remark = ?, updated_at = ?
+       WHERE id = ?`,
+      body.name ?? cur.name,
+      body.code ?? cur.code,
+      body.enabled === undefined ? cur.enabled : body.enabled ? 1 : 0,
+      body.timeout_ms ?? cur.timeout_ms,
+      body.daily_limit ?? cur.daily_limit,
+      body.cost ?? cur.cost,
+      body.remark ?? cur.remark,
+      Date.now(),
+      id,
+    );
+    addLog('func_update', { appId: cur.app_id, ip: req.ip, detail: { id, name: body.name ?? cur.name }, operator: opOf(req) });
+    return ok(reply, getFunctionById(id));
+  });
+
+  app.delete('/admin/api/functions/:id', { preHandler: requireAdmin(superOnly) }, async (req, reply) => {
+    const id = idParam((req.params as { id: string }).id, '云函数 ID');
+    const cur = getFunctionById(id);
+    if (!cur) throw new ApiError(E.FUNC_NOT_FOUND, '云函数不存在', undefined, 404);
+    run('DELETE FROM cloud_functions WHERE id = ?', id);
+    addLog('func_delete', { appId: cur.app_id, ip: req.ip, detail: { id, name: cur.name }, operator: opOf(req) });
+    return ok(reply, { deleted: true });
+  });
+
+  app.post('/admin/api/apps/:appId/functions/test', { preHandler: requireAdmin(superOnly) }, async (req, reply) => {
+    const { appId } = req.params as { appId: string };
+    if (!getApp(appId)) throw new ApiError(E.APP_DISABLED, '应用不存在', undefined, 404);
+    const body = parseOr400(functionTestSchema, req.body);
+    const out = await executeCode(
+      body.code,
+      body.params ?? {},
+      {
+        appId,
+        cardKey: 'TEST-CARD-0000-0000',
+        cardType: '测试卡',
+        hwid: 'TEST-HWID',
+        isTrial: false,
+        expireAt: Date.now() + 86400_000,
+        points: 100,
+        version: '1.0.0',
+        ip: req.ip,
+        now: Date.now(),
+        vars: getVars(appId, false),
+      },
+      body.timeout_ms ?? 1000,
+    );
+    return ok(reply, out);
+  });
+
+  // ---------- 资源文件 ----------
+  const uploadBodyLimit = Math.ceil(config.resourceMaxMb * 1.45) * 1024 * 1024 + 65536;
+
+  app.get('/admin/api/apps/:appId/resources', { preHandler: requireAdmin() }, async (req, reply) => {
+    const { appId } = req.params as { appId: string };
+    return ok(reply, listResources(appId));
+  });
+
+  app.post(
+    '/admin/api/apps/:appId/resources',
+    { preHandler: requireAdmin(writeRoles), bodyLimit: uploadBodyLimit },
+    async (req, reply) => {
+      const { appId } = req.params as { appId: string };
+      if (!getApp(appId)) throw new ApiError(E.APP_DISABLED, '应用不存在', undefined, 404);
+      const body = parseOr400(resourceUploadSchema, req.body);
+      const buf = Buffer.from(body.data_base64, 'base64');
+      const row = putResource(appId, {
+        name: body.name,
+        filename: body.filename || body.name,
+        contentType: body.content_type,
+        data: buf,
+        remark: body.remark,
+        enabled: body.enabled,
+      });
+      addLog('resource_upload', { appId, ip: req.ip, detail: { name: row.name, size: row.size, md5: row.md5 }, operator: opOf(req) });
+      return ok(reply, row);
+    },
+  );
+
+  app.put('/admin/api/resources/:id', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+    const id = idParam((req.params as { id: string }).id, '资源 ID');
+    const body = parseOr400(resourceMetaSchema, req.body);
+    const row = updateResourceMeta(id, body);
+    addLog('resource_update', { appId: row.app_id, ip: req.ip, detail: { id, ...body }, operator: opOf(req) });
+    return ok(reply, row);
+  });
+
+  app.delete('/admin/api/resources/:id', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+    const id = idParam((req.params as { id: string }).id, '资源 ID');
+    const row = deleteResource(id);
+    addLog('resource_delete', { appId: row.app_id, ip: req.ip, detail: { id, name: row.name }, operator: opOf(req) });
+    return ok(reply, { deleted: true });
+  });
+
+  // ---------- 客户端公告 ----------
+  app.get('/admin/api/apps/:appId/announcements', { preHandler: requireAdmin() }, async (req, reply) => {
+    const { appId } = req.params as { appId: string };
+    return ok(reply, listAnnouncements(appId));
+  });
+
+  app.post('/admin/api/apps/:appId/announcements', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+    const { appId } = req.params as { appId: string };
+    const body = parseOr400(announcementSchema, req.body);
+    return ok(reply, saveAnnouncement(appId, body, opOf(req), req.ip));
+  });
+
+  app.put('/admin/api/apps/:appId/announcements/:id', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+    const { appId, id } = req.params as { appId: string; id: string };
+    const body = parseOr400(announcementSchema, req.body);
+    return ok(reply, saveAnnouncement(appId, { ...body, id: idParam(id, '公告 ID') }, opOf(req), req.ip));
+  });
+
+  app.delete('/admin/api/announcements/:id', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+    const id = idParam((req.params as { id: string }).id, '公告 ID');
+    deleteAnnouncement(id, opOf(req), req.ip);
+    return ok(reply, { deleted: true });
+  });
+}

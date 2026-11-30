@@ -1,0 +1,362 @@
+/**
+ * 系统与平台级路由：仪表盘、风控事件、管理员、黑白名单、日志、系统设置（直写 SQLite 实时生效）、单库快照备份。
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { config } from '../../config.js';
+import { all, count, db, likeArg, one, run } from '../../db/index.js';
+import { getSystemSettings, updateSystemSettings } from '../../db/settings.js';
+import type { AdminRow, BlacklistRow, LogRow } from '../../db/types.js';
+import { addLog } from '../../core/audit.js';
+import { hashPassword } from '../../crypto/index.js';
+import { ApiError, E } from '../../errors.js';
+import { requireAdmin } from '../auth/index.js';
+import { onlineCount } from '../cards/sessions.js';
+import { csvCell, idParam, nullableTs, ok, opOf, paging, parseOr400 } from '../shared.js';
+
+const writeRoles = ['super_admin', 'admin'] as ('super_admin' | 'admin')[];
+const superOnly = ['super_admin'] as ['super_admin'];
+
+const createAdminSchema = z.object({
+  username: z.string().trim().regex(/^[a-zA-Z0-9_.-]{3,32}$/, '用户名仅允许 3-32 位字母、数字或 _ . -'),
+  password: z.string().min(8, '密码至少 8 位').max(128),
+  role: z.enum(['super_admin', 'admin', 'viewer']).default('admin'),
+});
+
+const updateAdminSchema = z.object({
+  password: z.string().min(8).max(128).optional(),
+  role: z.enum(['super_admin', 'admin', 'viewer']).optional(),
+});
+
+const blacklistSchema = z.object({
+  app_id: z.string().trim().nullable().optional(),
+  list: z.enum(['black', 'white']).default('black'),
+  type: z.enum(['ip', 'hwid']),
+  value: z.string().trim().min(1, '请输入 IP 或设备码').max(128),
+  note: z.string().max(200).optional(),
+  expire_at: nullableTs.optional(),
+});
+
+const settingsSchema = z.object({
+  site_url: z.string().max(256).optional(),
+  login_captcha: z.enum(['off', 'auto', 'always']).optional(),
+  log_retention_days: z.number().int().min(0).max(3650).optional(),
+  log_retention_op_days: z.number().int().min(0).max(3650).optional(),
+});
+
+export function registerSystemRoutes(app: FastifyInstance): void {
+  // ---------- 仪表盘总览 ----------
+  app.get('/admin/api/dashboard', { preHandler: requireAdmin() }, async (req, reply) => {
+    const appId = ((req.query ?? {}) as { app_id?: string }).app_id || undefined;
+    const now = Date.now();
+    const todayStart = new Date();
+    todayStart.setHours(0, 0, 0, 0);
+    const t0 = todayStart.getTime();
+    const whereApp = appId ? ' AND app_id = ?' : '';
+    const appArg = appId ? [appId] : [];
+
+    const totalApps = count('SELECT COUNT(*) AS c FROM apps');
+    const totalCards = count(`SELECT COUNT(*) AS c FROM cards WHERE 1=1${whereApp}`, ...appArg);
+    const activeCards = count(
+      `SELECT COUNT(*) AS c FROM cards WHERE status = 'active' AND frozen_by IS NULL AND (expire_at IS NULL OR expire_at > ?) AND (points IS NULL OR points > 0)${whereApp}`,
+      now,
+      ...appArg,
+    );
+    const unusedCards = count(`SELECT COUNT(*) AS c FROM cards WHERE status = 'unused' AND frozen_by IS NULL${whereApp}`, ...appArg);
+    const bannedCards = count(`SELECT COUNT(*) AS c FROM cards WHERE status = 'banned'${whereApp}`, ...appArg);
+    const frozenCards = count(`SELECT COUNT(*) AS c FROM cards WHERE status != 'banned' AND frozen_by IS NOT NULL${whereApp}`, ...appArg);
+    const expiredCards = Math.max(0, totalCards - activeCards - unusedCards - bannedCards - frozenCards);
+    const todayActivations = count(`SELECT COUNT(*) AS c FROM cards WHERE activated_at >= ?${whereApp}`, t0, ...appArg);
+    const totalAgents = count("SELECT COUNT(*) AS c FROM agents WHERE status != 'deleted'");
+    const online = onlineCount(appId);
+    const riskToday = count(
+      `SELECT COUNT(*) AS c FROM logs WHERE action IN ('client_warn','client_report','integrity_fail','blacklist_hit','func_limit') AND created_at >= ?${whereApp}`,
+      t0,
+      ...appArg,
+    );
+
+    // 近 7 日每日激活与登录趋势
+    const trend: Array<{ date: string; activations: number; logins: number }> = [];
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(t0 - i * 86400_000);
+      const start = d.getTime();
+      const end = start + 86400_000;
+      const label = `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const activations = count(`SELECT COUNT(*) AS c FROM cards WHERE activated_at >= ? AND activated_at < ?${whereApp}`, start, end, ...appArg);
+      const logins = count(
+        `SELECT COUNT(*) AS c FROM logs WHERE action = 'card_login' AND created_at >= ? AND created_at < ?${whereApp}`,
+        start,
+        end,
+        ...appArg,
+      );
+      trend.push({ date: label, activations, logins });
+    }
+
+    const recentLogs = all<LogRow>(
+      `SELECT * FROM logs WHERE 1=1${whereApp} ORDER BY id DESC LIMIT 12`,
+      ...appArg,
+    );
+
+    return ok(reply, {
+      version: config.version,
+      totals: {
+        apps: totalApps,
+        cards: totalCards,
+        active: activeCards,
+        unused: unusedCards,
+        expired: expiredCards,
+        banned: bannedCards,
+        frozen: frozenCards,
+        online,
+        today_activations: todayActivations,
+        agents: totalAgents,
+        risk_today: riskToday,
+      },
+      trend,
+      recent_logs: recentLogs,
+    });
+  });
+
+  // ---------- 风控风险事件 ----------
+  app.get('/admin/api/risk-events', { preHandler: requireAdmin() }, async (req, reply) => {
+    const q = (req.query ?? {}) as Record<string, string | undefined>;
+    const p = paging(q);
+    const where = ["action IN ('client_warn','client_report','integrity_fail','blacklist_hit','func_limit')"];
+    const params: (string | number)[] = [];
+    if (q.app_id) {
+      where.push('app_id = ?');
+      params.push(q.app_id);
+    }
+    const sqlWhere = where.join(' AND ');
+    const total = count(`SELECT COUNT(*) AS c FROM logs WHERE ${sqlWhere}`, ...params);
+    const items = all<LogRow>(
+      `SELECT * FROM logs WHERE ${sqlWhere} ORDER BY id DESC LIMIT ? OFFSET ?`,
+      ...params,
+      p.pageSize,
+      p.offset,
+    );
+    return ok(reply, { total, items });
+  });
+
+  // ---------- 管理员管理（super_admin） ----------
+  app.get('/admin/api/admins', { preHandler: requireAdmin(superOnly) }, async (_req, reply) => {
+    const rows = all<AdminRow>('SELECT id, username, role, last_login_at, created_at FROM admins ORDER BY id ASC');
+    return ok(reply, rows);
+  });
+
+  app.post('/admin/api/admins', { preHandler: requireAdmin(superOnly) }, async (req, reply) => {
+    const body = parseOr400(createAdminSchema, req.body);
+    if (one('SELECT id FROM admins WHERE username = ?', body.username)) {
+      throw new ApiError(E.BAD_REQUEST, `管理员 "${body.username}" 已存在`);
+    }
+    const now = Date.now();
+    const r = run(
+      'INSERT INTO admins (username, pass_hash, role, created_at) VALUES (?,?,?,?)',
+      body.username,
+      hashPassword(body.password),
+      body.role,
+      now,
+    );
+    const id = Number(r.lastInsertRowid);
+    addLog('admin_create', { ip: req.ip, detail: { username: body.username, role: body.role }, operator: opOf(req) });
+    return ok(reply, { id, username: body.username, role: body.role, created_at: now });
+  });
+
+  app.put('/admin/api/admins/:id', { preHandler: requireAdmin(superOnly) }, async (req, reply) => {
+    const id = idParam((req.params as { id: string }).id, '管理员 ID');
+    const cur = one<AdminRow>('SELECT * FROM admins WHERE id = ?', id);
+    if (!cur) throw new ApiError(E.BAD_REQUEST, '管理员不存在', undefined, 404);
+    const body = parseOr400(updateAdminSchema, req.body);
+    if (cur.role === 'super_admin' && body.role && body.role !== 'super_admin') {
+      if (count("SELECT COUNT(*) AS c FROM admins WHERE role = 'super_admin'") <= 1) {
+        throw new ApiError(E.BAD_REQUEST, '至少保留一名超级管理员');
+      }
+    }
+    const now = Date.now();
+    if (body.password) {
+      run(
+        'UPDATE admins SET role = ?, pass_hash = ?, pass_changed_at = ? WHERE id = ?',
+        body.role ?? cur.role,
+        hashPassword(body.password),
+        now,
+        id,
+      );
+    } else if (body.role) {
+      run('UPDATE admins SET role = ? WHERE id = ?', body.role, id);
+    }
+    addLog('admin_update', { ip: req.ip, detail: { id, role: body.role }, operator: opOf(req) });
+    return ok(reply, one('SELECT id, username, role, last_login_at, created_at FROM admins WHERE id = ?', id));
+  });
+
+  app.delete('/admin/api/admins/:id', { preHandler: requireAdmin(superOnly) }, async (req, reply) => {
+    const id = idParam((req.params as { id: string }).id, '管理员 ID');
+    if (id === req.admin!.id) throw new ApiError(E.BAD_REQUEST, '不能删除当前登录账号');
+    const cur = one<AdminRow>('SELECT * FROM admins WHERE id = ?', id);
+    if (!cur) throw new ApiError(E.BAD_REQUEST, '管理员不存在', undefined, 404);
+    if (cur.role === 'super_admin' && count("SELECT COUNT(*) AS c FROM admins WHERE role = 'super_admin'") <= 1) {
+      throw new ApiError(E.BAD_REQUEST, '至少保留一名超级管理员');
+    }
+    run('DELETE FROM admins WHERE id = ?', id);
+    addLog('admin_delete', { ip: req.ip, detail: { id, username: cur.username }, operator: opOf(req) });
+    return ok(reply, { deleted: true });
+  });
+
+  // ---------- 黑白名单 ----------
+  app.get('/admin/api/blacklist', { preHandler: requireAdmin() }, async (req, reply) => {
+    const q = (req.query ?? {}) as Record<string, string | undefined>;
+    const p = paging(q);
+    const where: string[] = ['1=1'];
+    const params: (string | number)[] = [];
+    if (q.app_id) {
+      where.push('(app_id IS NULL OR app_id = ?)');
+      params.push(q.app_id);
+    }
+    if (q.list === 'black' || q.list === 'white') {
+      where.push('list = ?');
+      params.push(q.list);
+    }
+    if (q.q?.trim()) {
+      const like = likeArg(q.q.trim());
+      where.push("(value LIKE ? ESCAPE '\\' OR note LIKE ? ESCAPE '\\')");
+      params.push(like, like);
+    }
+    const sqlWhere = where.join(' AND ');
+    const total = count(`SELECT COUNT(*) AS c FROM blacklist WHERE ${sqlWhere}`, ...params);
+    const items = all<BlacklistRow>(
+      `SELECT * FROM blacklist WHERE ${sqlWhere} ORDER BY id DESC LIMIT ? OFFSET ?`,
+      ...params,
+      p.pageSize,
+      p.offset,
+    );
+    return ok(reply, { total, items });
+  });
+
+  app.post('/admin/api/blacklist', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+    const body = parseOr400(blacklistSchema, req.body);
+    const r = run(
+      'INSERT INTO blacklist (app_id, list, type, value, note, expire_at, created_at) VALUES (?,?,?,?,?,?,?)',
+      body.app_id || null,
+      body.list,
+      body.type,
+      body.value,
+      body.note ?? '',
+      body.expire_at ?? null,
+      Date.now(),
+    );
+    const id = Number(r.lastInsertRowid);
+    addLog('blacklist_add', { appId: body.app_id ?? null, ip: req.ip, detail: body, operator: opOf(req) });
+    return ok(reply, one<BlacklistRow>('SELECT * FROM blacklist WHERE id = ?', id));
+  });
+
+  app.delete('/admin/api/blacklist/:id', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+    const id = idParam((req.params as { id: string }).id, '名单 ID');
+    const row = one<BlacklistRow>('SELECT * FROM blacklist WHERE id = ?', id);
+    if (!row) throw new ApiError(E.BAD_REQUEST, '记录不存在', undefined, 404);
+    run('DELETE FROM blacklist WHERE id = ?', id);
+    addLog('blacklist_delete', { appId: row.app_id, ip: req.ip, detail: { id, value: row.value }, operator: opOf(req) });
+    return ok(reply, { deleted: true });
+  });
+
+  // ---------- 审计日志 ----------
+  app.get('/admin/api/logs', { preHandler: requireAdmin() }, async (req, reply) => {
+    const q = (req.query ?? {}) as Record<string, string | undefined>;
+    const p = paging(q);
+    const where: string[] = ['1=1'];
+    const params: (string | number)[] = [];
+    if (q.app_id) {
+      where.push('app_id = ?');
+      params.push(q.app_id);
+    }
+    if (q.action) {
+      where.push('action = ?');
+      params.push(q.action);
+    }
+    if (q.q?.trim()) {
+      const like = likeArg(q.q.trim());
+      where.push("(card_key LIKE ? ESCAPE '\\' OR ip LIKE ? ESCAPE '\\' OR detail LIKE ? ESCAPE '\\' OR operator_name LIKE ? ESCAPE '\\')");
+      params.push(like, like, like, like);
+    }
+    const sqlWhere = where.join(' AND ');
+    const total = count(`SELECT COUNT(*) AS c FROM logs WHERE ${sqlWhere}`, ...params);
+    const items = all<LogRow>(
+      `SELECT * FROM logs WHERE ${sqlWhere} ORDER BY id DESC LIMIT ? OFFSET ?`,
+      ...params,
+      p.pageSize,
+      p.offset,
+    );
+    return ok(reply, { total, items });
+  });
+
+  app.get('/admin/api/logs/export', { preHandler: requireAdmin() }, async (req, reply) => {
+    const q = (req.query ?? {}) as Record<string, string | undefined>;
+    const where: string[] = ['1=1'];
+    const params: (string | number)[] = [];
+    if (q.app_id) {
+      where.push('app_id = ?');
+      params.push(q.app_id);
+    }
+    if (q.action) {
+      where.push('action = ?');
+      params.push(q.action);
+    }
+    const items = all<LogRow>(`SELECT * FROM logs WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT 5000`, ...params);
+    const lines = [
+      '\uFEFF时间,事件,应用,卡密,IP,操作者,详情',
+      ...items.map((l) =>
+        [
+          new Date(l.created_at).toISOString(),
+          l.action,
+          l.app_id ?? '',
+          l.card_key ?? '',
+          l.ip ?? '',
+          l.operator_name || l.operator_type,
+          l.detail ?? '',
+        ]
+          .map(csvCell)
+          .join(','),
+      ),
+    ];
+    reply.header('Content-Type', 'text/csv; charset=utf-8');
+    reply.header('Content-Disposition', 'attachment; filename="logs.csv"');
+    return reply.send(lines.join('\r\n'));
+  });
+
+  // ---------- 极简系统设置（直写 SQLite，实时生效、零重启） ----------
+  app.get('/admin/api/settings', { preHandler: requireAdmin() }, async (_req, reply) => {
+    return ok(reply, {
+      ...getSystemSettings(),
+      version: config.version,
+    });
+  });
+
+  app.put('/admin/api/settings', { preHandler: requireAdmin(superOnly) }, async (req, reply) => {
+    const body = parseOr400(settingsSchema, req.body);
+    const next = updateSystemSettings(body);
+    addLog('settings_update', { ip: req.ip, detail: next, operator: opOf(req) });
+    return ok(reply, next);
+  });
+
+  // ---------- 一键在线数据库快照备份（VACUUM INTO 零锁热备） ----------
+  app.post('/admin/api/backup/download', { preHandler: requireAdmin(superOnly) }, async (req, reply) => {
+    const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const tmpFile = path.join(os.tmpdir(), `mixrauth-backup-${process.pid}-${Date.now()}.db`);
+    try {
+      const escaped = tmpFile.replace(/'/g, "''");
+      db.exec(`VACUUM INTO '${escaped}'`);
+      const buf = fs.readFileSync(tmpFile);
+      addLog('db_backup_download', { ip: req.ip, detail: { bytes: buf.length }, operator: opOf(req) });
+      reply.header('Content-Type', 'application/octet-stream');
+      reply.header('Content-Disposition', `attachment; filename="mixrauth-${ts}.db"`);
+      return reply.send(buf);
+    } finally {
+      try {
+        fs.unlinkSync(tmpFile);
+      } catch {
+        /* ignore */
+      }
+    }
+  });
+}

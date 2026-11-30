@@ -1,0 +1,1015 @@
+/**
+ * 卡密与客户端鉴权核心服务：
+ * - 卡种管理、卡密生成/导入/查询/批处理/解绑/换绑/云端数据、试用记录；
+ * - 客户端 v2 核心业务：登录、试用、心跳、查询（含解绑扣时预告）、自助解绑（含实际扣时）、扣点、云数据、风险上报。
+ */
+import { all, count, likeArg, one, run, transaction } from '../../db/index.js';
+import type { AppRow, CardDataRow, CardRow, CardTypeRow, Operator, TrialRow } from '../../db/types.js';
+import {
+  addLog,
+  addLogSurviving,
+  getActiveAnnouncements,
+  getApp,
+  getCard,
+  getCardType,
+  getDevices,
+  getVars,
+  isBlacklisted,
+} from '../../core/audit.js';
+import {
+  addTimePatch,
+  compareVersion,
+  denyCode,
+  displayRemainingSeconds,
+  displayStatus,
+  effectiveMaxUnbinds,
+  expireAtAfterUnfreeze,
+  expireAtOnActivate,
+  freeUnbindsLeft,
+  localDayIndex,
+  planUnbind,
+  remainingMsToFreeze,
+} from '../../core/card-state.js';
+import { config } from '../../config.js';
+import { randomCardKey } from '../../crypto/index.js';
+import { ApiError, E } from '../../errors.js';
+import { createSession, kickCard, kickCardDevice, kickTrial, touchSession } from './sessions.js';
+
+// ---------- 辅助 ----------
+
+function buildUpdatePayload(app: AppRow, clientVersion?: string) {
+  const hasUpdate = !!clientVersion && !!app.latest_version && compareVersion(clientVersion, app.latest_version) < 0;
+  return {
+    latest_version: app.latest_version,
+    min_version: app.min_version,
+    force_update: Boolean(app.force_update),
+    update_url: app.update_url,
+    update_notes: app.update_notes,
+    update_md5: app.update_md5,
+    has_update: hasUpdate,
+  };
+}
+
+function checkAppAccess(app: AppRow, version: string | undefined, hwid: string | undefined, ip: string): void {
+  if (isBlacklisted(app.app_id, 'ip', ip) || (hwid && isBlacklisted(app.app_id, 'hwid', hwid))) {
+    addLogSurviving('blacklist_hit', { appId: app.app_id, ip, detail: { hwid } });
+    throw new ApiError(E.BLACKLISTED);
+  }
+  if (app.status === 'disabled') throw new ApiError(E.APP_DISABLED);
+  if (app.status === 'maintenance') {
+    throw new ApiError(E.APP_MAINTENANCE, app.maintenance_msg || '应用维护中', { maintenance_msg: app.maintenance_msg });
+  }
+  if (app.min_version && version && compareVersion(version, app.min_version) < 0) {
+    throw new ApiError(E.VERSION_TOO_LOW, '客户端版本过低，请更新', { update: buildUpdatePayload(app, version) });
+  }
+}
+
+function checkIntegrity(app: AppRow, binaryHash: string | undefined, cardKey: string | null, hwid: string, ip: string): void {
+  if (app.integrity_mode === 'off') return;
+  const totalHashes = count('SELECT COUNT(*) AS c FROM app_hashes WHERE app_id = ?', app.app_id);
+  if (totalHashes === 0) return;
+  const normalized = (binaryHash ?? '').trim().toLowerCase();
+  const matched =
+    /^[a-f0-9]{64}$/.test(normalized) &&
+    count('SELECT COUNT(*) AS c FROM app_hashes WHERE app_id = ? AND sha256 = ?', app.app_id, normalized) > 0;
+  if (matched) return;
+  addLogSurviving('integrity_fail', {
+    appId: app.app_id,
+    cardKey,
+    ip,
+    detail: { hwid, binary_hash: normalized || '(empty)', mode: app.integrity_mode },
+  });
+  if (app.integrity_mode === 'enforce') {
+    throw new ApiError(E.INTEGRITY_FAILED);
+  }
+}
+
+/** 临时封禁到期自动解封（惰性检查，读取或登录时自动恢复） */
+export function maybeAutoUnban(card: CardRow, now = Date.now()): CardRow {
+  if (card.status !== 'banned' || card.ban_until === null || card.ban_until > now) return card;
+  const restoredStatus = card.activated_at !== null ? 'active' : 'unused';
+  const nextExpire = card.ban_freeze && card.frozen_by === 'ban' ? expireAtAfterUnfreeze(card, now) : card.expire_at;
+  const clearFreeze = card.frozen_by === 'ban';
+  run(
+    `UPDATE cards SET
+      status = ?, expire_at = ?, ban_until = NULL, banned_by = NULL, ban_reason = NULL, ban_freeze = 0
+      ${clearFreeze ? ', frozen_by = NULL, frozen_at = NULL, frozen_remaining_ms = NULL, frozen_op = NULL' : ''}
+     WHERE id = ?`,
+    restoredStatus,
+    nextExpire,
+    card.id,
+  );
+  addLog('card_auto_unban', { appId: card.app_id, cardKey: card.card_key, operator: { type: 'system', name: 'system' } });
+  return one<CardRow>('SELECT * FROM cards WHERE id = ?', card.id)!;
+}
+
+export function enrichCard(card: CardRow, appFrozen: boolean, now = Date.now()) {
+  const devices = getDevices(card.id);
+  return {
+    ...card,
+    display_status: displayStatus(card, appFrozen, now),
+    remaining_seconds: displayRemainingSeconds(card, now),
+    bound_devices: devices.length,
+    hwids: devices.map((d) => d.hwid),
+  };
+}
+
+// ---------- 卡种管理 ----------
+
+export function listCardTypes(appId: string, onlyEnabled = false): CardTypeRow[] {
+  return all<CardTypeRow>(
+    `SELECT * FROM card_types WHERE app_id = ?${onlyEnabled ? ' AND enabled = 1' : ''} ORDER BY sort ASC, id ASC`,
+    appId,
+  );
+}
+
+export interface SaveCardTypeInput {
+  name: string;
+  duration_seconds: number | null;
+  price?: number;
+  agent_allowed?: boolean;
+  enabled?: boolean;
+  sort?: number;
+  max_devices?: number;
+  prefix?: string;
+  free_unbinds?: number;
+  free_unbind_period_days?: number;
+  points?: number;
+}
+
+export function createCardType(appId: string, input: SaveCardTypeInput, op: Operator, ip?: string): CardTypeRow {
+  if (!getApp(appId)) throw new ApiError(E.APP_DISABLED, '应用不存在', undefined, 404);
+  const r = run(
+    `INSERT INTO card_types (app_id, name, duration_seconds, price, agent_allowed, enabled, sort, max_devices, prefix, free_unbinds, free_unbind_period_days, points, created_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    appId,
+    input.name,
+    input.duration_seconds,
+    input.price ?? 0,
+    input.agent_allowed === false ? 0 : 1,
+    input.enabled === false ? 0 : 1,
+    input.sort ?? 0,
+    input.max_devices ?? 1,
+    (input.prefix ?? '').trim().toUpperCase(),
+    input.free_unbinds ?? 0,
+    input.free_unbind_period_days ?? 0,
+    input.points ?? 0,
+    Date.now(),
+  );
+  const id = Number(r.lastInsertRowid);
+  addLog('card_type_create', { appId, ip, detail: { id, name: input.name }, operator: op });
+  return getCardType(id)!;
+}
+
+export function updateCardType(id: number, patch: Partial<SaveCardTypeInput>, op: Operator, ip?: string): CardTypeRow {
+  const cur = getCardType(id);
+  if (!cur) throw new ApiError(E.BAD_REQUEST, '卡种不存在', undefined, 404);
+  run(
+    `UPDATE card_types SET
+      name = ?, duration_seconds = ?, price = ?, agent_allowed = ?, enabled = ?, sort = ?,
+      max_devices = ?, prefix = ?, free_unbinds = ?, free_unbind_period_days = ?, points = ?
+     WHERE id = ?`,
+    patch.name ?? cur.name,
+    patch.duration_seconds === undefined ? cur.duration_seconds : patch.duration_seconds,
+    patch.price ?? cur.price,
+    patch.agent_allowed === undefined ? cur.agent_allowed : patch.agent_allowed ? 1 : 0,
+    patch.enabled === undefined ? cur.enabled : patch.enabled ? 1 : 0,
+    patch.sort ?? cur.sort,
+    patch.max_devices ?? cur.max_devices,
+    patch.prefix === undefined ? cur.prefix : patch.prefix.trim().toUpperCase(),
+    patch.free_unbinds ?? cur.free_unbinds,
+    patch.free_unbind_period_days ?? cur.free_unbind_period_days,
+    patch.points ?? cur.points,
+    id,
+  );
+  addLog('card_type_update', { appId: cur.app_id, ip, detail: { id, name: patch.name ?? cur.name }, operator: op });
+  return getCardType(id)!;
+}
+
+export function deleteCardType(id: number, op: Operator, ip?: string): void {
+  const cur = getCardType(id);
+  if (!cur) throw new ApiError(E.BAD_REQUEST, '卡种不存在', undefined, 404);
+  run('DELETE FROM card_types WHERE id = ?', id);
+  addLog('card_type_delete', { appId: cur.app_id, ip, detail: { id, name: cur.name }, operator: op });
+}
+
+// ---------- 卡密生成 / 导入 / 查询 / 批处理 ----------
+
+export interface GenerateCardsInput {
+  app_id: string;
+  card_type_id?: number;
+  card_type?: string;
+  duration_seconds?: number | null;
+  points?: number;
+  count: number;
+  prefix?: string;
+  max_devices?: number;
+  note?: string;
+  owner_agent_id?: number | null;
+  cost_each?: number;
+}
+
+export function generateCards(input: GenerateCardsInput, op: Operator, ip?: string): { batch_id: string; cards: string[] } {
+  if (!getApp(input.app_id)) throw new ApiError(E.APP_DISABLED, '应用不存在', undefined, 404);
+  const ct = input.card_type_id ? getCardType(input.card_type_id) : undefined;
+  if (input.card_type_id && (!ct || ct.app_id !== input.app_id)) {
+    throw new ApiError(E.BAD_REQUEST, '指定的卡种不存在或不属于该应用');
+  }
+  const typeName = ct?.name ?? input.card_type ?? '自定义卡';
+  const durationSeconds = ct ? ct.duration_seconds : (input.duration_seconds ?? null);
+  const pointsVal = ct ? (ct.points > 0 ? ct.points : null) : input.points && input.points > 0 ? input.points : null;
+  const maxDevices = Math.max(1, input.max_devices ?? ct?.max_devices ?? 1);
+  const prefix = (input.prefix ?? ct?.prefix ?? '').trim().toUpperCase();
+  const now = Date.now();
+  const batchId = `B${now.toString(36).toUpperCase()}`;
+  const keys: string[] = [];
+
+  transaction(() => {
+    for (let i = 0; i < input.count; i++) {
+      let key = '';
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const candidate = randomCardKey(prefix);
+        if (!getCard(candidate)) {
+          key = candidate;
+          break;
+        }
+      }
+      if (!key) throw new Error('生成唯一卡密失败');
+      run(
+        `INSERT INTO cards (
+          app_id, card_key, card_type, card_type_id, duration_seconds, status, note, batch_id,
+          owner_agent_id, cost, max_devices, points, points_total, created_at
+        ) VALUES (?,?,?,?,?,'unused',?,?,?,?,?,?,?,?)`,
+        input.app_id,
+        key,
+        typeName,
+        ct?.id ?? null,
+        durationSeconds,
+        input.note ?? '',
+        batchId,
+        input.owner_agent_id ?? null,
+        input.cost_each ?? 0,
+        maxDevices,
+        pointsVal,
+        pointsVal,
+        now,
+      );
+      keys.push(key);
+    }
+    addLog('cards_generate', {
+      appId: input.app_id,
+      ip,
+      detail: { batch_id: batchId, count: keys.length, card_type: typeName },
+      operator: op,
+    });
+  });
+
+  return { batch_id: batchId, cards: keys };
+}
+
+export function importCards(
+  input: {
+    app_id: string;
+    card_type_id?: number;
+    card_type?: string;
+    duration_seconds?: number | null;
+    points?: number;
+    max_devices?: number;
+    note?: string;
+    keys: string[];
+  },
+  op: Operator,
+  ip?: string,
+): { batch_id: string; imported: number; skipped: number } {
+  if (!getApp(input.app_id)) throw new ApiError(E.APP_DISABLED, '应用不存在', undefined, 404);
+  const ct = input.card_type_id ? getCardType(input.card_type_id) : undefined;
+  const typeName = ct?.name ?? input.card_type ?? '导入卡';
+  const durationSeconds = ct ? ct.duration_seconds : (input.duration_seconds ?? null);
+  const pointsVal = ct ? (ct.points > 0 ? ct.points : null) : input.points && input.points > 0 ? input.points : null;
+  const maxDevices = Math.max(1, input.max_devices ?? ct?.max_devices ?? 1);
+  const now = Date.now();
+  const batchId = `IMP${now.toString(36).toUpperCase()}`;
+  let imported = 0;
+  let skipped = 0;
+
+  transaction(() => {
+    for (const raw of input.keys) {
+      const k = raw.trim();
+      if (!k || k.length < 4 || k.length > 64) {
+        skipped++;
+        continue;
+      }
+      if (getCard(k)) {
+        skipped++;
+        continue;
+      }
+      run(
+        `INSERT INTO cards (
+          app_id, card_key, card_type, card_type_id, duration_seconds, status, note, batch_id,
+          max_devices, points, points_total, created_at
+        ) VALUES (?,?,?,?,?,'unused',?,?,?,?,?,?)`,
+        input.app_id,
+        k,
+        typeName,
+        ct?.id ?? null,
+        durationSeconds,
+        input.note ?? '',
+        batchId,
+        maxDevices,
+        pointsVal,
+        pointsVal,
+        now,
+      );
+      imported++;
+    }
+    addLog('cards_import', { appId: input.app_id, ip, detail: { batch_id: batchId, imported, skipped }, operator: op });
+  });
+
+  return { batch_id: batchId, imported, skipped };
+}
+
+export interface ListCardsFilter {
+  app_id?: string;
+  status?: string;
+  card_type?: string;
+  batch_id?: string;
+  q?: string;
+  owner_agent_ids?: number[];
+  page: number;
+  pageSize: number;
+}
+
+export function listCards(f: ListCardsFilter): { total: number; items: ReturnType<typeof enrichCard>[] } {
+  const now = Date.now();
+  const where: string[] = ['1=1'];
+  const params: (string | number)[] = [];
+
+  if (f.app_id) {
+    where.push('c.app_id = ?');
+    params.push(f.app_id);
+  }
+  if (f.card_type) {
+    where.push('c.card_type = ?');
+    params.push(f.card_type);
+  }
+  if (f.batch_id) {
+    where.push('c.batch_id = ?');
+    params.push(f.batch_id);
+  }
+  if (f.owner_agent_ids) {
+    if (f.owner_agent_ids.length === 0) return { total: 0, items: [] };
+    where.push(`c.owner_agent_id IN (${f.owner_agent_ids.map(() => '?').join(',')})`);
+    params.push(...f.owner_agent_ids);
+  }
+  if (f.q?.trim()) {
+    const like = likeArg(f.q.trim());
+    where.push("(c.card_key LIKE ? ESCAPE '\\' OR c.note LIKE ? ESCAPE '\\' OR c.batch_id LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM card_devices d WHERE d.card_id = c.id AND d.hwid LIKE ? ESCAPE '\\'))");
+    params.push(like, like, like, like);
+  }
+  if (f.status) {
+    if (f.status === 'banned') {
+      where.push("c.status = 'banned'");
+    } else if (f.status === 'frozen') {
+      where.push("c.status != 'banned' AND (c.frozen_by IS NOT NULL OR a.frozen_at IS NOT NULL)");
+    } else if (f.status === 'unused') {
+      where.push("c.status = 'unused' AND c.frozen_by IS NULL AND a.frozen_at IS NULL");
+    } else if (f.status === 'expired') {
+      where.push("c.status = 'active' AND c.frozen_by IS NULL AND a.frozen_at IS NULL AND ((c.expire_at IS NOT NULL AND c.expire_at <= ?) OR (c.points IS NOT NULL AND c.points <= 0))");
+      params.push(now);
+    } else if (f.status === 'active') {
+      where.push("c.status = 'active' AND c.frozen_by IS NULL AND a.frozen_at IS NULL AND (c.expire_at IS NULL OR c.expire_at > ?) AND (c.points IS NULL OR c.points > 0)");
+      params.push(now);
+    }
+  }
+
+  const sqlWhere = where.join(' AND ');
+  const total = count(`SELECT COUNT(*) AS c FROM cards c JOIN apps a ON a.app_id = c.app_id WHERE ${sqlWhere}`, ...params);
+  const offset = (f.page - 1) * f.pageSize;
+  const rows = all<CardRow & { app_frozen_at: number | null; owner_name: string | null }>(
+    `SELECT c.*, a.frozen_at AS app_frozen_at, ag.username AS owner_name
+     FROM cards c
+     JOIN apps a ON a.app_id = c.app_id
+     LEFT JOIN agents ag ON ag.id = c.owner_agent_id
+     WHERE ${sqlWhere}
+     ORDER BY c.id DESC
+     LIMIT ? OFFSET ?`,
+    ...params,
+    f.pageSize,
+    offset,
+  );
+
+  return {
+    total,
+    items: rows.map((r) => {
+      const { app_frozen_at, owner_name, ...card } = r;
+      const checked = maybeAutoUnban(card, now);
+      return Object.assign(enrichCard(checked, app_frozen_at !== null, now), { owner_name });
+    }),
+  };
+}
+
+export function getCardDetail(id: number) {
+  const row = one<CardRow>('SELECT * FROM cards WHERE id = ?', id);
+  if (!row) throw new ApiError(E.CARD_NOT_FOUND, '卡密不存在', undefined, 404);
+  const app = getApp(row.app_id)!;
+  const now = Date.now();
+  const card = maybeAutoUnban(row, now);
+  const devices = getDevices(card.id);
+  const data = all<CardDataRow>('SELECT * FROM card_data WHERE card_id = ? ORDER BY key ASC', card.id);
+  const ct = card.card_type_id ? getCardType(card.card_type_id) : undefined;
+  return {
+    ...enrichCard(card, app.frozen_at !== null, now),
+    max_unbinds: effectiveMaxUnbinds(app.max_unbinds, card.extra_unbinds),
+    free_unbinds_left: freeUnbindsLeft(card, ct, now),
+    unbind_deduct_hours: app.unbind_deduct_hours,
+    devices,
+    data,
+  };
+}
+
+export interface BatchCardsInput {
+  ids: number[];
+  action: 'ban' | 'unban' | 'freeze' | 'unfreeze' | 'delete' | 'add_time' | 'add_points' | 'set_note' | 'extra_unbinds' | 'unbind_all';
+  ban_hours?: number;
+  ban_reason?: string;
+  ban_freeze?: boolean;
+  delta_seconds?: number;
+  delta_points?: number;
+  note?: string;
+  extra_unbinds?: number;
+}
+
+export function batchCards(input: BatchCardsInput, op: Operator, ip?: string, scopeAgentIds?: number[]): { affected: number } {
+  if (input.ids.length === 0) return { affected: 0 };
+  const now = Date.now();
+  let affected = 0;
+
+  transaction(() => {
+    for (const id of input.ids) {
+      const card = one<CardRow>('SELECT * FROM cards WHERE id = ?', id);
+      if (!card) continue;
+      if (scopeAgentIds && (card.owner_agent_id === null || !scopeAgentIds.includes(card.owner_agent_id))) continue;
+
+      switch (input.action) {
+        case 'ban': {
+          const banUntil = input.ban_hours && input.ban_hours > 0 ? now + Math.floor(input.ban_hours * 3600_000) : null;
+          const freeze = Boolean(input.ban_freeze && banUntil && card.status === 'active' && card.frozen_by === null);
+          const rem = freeze ? remainingMsToFreeze(card, now) : card.frozen_remaining_ms;
+          run(
+            `UPDATE cards SET status = 'banned', ban_until = ?, banned_by = ?, ban_reason = ?, ban_freeze = ?
+             ${freeze ? ", frozen_by = 'ban', frozen_at = ?, frozen_remaining_ms = ?, frozen_op = ?" : ''}
+             WHERE id = ?`,
+            ...(freeze
+              ? [banUntil, op.name ?? '', input.ban_reason ?? '', 1, now, rem, op.name ?? '', card.id]
+              : [banUntil, op.name ?? '', input.ban_reason ?? '', 0, card.id]),
+          );
+          kickCard(card.card_key, E.CARD_BANNED);
+          affected++;
+          break;
+        }
+        case 'unban': {
+          if (card.status !== 'banned') break;
+          const restoredStatus = card.activated_at !== null ? 'active' : 'unused';
+          const nextExpire = card.ban_freeze && card.frozen_by === 'ban' ? expireAtAfterUnfreeze(card, now) : card.expire_at;
+          const clearFreeze = card.frozen_by === 'ban';
+          run(
+            `UPDATE cards SET status = ?, expire_at = ?, ban_until = NULL, banned_by = NULL, ban_reason = NULL, ban_freeze = 0
+             ${clearFreeze ? ', frozen_by = NULL, frozen_at = NULL, frozen_remaining_ms = NULL, frozen_op = NULL' : ''}
+             WHERE id = ?`,
+            restoredStatus,
+            nextExpire,
+            card.id,
+          );
+          affected++;
+          break;
+        }
+        case 'freeze': {
+          if (card.status === 'banned' || card.frozen_by !== null) break;
+          const rem = remainingMsToFreeze(card, now);
+          run(
+            "UPDATE cards SET frozen_by = 'manual', frozen_at = ?, frozen_remaining_ms = ?, frozen_op = ? WHERE id = ?",
+            now,
+            rem,
+            op.name ?? '',
+            card.id,
+          );
+          kickCard(card.card_key, E.FROZEN);
+          affected++;
+          break;
+        }
+        case 'unfreeze': {
+          if (card.frozen_by !== 'manual') break;
+          const nextExpire = expireAtAfterUnfreeze(card, now);
+          run(
+            'UPDATE cards SET expire_at = ?, frozen_by = NULL, frozen_at = NULL, frozen_remaining_ms = NULL, frozen_op = NULL WHERE id = ?',
+            nextExpire,
+            card.id,
+          );
+          affected++;
+          break;
+        }
+        case 'delete': {
+          if (scopeAgentIds && card.status !== 'unused') break;
+          kickCard(card.card_key, E.CARD_NOT_FOUND);
+          run('DELETE FROM cards WHERE id = ?', card.id);
+          affected++;
+          break;
+        }
+        case 'add_time': {
+          const deltaMs = (input.delta_seconds ?? 0) * 1000;
+          if (!deltaMs) break;
+          const patch = addTimePatch(card, deltaMs, now);
+          if (!patch) break;
+          run(`UPDATE cards SET ${patch.field} = ? WHERE id = ?`, patch.value, card.id);
+          affected++;
+          break;
+        }
+        case 'add_points': {
+          const delta = Math.trunc(input.delta_points ?? 0);
+          if (!delta) break;
+          const curPts = card.points ?? 0;
+          const curTotal = card.points_total ?? 0;
+          const nextPts = Math.max(0, curPts + delta);
+          const nextTotal = delta > 0 ? curTotal + delta : curTotal;
+          run('UPDATE cards SET points = ?, points_total = ? WHERE id = ?', nextPts, nextTotal, card.id);
+          affected++;
+          break;
+        }
+        case 'set_note': {
+          run('UPDATE cards SET note = ? WHERE id = ?', input.note ?? '', card.id);
+          affected++;
+          break;
+        }
+        case 'extra_unbinds': {
+          const next = Math.max(0, Math.trunc(input.extra_unbinds ?? 0));
+          run('UPDATE cards SET extra_unbinds = ? WHERE id = ?', next, card.id);
+          affected++;
+          break;
+        }
+        case 'unbind_all': {
+          const r = run('DELETE FROM card_devices WHERE card_id = ?', card.id);
+          if (Number(r.changes) > 0) {
+            kickCard(card.card_key, E.KICKED);
+            affected++;
+          }
+          break;
+        }
+      }
+    }
+    addLog(`cards_batch_${input.action}`, {
+      ip,
+      detail: { count: input.ids.length, affected },
+      operator: op,
+    });
+  });
+
+  return { affected };
+}
+
+export function adminUnbindDevice(cardId: number, hwid: string | undefined, op: Operator, ip?: string, scopeAgentIds?: number[]): void {
+  const card = one<CardRow>('SELECT * FROM cards WHERE id = ?', cardId);
+  if (!card) throw new ApiError(E.CARD_NOT_FOUND, '卡密不存在', undefined, 404);
+  if (scopeAgentIds && (card.owner_agent_id === null || !scopeAgentIds.includes(card.owner_agent_id))) {
+    throw new ApiError(403, '无权操作非名下卡密', undefined, 403);
+  }
+  if (hwid) {
+    run('DELETE FROM card_devices WHERE card_id = ? AND hwid = ?', card.id, hwid);
+    kickCardDevice(card.card_key, hwid, E.KICKED);
+  } else {
+    run('DELETE FROM card_devices WHERE card_id = ?', card.id);
+    kickCard(card.card_key, E.KICKED);
+  }
+  addLog('card_admin_unbind', { appId: card.app_id, cardKey: card.card_key, ip, detail: { hwid: hwid ?? 'ALL' }, operator: op });
+}
+
+export function adminRebindDevice(cardId: number, oldHwid: string, newHwid: string, op: Operator, ip?: string): void {
+  const card = one<CardRow>('SELECT * FROM cards WHERE id = ?', cardId);
+  if (!card) throw new ApiError(E.CARD_NOT_FOUND, '卡密不存在', undefined, 404);
+  const trimmed = newHwid.trim();
+  if (!trimmed) throw new ApiError(E.BAD_REQUEST, '新设备码不能为空');
+  transaction(() => {
+    const r = run('UPDATE card_devices SET hwid = ?, bound_at = ? WHERE card_id = ? AND hwid = ?', trimmed, Date.now(), card.id, oldHwid);
+    if (Number(r.changes) === 0) throw new ApiError(E.BAD_REQUEST, '原设备未绑定');
+    kickCardDevice(card.card_key, oldHwid, E.KICKED);
+    addLog('card_rebind', { appId: card.app_id, cardKey: card.card_key, ip, detail: { oldHwid, newHwid: trimmed }, operator: op });
+  });
+}
+
+// ---------- 客户端 v2 核心业务 ----------
+
+export function clientLogin(input: {
+  app: AppRow;
+  card_key: string;
+  hwid: string;
+  version?: string;
+  binary_hash?: string;
+  ip: string;
+}) {
+  const { app, ip } = input;
+  const hwid = input.hwid.trim();
+  const cardKey = input.card_key.trim();
+  checkAppAccess(app, input.version, hwid, ip);
+  checkIntegrity(app, input.binary_hash, cardKey, hwid, ip);
+
+  return transaction(() => {
+    const raw = one<CardRow>('SELECT * FROM cards WHERE app_id = ? AND card_key = ?', app.app_id, cardKey);
+    if (!raw) {
+      addLogSurviving('login_fail', { appId: app.app_id, cardKey, ip, detail: { reason: 'not_found', hwid } });
+      throw new ApiError(E.CARD_NOT_FOUND);
+    }
+    const now = Date.now();
+    const card = maybeAutoUnban(raw, now);
+    const denied = denyCode(card, app.frozen_at !== null, now);
+    if (denied !== null) {
+      addLogSurviving('login_fail', { appId: app.app_id, cardKey, ip, detail: { code: denied, hwid } });
+      throw new ApiError(denied);
+    }
+    if (card.points !== null && card.points <= 0 && card.duration_seconds === null) {
+      throw new ApiError(E.POINTS_EXHAUSTED);
+    }
+
+    let expireAt = card.expire_at;
+    if (card.status === 'unused') {
+      expireAt = expireAtOnActivate(card.duration_seconds, now);
+      run(
+        `UPDATE cards SET status = 'active', activated_at = ?, expire_at = ?, last_login_at = ?, last_ip = ?, login_count = login_count + 1 WHERE id = ?`,
+        now,
+        expireAt,
+        now,
+        ip,
+        card.id,
+      );
+      run(
+        `INSERT INTO card_devices (card_id, hwid, bound_at, last_login_at, last_ip, login_count) VALUES (?,?,?,?,?,1)`,
+        card.id,
+        hwid,
+        now,
+        now,
+        ip,
+      );
+      addLog('card_activate', { appId: app.app_id, cardKey, ip, detail: { hwid, version: input.version ?? '' } });
+    } else {
+      const devices = getDevices(card.id);
+      const bound = devices.find((d) => d.hwid === hwid);
+      if (bound) {
+        run('UPDATE card_devices SET last_login_at = ?, last_ip = ?, login_count = login_count + 1 WHERE id = ?', now, ip, bound.id);
+      } else if (devices.length < card.max_devices) {
+        run(
+          `INSERT INTO card_devices (card_id, hwid, bound_at, last_login_at, last_ip, login_count) VALUES (?,?,?,?,?,1)`,
+          card.id,
+          hwid,
+          now,
+          now,
+          ip,
+        );
+      } else {
+        const code = card.max_devices > 1 ? E.DEVICE_LIMIT : E.HWID_MISMATCH;
+        addLogSurviving('login_fail', { appId: app.app_id, cardKey, ip, detail: { code, hwid, bound: devices.length } });
+        throw new ApiError(code);
+      }
+      run('UPDATE cards SET last_login_at = ?, last_ip = ?, login_count = login_count + 1 WHERE id = ?', now, ip, card.id);
+    }
+
+    const { token } = createSession({
+      appId: app.app_id,
+      cardKey,
+      hwid,
+      version: input.version ?? '',
+      isTrial: false,
+      ip,
+      heartbeatInterval: app.heartbeat_interval,
+      allowMultiLogin: Boolean(app.allow_multi_login),
+      maxDevices: card.max_devices,
+    });
+
+    addLog('card_login', { appId: app.app_id, cardKey, ip, detail: { hwid, version: input.version ?? '' } });
+
+    const remainingSeconds = expireAt === null ? null : Math.max(0, Math.floor((expireAt - now) / 1000));
+    return {
+      token,
+      card_key: cardKey,
+      card_type: card.card_type,
+      is_trial: false,
+      expire_at: expireAt,
+      remaining_seconds: remainingSeconds,
+      points: card.points,
+      points_total: card.points_total,
+      heartbeat_interval: app.heartbeat_interval,
+      vars_version: app.vars_version,
+      vars: getVars(app.app_id, false),
+      announcements: getActiveAnnouncements(app.app_id),
+      update: buildUpdatePayload(app, input.version),
+      server_time: now,
+    };
+  });
+}
+
+export function clientTrial(input: { app: AppRow; hwid: string; version?: string; binary_hash?: string; ip: string }) {
+  const { app, ip } = input;
+  const hwid = input.hwid.trim();
+  checkAppAccess(app, input.version, hwid, ip);
+  checkIntegrity(app, input.binary_hash, null, hwid, ip);
+  if (!app.trial_enabled) throw new ApiError(E.TRIAL_DISABLED);
+  if (app.frozen_at !== null) throw new ApiError(E.FROZEN);
+
+  return transaction(() => {
+    const now = Date.now();
+    let trial = one<TrialRow>('SELECT * FROM trials WHERE app_id = ? AND hwid = ?', app.app_id, hwid);
+    if (!trial) {
+      // 防止单 IP 刷大量新 HWID 试用
+      const dayStart = localDayIndex(now) * 86400_000;
+      const ipTrialsToday = count(
+        'SELECT COUNT(*) AS c FROM trials WHERE app_id = ? AND last_ip = ? AND created_at >= ?',
+        app.app_id,
+        ip,
+        dayStart,
+      );
+      if (ipTrialsToday >= config.trialPerIpPerDay) {
+        throw new ApiError(E.RATE_LIMIT, '当前网络今日试用次数已达上限');
+      }
+      const expireAt = now + app.trial_seconds * 1000;
+      run(
+        'INSERT INTO trials (app_id, hwid, created_at, expire_at, last_login_at, last_ip, login_count) VALUES (?,?,?,?,?,?,1)',
+        app.app_id,
+        hwid,
+        now,
+        expireAt,
+        now,
+        ip,
+      );
+      trial = one<TrialRow>('SELECT * FROM trials WHERE app_id = ? AND hwid = ?', app.app_id, hwid)!;
+      addLog('trial_start', { appId: app.app_id, ip, detail: { hwid, expire_at: expireAt } });
+    } else {
+      if (trial.expire_at <= now) throw new ApiError(E.TRIAL_ENDED);
+      run('UPDATE trials SET last_login_at = ?, last_ip = ?, login_count = login_count + 1 WHERE id = ?', now, ip, trial.id);
+    }
+
+    const { token } = createSession({
+      appId: app.app_id,
+      cardKey: null,
+      hwid,
+      version: input.version ?? '',
+      isTrial: true,
+      ip,
+      heartbeatInterval: app.heartbeat_interval,
+      allowMultiLogin: Boolean(app.allow_multi_login),
+      maxDevices: 1,
+    });
+
+    return {
+      token,
+      card_key: '',
+      card_type: '免费试用',
+      is_trial: true,
+      expire_at: trial.expire_at,
+      remaining_seconds: Math.max(0, Math.floor((trial.expire_at - now) / 1000)),
+      points: null,
+      points_total: null,
+      heartbeat_interval: app.heartbeat_interval,
+      vars_version: app.vars_version,
+      vars: getVars(app.app_id, true),
+      announcements: getActiveAnnouncements(app.app_id),
+      update: buildUpdatePayload(app, input.version),
+      server_time: now,
+    };
+  });
+}
+
+export function clientHeartbeat(input: {
+  app: AppRow;
+  tokenHash: string;
+  cardKey: string | null;
+  hwid: string;
+  isTrial: boolean;
+  varsVersion?: number;
+  ip: string;
+}) {
+  const { app, ip } = input;
+  if (isBlacklisted(app.app_id, 'ip', ip) || isBlacklisted(app.app_id, 'hwid', input.hwid)) {
+    throw new ApiError(E.BLACKLISTED);
+  }
+  if (app.status === 'disabled') throw new ApiError(E.APP_DISABLED);
+  if (app.status === 'maintenance') throw new ApiError(E.APP_MAINTENANCE, app.maintenance_msg || '应用维护中');
+  if (app.frozen_at !== null) throw new ApiError(E.FROZEN);
+
+  const now = Date.now();
+  let expireAt: number | null = null;
+  let points: number | null = null;
+
+  if (input.isTrial) {
+    const trial = one<TrialRow>('SELECT * FROM trials WHERE app_id = ? AND hwid = ?', app.app_id, input.hwid);
+    if (!trial || trial.expire_at <= now) throw new ApiError(E.TRIAL_ENDED);
+    expireAt = trial.expire_at;
+  } else {
+    if (!input.cardKey) throw new ApiError(E.SESSION_INVALID);
+    const raw = one<CardRow>('SELECT * FROM cards WHERE app_id = ? AND card_key = ?', app.app_id, input.cardKey);
+    if (!raw) throw new ApiError(E.CARD_NOT_FOUND);
+    const card = maybeAutoUnban(raw, now);
+    const denied = denyCode(card, false, now);
+    if (denied !== null) throw new ApiError(denied);
+    if (card.points !== null && card.points <= 0 && card.duration_seconds === null) {
+      throw new ApiError(E.POINTS_EXHAUSTED);
+    }
+    const bound = count('SELECT COUNT(*) AS c FROM card_devices WHERE card_id = ? AND hwid = ?', card.id, input.hwid) > 0;
+    if (!bound) throw new ApiError(E.HWID_MISMATCH);
+    expireAt = card.expire_at;
+    points = card.points;
+  }
+
+  touchSession(input.tokenHash, app.heartbeat_interval, ip);
+  const varsChanged = input.varsVersion !== undefined && input.varsVersion !== app.vars_version;
+  return {
+    expire_at: expireAt,
+    remaining_seconds: expireAt === null ? null : Math.max(0, Math.floor((expireAt - now) / 1000)),
+    points,
+    vars_version: app.vars_version,
+    ...(varsChanged ? { vars: getVars(app.app_id, input.isTrial) } : {}),
+    server_time: now,
+  };
+}
+
+export function clientQueryCard(app: AppRow, cardKey: string, hwid?: string) {
+  const raw = one<CardRow>('SELECT * FROM cards WHERE app_id = ? AND card_key = ?', app.app_id, cardKey.trim());
+  if (!raw) throw new ApiError(E.CARD_NOT_FOUND);
+  const now = Date.now();
+  const card = maybeAutoUnban(raw, now);
+  const devices = getDevices(card.id);
+  const ct = card.card_type_id ? getCardType(card.card_type_id) : undefined;
+  const maxUnbinds = effectiveMaxUnbinds(app.max_unbinds, card.extra_unbinds);
+  const freeLeft = freeUnbindsLeft(card, ct, now);
+  return {
+    card_key: card.card_key,
+    card_type: card.card_type,
+    status: displayStatus(card, app.frozen_at !== null, now),
+    duration_seconds: card.duration_seconds,
+    activated_at: card.activated_at,
+    expire_at: card.expire_at,
+    remaining_seconds: displayRemainingSeconds(card, now),
+    points: card.points,
+    points_total: card.points_total,
+    max_devices: card.max_devices,
+    bound_devices: devices.length,
+    hwid_bound: hwid ? devices.some((d) => d.hwid === hwid.trim()) : false,
+    unbind_count: card.unbind_count,
+    max_unbinds: maxUnbinds,
+    free_unbinds_left: freeLeft,
+    unbind_deduct_hours: app.unbind_deduct_hours,
+  };
+}
+
+export function clientUnbindCard(app: AppRow, cardKey: string, hwid: string, ip: string) {
+  const cleanHwid = hwid.trim();
+  const cleanKey = cardKey.trim();
+  checkAppAccess(app, undefined, cleanHwid, ip);
+
+  return transaction(() => {
+    const raw = one<CardRow>('SELECT * FROM cards WHERE app_id = ? AND card_key = ?', app.app_id, cleanKey);
+    if (!raw) throw new ApiError(E.CARD_NOT_FOUND);
+    const now = Date.now();
+    const card = maybeAutoUnban(raw, now);
+    if (card.status === 'unused') throw new ApiError(E.CARD_NOT_ACTIVATED);
+    const denied = denyCode(card, app.frozen_at !== null, now);
+    if (denied !== null) throw new ApiError(denied);
+
+    const devices = getDevices(card.id);
+    if (devices.length === 0) throw new ApiError(E.BAD_REQUEST, '当前卡密未绑定任何设备');
+
+    const ct = card.card_type_id ? getCardType(card.card_type_id) : undefined;
+    const limit = effectiveMaxUnbinds(app.max_unbinds, card.extra_unbinds);
+    const plan = planUnbind(card, ct, limit, app.unbind_deduct_hours, now);
+    if (plan.overLimit) throw new ApiError(E.UNBIND_LIMIT);
+
+    const nextUnbindCount = plan.free ? card.unbind_count : card.unbind_count + 1;
+    run(
+      'UPDATE cards SET unbind_count = ?, period_idx = ?, period_free_used = ?, expire_at = ? WHERE id = ?',
+      nextUnbindCount,
+      plan.periodIdx,
+      plan.periodUsed,
+      plan.expireAt,
+      card.id,
+    );
+
+    // 单设备卡解绑全部绑定；多设备卡优先解绑指定 hwid，若不在列表中则解绑最早绑定的设备
+    if (card.max_devices <= 1) {
+      run('DELETE FROM card_devices WHERE card_id = ?', card.id);
+      kickCard(card.card_key, E.KICKED);
+    } else {
+      const target = devices.find((d) => d.hwid === cleanHwid) ?? devices[0]!;
+      run('DELETE FROM card_devices WHERE id = ?', target.id);
+      kickCardDevice(card.card_key, target.hwid, E.KICKED);
+    }
+
+    addLog('card_unbind', {
+      appId: app.app_id,
+      cardKey: card.card_key,
+      ip,
+      detail: { hwid: cleanHwid, free: plan.free, deduct_hours: plan.deductHours },
+    });
+
+    return {
+      unbind_count: nextUnbindCount,
+      max_unbinds: limit,
+      free_unbind: plan.free,
+      free_unbinds_left: plan.freeLeft,
+      deduct_hours: plan.deductHours,
+      expire_at: plan.expireAt,
+      remaining_seconds: plan.expireAt === null ? null : Math.max(0, Math.floor((plan.expireAt - now) / 1000)),
+    };
+  });
+}
+
+export function clientConsumePoints(appId: string, cardKey: string, amount: number, reason: string, ip: string) {
+  return transaction(() => {
+    const r = run(
+      'UPDATE cards SET points = points - ? WHERE app_id = ? AND card_key = ? AND points IS NOT NULL AND points >= ?',
+      amount,
+      appId,
+      cardKey,
+      amount,
+    );
+    if (Number(r.changes) === 0) throw new ApiError(E.POINTS_EXHAUSTED);
+    const cur = one<{ points: number; points_total: number | null }>('SELECT points, points_total FROM cards WHERE card_key = ?', cardKey)!;
+    addLog('points_consume', { appId, cardKey, ip, detail: { amount, reason, remaining: cur.points } });
+    return { points: cur.points, points_total: cur.points_total };
+  });
+}
+
+// ---------- 卡密云端 KV（客户端 + 管理端） ----------
+
+const MAX_CARD_DATA_KEYS = 32;
+const MAX_CARD_DATA_VALUE_BYTES = 16 * 1024;
+
+export function getCardDataMap(cardId: number): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const r of all<{ key: string; value: string }>('SELECT key, value FROM card_data WHERE card_id = ?', cardId)) {
+    out[r.key] = r.value;
+  }
+  return out;
+}
+
+export function setCardDataEntry(cardId: number, key: string, value: string, isAdmin: boolean, locked?: boolean): void {
+  if (!/^[a-zA-Z0-9_.-]{1,64}$/.test(key)) throw new ApiError(E.BAD_REQUEST, '数据键名不合法');
+  if (Buffer.byteLength(value, 'utf8') > MAX_CARD_DATA_VALUE_BYTES) {
+    throw new ApiError(E.BAD_REQUEST, '单条云端数据不能超过 16 KB');
+  }
+  const existing = one<CardDataRow>('SELECT * FROM card_data WHERE card_id = ? AND key = ?', cardId, key);
+  if (existing) {
+    if (!isAdmin && existing.locked) throw new ApiError(E.BAD_REQUEST, '该云端数据已被管理员锁定，客户端不可修改');
+    run(
+      'UPDATE card_data SET value = ?, locked = ?, updated_at = ? WHERE card_id = ? AND key = ?',
+      value,
+      isAdmin && locked !== undefined ? (locked ? 1 : 0) : existing.locked,
+      Date.now(),
+      cardId,
+      key,
+    );
+    return;
+  }
+  if (!isAdmin && count('SELECT COUNT(*) AS c FROM card_data WHERE card_id = ?', cardId) >= MAX_CARD_DATA_KEYS) {
+    throw new ApiError(E.BAD_REQUEST, `单张卡密最多保存 ${MAX_CARD_DATA_KEYS} 条云端数据`);
+  }
+  run(
+    'INSERT INTO card_data (card_id, key, value, locked, updated_at) VALUES (?,?,?,?,?)',
+    cardId,
+    key,
+    value,
+    isAdmin && locked ? 1 : 0,
+    Date.now(),
+  );
+}
+
+export function deleteCardDataEntry(cardId: number, key: string, isAdmin: boolean): void {
+  const existing = one<CardDataRow>('SELECT * FROM card_data WHERE card_id = ? AND key = ?', cardId, key);
+  if (!existing) return;
+  if (!isAdmin && existing.locked) throw new ApiError(E.BAD_REQUEST, '该云端数据已被管理员锁定，客户端不可删除');
+  run('DELETE FROM card_data WHERE card_id = ? AND key = ?', cardId, key);
+}
+
+// ---------- 试用管理 ----------
+
+export function listTrials(appId: string, q: string | undefined, page: number, pageSize: number) {
+  const where: string[] = ['app_id = ?'];
+  const params: (string | number)[] = [appId];
+  if (q?.trim()) {
+    const like = likeArg(q.trim());
+    where.push("(hwid LIKE ? ESCAPE '\\' OR last_ip LIKE ? ESCAPE '\\')");
+    params.push(like, like);
+  }
+  const sqlWhere = where.join(' AND ');
+  const total = count(`SELECT COUNT(*) AS c FROM trials WHERE ${sqlWhere}`, ...params);
+  const items = all<TrialRow>(
+    `SELECT * FROM trials WHERE ${sqlWhere} ORDER BY id DESC LIMIT ? OFFSET ?`,
+    ...params,
+    pageSize,
+    (page - 1) * pageSize,
+  );
+  return { total, items };
+}
+
+export function resetTrial(id: number, op: Operator, ip?: string): void {
+  const row = one<TrialRow>('SELECT * FROM trials WHERE id = ?', id);
+  if (!row) throw new ApiError(E.BAD_REQUEST, '试用记录不存在', undefined, 404);
+  kickTrial(row.app_id, row.hwid, E.KICKED);
+  run('DELETE FROM trials WHERE id = ?', id);
+  addLog('trial_reset', { appId: row.app_id, ip, detail: { hwid: row.hwid }, operator: op });
+}

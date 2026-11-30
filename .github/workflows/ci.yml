@@ -1,0 +1,124 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  server-and-web:
+    name: Server & Web (Node ${{ matrix.node-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ['22', '24']
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+          cache-dependency-path: |
+            server/package-lock.json
+            web/package-lock.json
+
+      - name: Install & test server
+        working-directory: server
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+
+      - name: Install, typecheck & build web
+        working-directory: web
+        run: |
+          npm ci
+          npm run type-check
+          npm run build
+
+      - name: Smoke-test release packaging
+        if: matrix.node-version == '24'
+        run: |
+          node scripts/package.mjs --out /tmp/mixrauth-ci-release --base-url "https://example.invalid/mixrauth"
+          cd /tmp/mixrauth-ci-release
+          sha256sum -c mixrauth-latest.tar.gz.sha256
+          test -f install.sh
+          rm -rf /tmp/mixrauth-ci-release
+
+  cpp-sdk-windows:
+    name: C++17 SDK Build & Live E2E (Windows MSVC)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Build MixrAuth.sln (Debug|x64 & Release|x64, /W4 /WX)
+        run: |
+          msbuild sdk/cpp/vs/MixrAuth.sln /m /nologo /p:Configuration=Debug /p:Platform=x64
+          msbuild sdk/cpp/vs/MixrAuth.sln /m /nologo /p:Configuration=Release /p:Platform=x64
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+
+      - name: Run C++ SDK <-> Server E2E interop test
+        working-directory: server
+        run: |
+          npm ci
+          npm run build
+          npx tsx --test test/integration/cpp-sdk-interop.test.ts
+
+  docker-smoke:
+    name: Docker Image Build & Runtime Smoke
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -t mixrauth:ci .
+
+      - name: Verify /healthz, SPA index, and graceful shutdown
+        run: |
+          set -euo pipefail
+          docker run -d --name mixrauth-ci-smoke \
+            -p 18080:8080 \
+            -e ADMIN_USER=admin \
+            -e ADMIN_PASS=CiSmokePass123! \
+            mixrauth:ci
+          trap 'docker rm -f mixrauth-ci-smoke >/dev/null 2>&1 || true' EXIT
+
+          ready=0
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18080/healthz >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" -ne 1 ]; then
+            docker logs mixrauth-ci-smoke
+            exit 1
+          fi
+
+          curl -fsS http://127.0.0.1:18080/ | grep -qi "<!doctype html"
+          docker stop --time 15 mixrauth-ci-smoke

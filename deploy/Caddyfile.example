@@ -1,0 +1,4 @@
+# MixrAuth Caddy 自动 HTTPS 反向代理示例（by MixrNet）
+auth.mixrnet.com {
+    reverse_proxy 127.0.0.1:8080
+}
