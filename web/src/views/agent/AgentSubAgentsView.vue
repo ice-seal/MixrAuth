@@ -1,19 +1,32 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue';
-import { Plus, Send } from 'lucide-vue-next';
+import { computed, h, onMounted, reactive, ref } from 'vue';
+import {
+  NCard,
+  NButton,
+  NIcon,
+  NDataTable,
+  NTag,
+  NModal,
+  NForm,
+  NFormItem,
+  NInput,
+  NInputNumber,
+  NCheckbox,
+  NEmpty,
+  type DataTableColumns,
+} from 'naive-ui';
+import { Plus } from 'lucide-vue-next';
 import { agentApi } from '@/lib/http';
 import { fmtYuan } from '@/lib/format';
 import { useAppStore } from '@/stores/app';
 import { notify } from '@/ui/toast';
-import UiBadge from '@/ui/UiBadge.vue';
-import UiModal from '@/ui/UiModal.vue';
-import UiEmpty from '@/ui/UiEmpty.vue';
 
 const store = useAppStore();
 const subs = ref<any[]>([]);
 const myCardTypes = ref<any[]>([]);
 
 const createOpen = ref(false);
+const saving = ref(false);
 const form = reactive({
   username: '',
   password: '',
@@ -23,6 +36,12 @@ const form = reactive({
 });
 
 const transferTarget = ref<any | null>(null);
+const transferOpen = computed({
+  get: () => Boolean(transferTarget.value),
+  set: (v: boolean) => {
+    if (!v) transferTarget.value = null;
+  },
+});
 const transferYuan = ref(50);
 
 async function load() {
@@ -49,6 +68,7 @@ async function createSub() {
   const perms = Object.entries(form.permMap)
     .filter(([, v]) => v.enabled)
     .map(([id, v]) => ({ card_type_id: Number(id), price: Math.round(v.price_yuan * 100) }));
+  saving.value = true;
   try {
     await agentApi.post('/sub-agents', {
       username: form.username.trim(),
@@ -62,6 +82,8 @@ async function createSub() {
     await Promise.all([load(), store.loadAgentSession()]);
   } catch (e: any) {
     notify.error(e.message);
+  } finally {
+    saving.value = false;
   }
 }
 
@@ -79,115 +101,139 @@ async function doTransfer() {
     notify.error(e.message);
   }
 }
+
+const columns: DataTableColumns<any> = [
+  {
+    title: '代理账号',
+    key: 'username',
+    width: 220,
+    render: (s) =>
+      h('span', { style: 'font-weight:500;' }, [
+        s.username,
+        s.nickname ? h('span', { class: 'muted', style: 'margin-left:6px;font-weight:400;font-size:12px;' }, `(${s.nickname})`) : null,
+      ]),
+  },
+  {
+    title: '当前余额',
+    key: 'balance',
+    width: 140,
+    align: 'right',
+    render: (s) => h('span', { class: 'mono text-success', style: 'font-weight:600;' }, fmtYuan(s.balance)),
+  },
+  {
+    title: '累计制卡',
+    key: 'card_count',
+    width: 120,
+    render: (s) => h('span', { class: 'mono text-secondary' }, `${s.card_count} 张`),
+  },
+  {
+    title: '状态',
+    key: 'status',
+    width: 100,
+    render: (s) => h(NTag, { size: 'small', bordered: false, type: s.status === 'enabled' ? 'success' : 'error' }, () => (s.status === 'enabled' ? '正常' : '冻结')),
+  },
+  {
+    title: '操作',
+    key: 'actions',
+    width: 120,
+    fixed: 'right',
+    align: 'right',
+    render: (s) =>
+      h(
+        NButton,
+        {
+          text: true,
+          size: 'small',
+          type: 'primary',
+          onClick: () => {
+            transferTarget.value = s;
+            transferYuan.value = 50;
+          },
+        },
+        () => '划转余额',
+      ),
+  },
+];
 </script>
 
 <template>
-  <div class="space-y-5">
-    <div class="flex min-h-[40px] flex-wrap items-center justify-between gap-3">
+  <div class="page-frame">
+    <div class="page-head">
       <div>
-        <h1 class="text-[18px] font-semibold tracking-[-0.02em] text-[var(--mx-ink)]">下级代理</h1>
-        <p class="mt-0.5 text-xs text-[var(--mx-ink-secondary)]">下级拿货价自动防倒挂（不得低于您的拿货价），余额支持 1:1 实时划转</p>
+        <h1 class="page-head-title">下级代理</h1>
+        <p class="page-head-sub">下级拿货价自动防倒挂（不得低于您的拿货价），余额支持 1:1 实时划转</p>
       </div>
-      <button type="button" class="ui-btn ui-btn-primary" @click="openCreate">
-        <Plus class="h-3.5 w-3.5" /> 开设下级代理
-      </button>
+      <NButton type="primary" @click="openCreate">
+        <template #icon><NIcon :size="15"><Plus /></NIcon></template>
+        开设下级代理
+      </NButton>
     </div>
 
-    <section class="ui-card overflow-hidden">
-      <UiEmpty v-if="subs.length === 0" title="还没有直属下级代理" description="点击右上角「开设下级代理」拓展渠道">
-        <button type="button" class="ui-btn ui-btn-primary" @click="openCreate">
-          <Plus class="h-3.5 w-3.5" /> 开设下级代理
-        </button>
-      </UiEmpty>
-      <div v-else class="overflow-x-auto">
-        <table class="ui-table">
-          <thead>
-            <tr>
-              <th>代理账号</th>
-              <th>当前余额</th>
-              <th>累计制卡</th>
-              <th>状态</th>
-              <th class="ui-sticky-col text-right">操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="s in subs" :key="s.id">
-              <td class="whitespace-nowrap font-medium text-[var(--mx-ink)]">
-                {{ s.username }}
-                <span v-if="s.nickname" class="ml-1.5 text-xs font-normal text-[var(--mx-ink-muted)]">({{ s.nickname }})</span>
-              </td>
-              <td class="whitespace-nowrap font-mono text-xs font-semibold text-[#15803D] dark:text-[#34D399]">{{ fmtYuan(s.balance) }}</td>
-              <td class="whitespace-nowrap font-mono text-xs text-[var(--mx-ink-secondary)]">{{ s.card_count }} 张</td>
-              <td class="whitespace-nowrap">
-                <UiBadge :tone="s.status === 'enabled' ? 'emerald' : 'rose'">{{ s.status === 'enabled' ? '正常' : '冻结' }}</UiBadge>
-              </td>
-              <td class="ui-sticky-col whitespace-nowrap text-right">
-                <button type="button" class="ui-btn ui-btn-secondary ui-btn-sm" @click="transferTarget = s; transferYuan = 50">
-                  <Send class="h-3.5 w-3.5" /> 划转余额
-                </button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
+    <NCard bordered class="table-card-fill">
+      <NDataTable :columns="columns" :data="subs" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="760" flex-height />
+    </NCard>
 
-    <UiModal :open="createOpen" title="开设下级代理" size="lg" @close="createOpen = false">
-      <div class="space-y-4">
-        <div class="grid gap-3.5 sm:grid-cols-2">
-          <div>
-            <label class="ui-label">用户名</label>
-            <input v-model="form.username" class="ui-input font-mono" />
-          </div>
-          <div>
-            <label class="ui-label">登录密码（至少 6 位）</label>
-            <input v-model="form.password" type="password" class="ui-input" />
-          </div>
-          <div>
-            <label class="ui-label">昵称</label>
-            <input v-model="form.nickname" class="ui-input" />
-          </div>
-          <div>
-            <label class="ui-label">初始划转余额（元，从您的余额扣除）</label>
-            <input v-model.number="form.balance_yuan" type="number" min="0" step="0.01" class="ui-input font-mono" />
-          </div>
+    <NModal v-model:show="createOpen" preset="card" title="开设下级代理" style="width: 680px;">
+      <NForm label-placement="top">
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px;">
+          <NFormItem label="用户名">
+            <NInput v-model:value="form.username" class="mono" />
+          </NFormItem>
+          <NFormItem label="登录密码（至少 6 位）">
+            <NInput v-model:value="form.password" type="password" show-password-on="click" />
+          </NFormItem>
+          <NFormItem label="昵称">
+            <NInput v-model:value="form.nickname" />
+          </NFormItem>
+          <NFormItem label="初始划转余额（元，从您的余额扣除）">
+            <NInputNumber v-model:value="form.balance_yuan" :min="0" :precision="2" style="width: 100%;" />
+          </NFormItem>
         </div>
-        <div>
-          <p class="ui-label">分配卡种与下级拿货价（不得低于您的底价）</p>
-          <div class="divide-y divide-[var(--mx-border-subtle)] rounded-[8px] border border-[var(--mx-border)]">
-            <div v-for="ct in myCardTypes" :key="ct.card_type_id" class="flex items-center justify-between gap-2 px-3 py-2 text-xs">
-              <label class="flex cursor-pointer items-center gap-2">
-                <input v-model="form.permMap[ct.card_type_id]!.enabled" type="checkbox" class="ui-checkbox" />
-                <span class="font-medium text-[var(--mx-ink)]">[{{ ct.app_name }}] {{ ct.name }}</span>
-                <span class="font-mono text-[11px] text-[var(--mx-ink-muted)]">(底价 {{ fmtYuan(ct.effective_price) }})</span>
-              </label>
-              <input
-                v-if="form.permMap[ct.card_type_id]?.enabled"
-                v-model.number="form.permMap[ct.card_type_id]!.price_yuan"
-                type="number"
-                :min="form.permMap[ct.card_type_id]!.min_yuan"
-                step="0.01"
-                class="ui-input !h-[28px] !w-28 font-mono text-xs"
-              />
-            </div>
-          </div>
-        </div>
-      </div>
-      <template #footer>
-        <button type="button" class="ui-btn ui-btn-secondary" @click="createOpen = false">取消</button>
-        <button type="button" class="ui-btn ui-btn-primary" @click="createSub">创建下级</button>
-      </template>
-    </UiModal>
 
-    <UiModal :open="!!transferTarget" :title="`划转余额给 ${transferTarget?.username}`" size="sm" @close="transferTarget = null">
-      <div>
-        <label class="ui-label">划转金额（元，1:1 从您的余额划扣）</label>
-        <input v-model.number="transferYuan" type="number" min="0.01" step="0.01" class="ui-input font-mono" />
-      </div>
+        <div style="font-size: 13px; font-weight: 500; margin-bottom: 8px;">分配卡种与下级拿货价（不得低于您的底价）</div>
+        <div class="soft-panel" style="max-height: 210px; overflow-y: auto; padding: 8px 12px;">
+          <div
+            v-for="ct in myCardTypes"
+            :key="ct.card_type_id"
+            class="flex-between"
+            style="padding: 6px 0; border-bottom: 1px solid var(--yq-divider);"
+          >
+            <NCheckbox v-model:checked="form.permMap[ct.card_type_id]!.enabled">
+              <span>[{{ ct.app_name }}] {{ ct.name }}</span>
+              <span class="mono muted" style="margin-left: 6px; font-size: 12px;">(底价 {{ fmtYuan(ct.effective_price) }})</span>
+            </NCheckbox>
+            <NInputNumber
+              v-if="form.permMap[ct.card_type_id]?.enabled"
+              v-model:value="form.permMap[ct.card_type_id]!.price_yuan"
+              size="small"
+              :min="form.permMap[ct.card_type_id]!.min_yuan"
+              :precision="2"
+              style="width: 116px;"
+            />
+          </div>
+          <NEmpty v-if="myCardTypes.length === 0" size="small" description="暂无可分配卡种" />
+        </div>
+      </NForm>
       <template #footer>
-        <button type="button" class="ui-btn ui-btn-secondary" @click="transferTarget = null">取消</button>
-        <button type="button" class="ui-btn ui-btn-primary" @click="doTransfer">确认划转</button>
+        <div class="flex-row" style="justify-content: flex-end;">
+          <NButton secondary @click="createOpen = false">取消</NButton>
+          <NButton type="primary" :loading="saving" @click="createSub">创建下级</NButton>
+        </div>
       </template>
-    </UiModal>
+    </NModal>
+
+    <NModal v-model:show="transferOpen" preset="card" :title="`划转余额给 ${transferTarget?.username}`" style="width: 420px;">
+      <NForm label-placement="top">
+        <NFormItem label="划转金额（元，1:1 从您的余额划扣）" :show-feedback="false">
+          <NInputNumber v-model:value="transferYuan" :min="0.01" :precision="2" style="width: 100%;" />
+        </NFormItem>
+      </NForm>
+      <template #footer>
+        <div class="flex-row" style="justify-content: flex-end;">
+          <NButton secondary @click="transferTarget = null">取消</NButton>
+          <NButton type="primary" @click="doTransfer">确认划转</NButton>
+        </div>
+      </template>
+    </NModal>
   </div>
 </template>

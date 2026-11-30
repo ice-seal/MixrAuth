@@ -1,57 +1,62 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { h, onMounted, ref } from 'vue';
+import { NCard, NDataTable, NPagination, type DataTableColumns } from 'naive-ui';
 import { agentApi } from '@/lib/http';
 import { fmtTime, fmtYuan } from '@/lib/format';
-import UiEmpty from '@/ui/UiEmpty.vue';
-import UiPagination from '@/ui/UiPagination.vue';
 
 const items = ref<any[]>([]);
+const loading = ref(false);
 const total = ref(0);
 const page = ref(1);
 
 async function load() {
-  const r = await agentApi.get<{ total: number; items: any[] }>(`/balance-logs?page=${page.value}&pageSize=20`);
-  items.value = r.items;
-  total.value = r.total;
+  loading.value = true;
+  try {
+    const r = await agentApi.get<{ total: number; items: any[] }>(`/balance-logs?page=${page.value}&pageSize=20`);
+    items.value = r.items;
+    total.value = r.total;
+  } finally {
+    loading.value = false;
+  }
 }
 onMounted(load);
+
+const columns: DataTableColumns<any> = [
+  { title: '时间', key: 'created_at', width: 165, render: (l) => h('span', { class: 'mono muted', style: 'font-size:12px;' }, fmtTime(l.created_at)) },
+  {
+    title: '变动金额',
+    key: 'delta',
+    width: 140,
+    align: 'right',
+    render: (l) =>
+      h('span', { class: `mono ${l.delta >= 0 ? 'text-success' : 'text-danger'}`, style: 'font-weight:600;' }, `${l.delta >= 0 ? '+' : ''}${fmtYuan(l.delta)}`),
+  },
+  {
+    title: '变动后余额',
+    key: 'balance_after',
+    width: 140,
+    align: 'right',
+    render: (l) => h('span', { class: 'mono' }, fmtYuan(l.balance_after)),
+  },
+  { title: '备注 / 原因', key: 'note', minWidth: 240, ellipsis: { tooltip: true }, render: (l) => l.note || l.reason },
+];
 </script>
 
 <template>
-  <div class="space-y-5">
-    <div class="min-h-[40px]">
-      <h1 class="text-[18px] font-semibold tracking-[-0.02em] text-[var(--mx-ink)]">余额流水</h1>
-      <p class="mt-0.5 text-xs text-[var(--mx-ink-secondary)]">每一笔充值、制卡扣费与上下级划转的完整对账账本</p>
+  <div class="page-frame">
+    <div class="page-head">
+      <div>
+        <h1 class="page-head-title">余额流水</h1>
+        <p class="page-head-sub">每一笔充值、制卡扣费与上下级划转的完整对账账本</p>
+      </div>
     </div>
 
-    <section class="ui-card overflow-hidden">
-      <UiEmpty v-if="items.length === 0" title="暂无余额变动记录" />
-      <div v-else class="overflow-x-auto">
-        <table class="ui-table">
-          <thead>
-            <tr>
-              <th>时间</th>
-              <th>变动金额</th>
-              <th>变动后余额</th>
-              <th>备注 / 原因</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="l in items" :key="l.id">
-              <td class="whitespace-nowrap font-mono text-xs text-[var(--mx-ink-muted)]">{{ fmtTime(l.created_at) }}</td>
-              <td
-                class="whitespace-nowrap font-mono text-xs font-semibold"
-                :class="l.delta >= 0 ? 'text-[#15803D] dark:text-[#34D399]' : 'text-[#BE123C] dark:text-[#FB7185]'"
-              >
-                {{ l.delta >= 0 ? '+' : '' }}{{ fmtYuan(l.delta) }}
-              </td>
-              <td class="whitespace-nowrap font-mono text-xs">{{ fmtYuan(l.balance_after) }}</td>
-              <td class="max-w-md truncate text-xs text-[var(--mx-ink-secondary)]">{{ l.note || l.reason }}</td>
-            </tr>
-          </tbody>
-        </table>
+    <NCard bordered class="table-card-fill">
+      <NDataTable :columns="columns" :data="items" :loading="loading" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="720" flex-height remote />
+      <div class="table-card-footer">
+        <span class="muted" style="font-size: 12.5px;">共 {{ total }} 条流水记录</span>
+        <NPagination :page="page" :page-size="20" :item-count="total" size="small" @update:page="(p: number) => { page = p; load(); }" />
       </div>
-      <UiPagination :page="page" :page-size="20" :total="total" @change="(p) => { page = p; load(); }" />
-    </section>
+    </NCard>
   </div>
 </template>

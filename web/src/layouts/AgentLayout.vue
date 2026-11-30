@@ -1,6 +1,25 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, h, onMounted, onUnmounted, ref, type Component } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import {
+  NLayout,
+  NLayoutSider,
+  NLayoutHeader,
+  NLayoutContent,
+  NMenu,
+  NBreadcrumb,
+  NBreadcrumbItem,
+  NButton,
+  NIcon,
+  NTag,
+  NAvatar,
+  NDropdown,
+  NTooltip,
+  NDrawer,
+  NDrawerContent,
+  NScrollbar,
+  type MenuOption,
+} from 'naive-ui';
 import {
   LayoutDashboard,
   PlusCircle,
@@ -11,143 +30,350 @@ import {
   Sun,
   Moon,
   LogOut,
-  Menu,
-  X,
+  Menu as MenuIcon,
   Shield,
+  RefreshCw,
+  PanelLeftClose,
+  PanelLeftOpen,
+  ExternalLink,
 } from 'lucide-vue-next';
 import { useAppStore } from '@/stores/app';
 import { fmtYuan } from '@/lib/format';
-import UiBadge from '@/ui/UiBadge.vue';
 
 const route = useRoute();
 const router = useRouter();
 const store = useAppStore();
-const mobileNavOpen = ref(false);
 
-const navItems = computed(() => {
+const isMobile = ref(false);
+const mobileDrawer = ref(false);
+
+function updateViewport() {
+  isMobile.value = window.innerWidth < 1024;
+}
+
+onMounted(() => {
+  updateViewport();
+  window.addEventListener('resize', updateViewport);
+});
+onUnmounted(() => {
+  window.removeEventListener('resize', updateViewport);
+});
+
+function renderIcon(icon: Component) {
+  return () => h(NIcon, { size: 17 }, { default: () => h(icon) });
+}
+
+const routeTitles: Record<string, string> = {
+  '/agent/dashboard': '工作台概览',
+  '/agent/make': '制卡中心',
+  '/agent/cards': '名下卡密',
+  '/agent/sub-agents': '下级代理',
+  '/agent/balance-logs': '余额流水',
+  '/agent/account': '账号安全',
+};
+
+const currentTitle = computed(() => routeTitles[route.path] ?? '代理工作台');
+
+const menuOptions = computed<MenuOption[]>(() => {
   const caps = new Set(store.agent?.caps ?? []);
   return [
-    { to: '/agent/dashboard', label: '概览', icon: LayoutDashboard },
-    { to: '/agent/make', label: '制卡中心', icon: PlusCircle },
-    { to: '/agent/cards', label: '名下卡密', icon: KeyRound },
-    ...(caps.has('sub_agent') ? [{ to: '/agent/sub-agents', label: '下级代理', icon: Users }] : []),
-    { to: '/agent/balance-logs', label: '余额流水', icon: ReceiptText },
-    { to: '/agent/account', label: '账号安全', icon: UserCircle },
+    {
+      type: 'group',
+      label: '渠道工作台',
+      key: 'grp-agent',
+      children: [
+        { label: '工作台概览', key: '/agent/dashboard', icon: renderIcon(LayoutDashboard) },
+        { label: '制卡中心', key: '/agent/make', icon: renderIcon(PlusCircle) },
+        { label: '名下卡密', key: '/agent/cards', icon: renderIcon(KeyRound) },
+        ...(caps.has('sub_agent') ? [{ label: '下级代理', key: '/agent/sub-agents', icon: renderIcon(Users) }] : []),
+        { label: '余额流水', key: '/agent/balance-logs', icon: renderIcon(ReceiptText) },
+        { label: '账号安全', key: '/agent/account', icon: renderIcon(UserCircle) },
+      ],
+    },
   ];
 });
 
-const currentLabel = computed(() => navItems.value.find((i) => i.to === route.path)?.label ?? '代理工作台');
+function handleMenuSelect(key: string) {
+  if (key !== route.path) router.push(key);
+  mobileDrawer.value = false;
+}
 
-function logout() {
-  store.logoutAgent();
-  router.push('/agent/login');
+const userMenuOptions = computed(() => [
+  {
+    label: `${store.agent?.nickname || store.agent?.username || '代理商'}（L${store.agent?.level ?? 1} 代理）`,
+    key: 'info',
+    disabled: true,
+  },
+  { type: 'divider', key: 'd1' },
+  { label: '管理端入口', key: 'admin', icon: renderIcon(ExternalLink) },
+  { label: '退出登录', key: 'logout', icon: renderIcon(LogOut) },
+]);
+
+function handleUserMenu(key: string) {
+  if (key === 'admin') {
+    router.push('/login');
+  } else if (key === 'logout') {
+    store.logoutAgent();
+    router.push('/agent/login');
+  }
 }
 </script>
 
 <template>
-  <div class="flex min-h-[100dvh] bg-[var(--mx-canvas)] text-[var(--mx-ink)]">
-    <!-- 纯净代理端侧边栏（224px） -->
-    <aside
-      class="fixed inset-y-0 left-0 z-40 flex w-[224px] shrink-0 flex-col border-r border-[var(--mx-border)] bg-[var(--mx-rail)] transition-transform duration-200 lg:static lg:translate-x-0"
-      :class="mobileNavOpen ? 'translate-x-0' : '-translate-x-full'"
+  <NLayout has-sider position="absolute" class="shell-root">
+    <NLayoutSider
+      v-if="!isMobile"
+      bordered
+      collapse-mode="width"
+      :collapsed-width="64"
+      :width="220"
+      :collapsed="store.siderCollapsed"
+      :native-scrollbar="false"
+      content-style="display:flex;flex-direction:column;height:100%;"
     >
-      <div class="flex h-[52px] items-center justify-between border-b border-[var(--mx-border-subtle)] px-4">
-        <RouterLink to="/agent/dashboard" class="flex min-w-0 items-center gap-2.5">
-          <div class="flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] bg-[var(--mx-accent)] text-white">
-            <Shield class="h-4 w-4" />
-          </div>
-          <div class="min-w-0">
-            <span class="block truncate text-[14px] font-semibold leading-none tracking-[-0.02em]">{{ store.brandName }}</span>
-            <span class="mt-0.5 block text-[10px] font-medium text-[var(--mx-ink-muted)]">代理端</span>
-          </div>
-        </RouterLink>
-        <button
-          type="button"
-          class="ui-btn ui-btn-ghost ui-btn-sm ui-btn-icon lg:hidden"
-          aria-label="关闭菜单"
-          @click="mobileNavOpen = false"
-        >
-          <X class="h-4 w-4" />
-        </button>
-      </div>
-
-      <nav class="flex-1 space-y-0.5 overflow-y-auto px-3 py-4">
-        <p class="mb-1.5 px-2.5 text-[11px] font-medium tracking-[0.04em] text-[var(--mx-ink-muted)]">渠道工作台</p>
-        <RouterLink
-          v-for="item in navItems"
-          :key="item.to"
-          :to="item.to"
-          class="flex h-[34px] items-center gap-2.5 rounded-[8px] px-2.5 text-[13px] font-medium transition-colors"
-          :class="
-            route.path === item.to
-              ? 'bg-[var(--mx-accent-wash)] text-[var(--mx-accent)]'
-              : 'text-[var(--mx-ink-secondary)] hover:bg-[var(--mx-surface-hover)] hover:text-[var(--mx-ink)]'
-          "
-          @click="mobileNavOpen = false"
-        >
-          <component :is="item.icon" class="h-4 w-4 shrink-0" />
-          <span class="truncate">{{ item.label }}</span>
-        </RouterLink>
-      </nav>
-
-      <div class="flex h-[56px] items-center justify-between gap-2 border-t border-[var(--mx-border-subtle)] px-3.5">
-        <div class="flex min-w-0 items-center gap-2.5">
-          <div class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--mx-accent)] text-xs font-semibold text-white uppercase">
-            {{ (store.agent?.nickname || store.agent?.username || 'A').slice(0, 1) }}
-          </div>
-          <div class="min-w-0">
-            <p class="truncate text-xs font-semibold leading-tight text-[var(--mx-ink)]">{{ store.agent?.nickname || store.agent?.username }}</p>
-            <p class="mt-0.5 truncate font-mono text-[11px] leading-tight text-[var(--mx-ink-muted)]">L{{ store.agent?.level }} · {{ fmtYuan(store.agent?.balance) }}</p>
-          </div>
+      <RouterLink to="/agent/dashboard" class="sider-brand" :class="{ collapsed: store.siderCollapsed }">
+        <div class="brand-mark">
+          <Shield :size="16" />
         </div>
-        <button type="button" class="ui-btn ui-btn-ghost ui-btn-sm ui-btn-icon" title="退出登录" @click="logout">
-          <LogOut class="h-3.5 w-3.5" />
-        </button>
+        <template v-if="!store.siderCollapsed">
+          <span class="brand-title truncate">{{ store.brandName }}</span>
+          <NTag size="small" :bordered="false" type="info" style="margin-left: auto; font-size: 11px; height: 20px; padding: 0 6px;">
+            代理端
+          </NTag>
+        </template>
+      </RouterLink>
+
+      <div class="sider-menu-wrap">
+        <NScrollbar>
+          <NMenu
+            :value="route.path"
+            :options="menuOptions"
+            :collapsed="store.siderCollapsed"
+            :collapsed-width="64"
+            :collapsed-icon-size="18"
+            :indent="18"
+            :root-indent="16"
+            @update:value="handleMenuSelect"
+          />
+        </NScrollbar>
       </div>
-    </aside>
 
-    <Transition name="fade">
-      <div v-if="mobileNavOpen" class="fixed inset-0 z-30 bg-[#0B0C0F]/40 lg:hidden" @click="mobileNavOpen = false" />
-    </Transition>
+      <div class="sider-footer" :class="{ collapsed: store.siderCollapsed }">
+        <span v-if="!store.siderCollapsed" class="mono muted" style="font-size: 12px;">
+          L{{ store.agent?.level ?? 1 }} · {{ fmtYuan(store.agent?.balance) }}
+        </span>
+        <NTooltip placement="right">
+          <template #trigger>
+            <NButton
+              quaternary
+              size="small"
+              :aria-label="store.siderCollapsed ? '展开侧边栏' : '收起侧边栏'"
+              @click="store.setSiderCollapsed(!store.siderCollapsed)"
+            >
+              <template #icon>
+                <NIcon :size="16">
+                  <PanelLeftOpen v-if="store.siderCollapsed" />
+                  <PanelLeftClose v-else />
+                </NIcon>
+              </template>
+            </NButton>
+          </template>
+          {{ store.siderCollapsed ? '展开侧边栏' : '收起侧边栏' }}
+        </NTooltip>
+      </div>
+    </NLayoutSider>
 
-    <div class="flex min-w-0 flex-1 flex-col">
-      <header class="sticky top-0 z-20 flex h-[52px] items-center justify-between gap-3 border-b border-[var(--mx-border)] bg-white/85 px-4 backdrop-blur-md lg:px-6 dark:bg-[#0B0C0F]/85">
-        <div class="flex min-w-0 items-center gap-2 text-[13px]">
-          <button
-            type="button"
-            class="ui-btn ui-btn-ghost ui-btn-sm ui-btn-icon lg:hidden"
+    <NDrawer v-model:show="mobileDrawer" placement="left" :width="236">
+      <NDrawerContent :body-content-style="{ padding: '8px 0' }">
+        <template #header>
+          <div class="flex-row">
+            <div class="brand-mark"><Shield :size="15" /></div>
+            <span class="brand-title">{{ store.brandName }} · 代理端</span>
+          </div>
+        </template>
+        <NMenu :value="route.path" :options="menuOptions" :indent="18" @update:value="handleMenuSelect" />
+      </NDrawerContent>
+    </NDrawer>
+
+    <NLayout position="static" style="height: 100%; display: flex; flex-direction: column;">
+      <NLayoutHeader bordered class="shell-header">
+        <div class="header-left">
+          <NButton
+            v-if="isMobile"
+            quaternary
+            size="small"
             aria-label="打开菜单"
-            @click="mobileNavOpen = true"
+            @click="mobileDrawer = true"
           >
-            <Menu class="h-4.5 w-4.5" />
-          </button>
-          <span class="text-[var(--mx-ink-muted)]">代理工作台</span>
-          <span class="text-[var(--mx-border)]">/</span>
-          <span class="truncate font-medium text-[var(--mx-ink)]">{{ currentLabel }}</span>
-          <UiBadge tone="emerald" class="ml-2 hidden sm:inline-flex">
-            <span class="font-mono">可用余额 {{ fmtYuan(store.agent?.balance) }}</span>
-          </UiBadge>
+            <template #icon>
+              <NIcon :size="18"><MenuIcon /></NIcon>
+            </template>
+          </NButton>
+
+          <NBreadcrumb>
+            <NBreadcrumbItem>代理工作台</NBreadcrumbItem>
+            <NBreadcrumbItem>{{ currentTitle }}</NBreadcrumbItem>
+          </NBreadcrumb>
         </div>
 
-        <div class="flex items-center gap-2">
-          <RouterLink to="/login" class="ui-btn ui-btn-ghost hidden !h-[32px] !px-2.5 !text-xs sm:inline-flex">
-            管理端入口
-          </RouterLink>
-          <button
-            type="button"
-            class="ui-btn ui-btn-ghost ui-btn-icon !h-[32px] !w-[32px]"
-            :title="store.dark ? '切换到浅色模式' : '切换到暗色模式'"
-            @click="store.toggleTheme"
-          >
-            <Sun v-if="store.dark" class="h-4 w-4" />
-            <Moon v-else class="h-4 w-4" />
-          </button>
-        </div>
-      </header>
+        <div class="header-right">
+          <NTag v-if="!isMobile" size="medium" :bordered="false" type="info" class="mono">
+            可用余额 {{ fmtYuan(store.agent?.balance) }}
+          </NTag>
 
-      <main class="mx-auto w-full max-w-[1320px] flex-1 px-4 py-5 lg:px-6 lg:py-6">
-        <RouterView />
-      </main>
-    </div>
-  </div>
+          <NTooltip>
+            <template #trigger>
+              <NButton quaternary circle size="small" aria-label="刷新数据" @click="store.triggerRefresh">
+                <template #icon>
+                  <NIcon :size="16"><RefreshCw /></NIcon>
+                </template>
+              </NButton>
+            </template>
+            刷新数据
+          </NTooltip>
+
+          <NTooltip>
+            <template #trigger>
+              <NButton
+                quaternary
+                circle
+                size="small"
+                :aria-label="store.dark ? '切换到浅色模式' : '切换到暗色模式'"
+                @click="store.toggleTheme"
+              >
+                <template #icon>
+                  <NIcon :size="16">
+                    <Sun v-if="store.dark" />
+                    <Moon v-else />
+                  </NIcon>
+                </template>
+              </NButton>
+            </template>
+            {{ store.dark ? '切换至亮色模式' : '切换至暗色模式' }}
+          </NTooltip>
+
+          <NDropdown trigger="click" :options="userMenuOptions" @select="handleUserMenu">
+            <button type="button" class="user-trigger">
+              <NAvatar round :size="28" color="#2B7A8C" style="font-size: 12px; font-weight: 600;">
+                {{ (store.agent?.nickname || store.agent?.username || 'A').slice(0, 1).toUpperCase() }}
+              </NAvatar>
+              <span v-if="!isMobile" class="user-name">{{ store.agent?.nickname || store.agent?.username }}</span>
+            </button>
+          </NDropdown>
+        </div>
+      </NLayoutHeader>
+
+      <NLayoutContent class="shell-content" content-style="height:100%;padding:16px 20px;overflow:hidden;">
+        <RouterView v-slot="{ Component: ViewComp }">
+          <Transition name="page-fade" mode="out-in">
+            <component :is="ViewComp" :key="`${route.path}-${store.refreshTick}`" />
+          </Transition>
+        </RouterView>
+      </NLayoutContent>
+    </NLayout>
+  </NLayout>
 </template>
+
+<style scoped>
+.shell-root {
+  height: 100dvh;
+}
+
+.sider-brand {
+  height: 56px;
+  padding: 0 16px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-bottom: 1px solid var(--yq-divider);
+  flex-shrink: 0;
+}
+
+.sider-brand.collapsed {
+  justify-content: center;
+  padding: 0;
+}
+
+.brand-mark {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  background-color: var(--yq-primary);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.brand-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--yq-ink);
+}
+
+.sider-menu-wrap {
+  flex: 1;
+  min-height: 0;
+  padding: 8px 0;
+}
+
+.sider-footer {
+  height: 44px;
+  padding: 0 12px 0 16px;
+  border-top: 1px solid var(--yq-divider);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-shrink: 0;
+}
+
+.sider-footer.collapsed {
+  justify-content: center;
+  padding: 0;
+}
+
+.shell-header {
+  height: 56px;
+  padding: 0 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.header-left,
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.user-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 8px 3px 4px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--yq-ink);
+  cursor: pointer;
+}
+
+.user-trigger:hover {
+  background-color: var(--yq-surface-soft);
+}
+
+.user-name {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.shell-content {
+  height: calc(100dvh - 56px);
+  background-color: var(--yq-canvas);
+}
+</style>

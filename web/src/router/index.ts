@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router';
 import { getToken, installApi } from '@/lib/http';
 import { useAppStore } from '@/stores/app';
+import { loadingBar } from '@/ui/toast';
 
 import InstallView from '@/views/InstallView.vue';
 import AdminLayout from '@/layouts/AdminLayout.vue';
@@ -77,6 +78,7 @@ const router = createRouter({
 });
 
 router.beforeEach(async (to) => {
+  loadingBar.start();
   const store = useAppStore();
   if (!installChecked) {
     try {
@@ -112,7 +114,12 @@ router.beforeEach(async (to) => {
 });
 
 router.afterEach((to) => {
+  loadingBar.finish();
   useAppStore().syncTitle(to.path);
+});
+
+router.onError(() => {
+  loadingBar.error();
 });
 
 export default router;

@@ -1,16 +1,35 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref, watch } from 'vue';
-import { Plus, Trash2, Download, RotateCcw, Search, ShieldCheck } from 'lucide-vue-next';
+import { computed, h, onMounted, reactive, ref, watch } from 'vue';
+import { useRouter } from 'vue-router';
+import {
+  NCard,
+  NGrid,
+  NGridItem,
+  NTabs,
+  NTab,
+  NButton,
+  NIcon,
+  NInput,
+  NSelect,
+  NSwitch,
+  NDataTable,
+  NTag,
+  NPagination,
+  NPopconfirm,
+  NScrollbar,
+  NEmpty,
+  type DataTableColumns,
+} from 'naive-ui';
+import type { EChartsCoreOption } from 'echarts/core';
+import { Plus, Download, Search, ShieldAlert, Hash, Ban, Sparkles, Trash2 } from 'lucide-vue-next';
 import { adminApi } from '@/lib/http';
 import { fmtTime } from '@/lib/format';
 import { useAppStore } from '@/stores/app';
 import { notify } from '@/ui/toast';
-import UiBadge from '@/ui/UiBadge.vue';
-import UiSwitch from '@/ui/UiSwitch.vue';
-import UiCopyBtn from '@/ui/UiCopyBtn.vue';
-import UiEmpty from '@/ui/UiEmpty.vue';
-import UiPagination from '@/ui/UiPagination.vue';
+import EChartBox from '@/components/EChartBox.vue';
+import CopyBtn from '@/components/CopyBtn.vue';
 
+const router = useRouter();
 const store = useAppStore();
 const tab = ref<'risk' | 'trials' | 'blacklist' | 'logs'>('risk');
 
@@ -39,16 +58,17 @@ const logQuery = ref('');
 
 async function loadRisk() {
   if (!store.activeAppId) return;
-  const [h, r] = await Promise.all([
+  const [hList, r] = await Promise.all([
     adminApi.get<any[]>(`/apps/${encodeURIComponent(store.activeAppId)}/hashes`),
     adminApi.get<{ total: number; items: any[] }>(`/risk-events?app_id=${encodeURIComponent(store.activeAppId)}&pageSize=30`),
   ]);
-  hashes.value = h;
+  hashes.value = hList;
   risks.value = r.items;
   riskTotal.value = r.total;
 }
 
 async function addHash() {
+  if (!hashForm.sha256.trim()) return notify.error('请粘贴 64 位 SHA-256 指纹');
   try {
     await adminApi.post(`/apps/${encodeURIComponent(store.activeAppId)}/hashes`, hashForm);
     notify.success('SHA-256 指纹已登记');
@@ -87,6 +107,7 @@ async function loadBl() {
 }
 
 async function addBl() {
+  if (!blForm.value.trim()) return notify.error('请输入目标 IP 或设备码');
   try {
     await adminApi.post('/blacklist', {
       app_id: blForm.global ? null : store.activeAppId,
@@ -130,282 +151,421 @@ async function loadAll() {
 
 watch(() => store.activeAppId, loadAll);
 onMounted(loadAll);
+
+// 7 日风控拦截柱状图
+const riskBarOption = computed<EChartsCoreOption>(() => {
+  const isDark = store.dark;
+  const days: string[] = [];
+  const counts: number[] = [];
+  const now = new Date();
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date(now.getTime() - i * 86400_000);
+    const key = `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    days.push(key);
+    counts.push(0);
+  }
+  for (const r of risks.value) {
+    if (!r.created_at) continue;
+    const d = new Date(r.created_at);
+    const key = `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const idx = days.indexOf(key);
+    if (idx >= 0) counts[idx] = (counts[idx] ?? 0) + 1;
+  }
+  const maxVal = Math.max(...counts);
+  const axisColor = isDark ? 'rgba(255,255,255,0.4)' : '#8795A1';
+  const splitColor = isDark ? 'rgba(255,255,255,0.06)' : '#EDF2F4';
+  return {
+    tooltip: {
+      trigger: 'axis',
+      backgroundColor: isDark ? '#1E1E24' : '#FFFFFF',
+      borderColor: isDark ? 'rgba(255,255,255,0.12)' : '#E5ECEF',
+      borderWidth: 1,
+      textStyle: { color: isDark ? 'rgba(255,255,255,0.9)' : '#1F2933', fontSize: 12 },
+    },
+    grid: { top: 14, left: 6, right: 8, bottom: 2, containLabel: true },
+    xAxis: {
+      type: 'category',
+      data: days,
+      axisLine: { lineStyle: { color: splitColor } },
+      axisTick: { show: false },
+      axisLabel: { color: axisColor, fontSize: 11, fontFamily: 'JetBrains Mono Variable, monospace' },
+    },
+    yAxis: {
+      type: 'value',
+      minInterval: 1,
+      splitLine: { lineStyle: { color: splitColor, type: 'dashed' } },
+      axisLabel: { color: axisColor, fontSize: 11, fontFamily: 'JetBrains Mono Variable, monospace' },
+    },
+    series: [
+      {
+        name: '拦截次数',
+        type: 'bar',
+        barWidth: 20,
+        data: counts.map((v) => ({
+          value: v,
+          itemStyle: {
+            borderRadius: [3, 3, 0, 0],
+            color:
+              v > 0 && v === maxVal
+                ? isDark
+                  ? '#E88080'
+                  : '#D03050'
+                : isDark
+                  ? 'rgba(91,184,201,0.5)'
+                  : 'rgba(43,122,140,0.45)',
+          },
+        })),
+      },
+    ],
+  };
+});
+
+const riskColumns: DataTableColumns<any> = [
+  {
+    title: '事件类型',
+    key: 'action',
+    width: 140,
+    render: (r) => h(NTag, { size: 'small', bordered: false, type: 'error' }, () => r.action),
+  },
+  { title: '卡密', key: 'card_key', width: 170, ellipsis: { tooltip: true }, render: (r) => h('span', { class: 'mono', style: 'font-size:12px;' }, r.card_key || '—') },
+  { title: '来源 IP', key: 'ip', width: 125, render: (r) => h('span', { class: 'mono text-secondary', style: 'font-size:12px;' }, r.ip || '—') },
+  { title: '详情', key: 'detail', ellipsis: { tooltip: true }, render: (r) => h('span', { class: 'mono text-secondary', style: 'font-size:12px;' }, r.detail || '—') },
+  { title: '时间', key: 'created_at', width: 138, align: 'right', render: (r) => h('span', { class: 'mono muted', style: 'font-size:12px;' }, fmtTime(r.created_at)) },
+];
+
+const trialColumns = computed<DataTableColumns<any>>(() => [
+  { title: '设备码 (HWID)', key: 'hwid', minWidth: 240, ellipsis: { tooltip: true }, render: (t) => h('span', { class: 'mono', style: 'font-size:12.5px;' }, t.hwid) },
+  { title: '到期时间', key: 'expire_at', width: 160, render: (t) => h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, fmtTime(t.expire_at)) },
+  { title: '最近 IP', key: 'last_ip', width: 140, render: (t) => h('span', { class: 'mono text-secondary' }, t.last_ip || '—') },
+  { title: '登录次数', key: 'login_count', width: 96, render: (t) => h('span', { class: 'mono' }, String(t.login_count)) },
+  {
+    title: '操作',
+    key: 'actions',
+    width: 110,
+    fixed: 'right',
+    align: 'right',
+    render: (t) =>
+      store.canWrite
+        ? h(
+            NPopconfirm,
+            { onPositiveClick: () => resetTrial(t.id) },
+            {
+              trigger: () => h(NButton, { text: true, size: 'small', type: 'primary' }, () => '重置资格'),
+              default: () => '确认重置该设备的免费试用资格？',
+            },
+          )
+        : h('span', { class: 'muted' }, '只读'),
+  },
+]);
+
+const blColumns = computed<DataTableColumns<any>>(() => [
+  {
+    title: '名单类型',
+    key: 'list',
+    width: 145,
+    render: (item) =>
+      h(NTag, { size: 'small', bordered: false, type: item.list === 'white' ? 'success' : 'error' }, () => `${item.list === 'white' ? '白名单' : '黑名单'} · ${item.type.toUpperCase()}`),
+  },
+  { title: '目标值', key: 'value', minWidth: 220, ellipsis: { tooltip: true }, render: (item) => h('span', { class: 'mono', style: 'font-weight:500;' }, item.value) },
+  { title: '作用域', key: 'app_id', width: 120, render: (item) => h('span', { class: 'mono text-secondary' }, item.app_id || '全局') },
+  { title: '备注', key: 'note', width: 220, ellipsis: { tooltip: true }, render: (item) => item.note || '—' },
+  {
+    title: '操作',
+    key: 'actions',
+    width: 90,
+    fixed: 'right',
+    align: 'right',
+    render: (item) =>
+      store.canWrite
+        ? h(
+            NPopconfirm,
+            { onPositiveClick: () => delBl(item.id) },
+            {
+              trigger: () => h(NButton, { text: true, size: 'small', type: 'error' }, () => '删除'),
+              default: () => '确认删除此黑白名单规则？',
+            },
+          )
+        : h('span', { class: 'muted' }, '只读'),
+  },
+]);
+
+const logColumns: DataTableColumns<any> = [
+  { title: '时间', key: 'created_at', width: 152, render: (l) => h('span', { class: 'mono muted', style: 'font-size:12px;' }, fmtTime(l.created_at)) },
+  { title: '事件', key: 'action', width: 150, render: (l) => h(NTag, { size: 'small', bordered: false }, () => l.action) },
+  { title: '操作者 / 卡密', key: 'card_key', width: 200, ellipsis: { tooltip: true }, render: (l) => h('span', { class: 'mono', style: 'font-size:12.5px;' }, l.card_key || l.operator_name || l.operator_type) },
+  { title: '来源 IP', key: 'ip', width: 135, render: (l) => h('span', { class: 'mono text-secondary', style: 'font-size:12px;' }, l.ip || '—') },
+  { title: '详情', key: 'detail', minWidth: 240, ellipsis: { tooltip: true }, render: (l) => h('span', { class: 'mono text-secondary', style: 'font-size:12px;' }, l.detail || '—') },
+];
+
+const integrityLabel = computed(() => {
+  const m = store.activeApp?.integrity_mode;
+  if (m === 'enforce') return { text: '强制拦截', type: 'info' as const };
+  if (m === 'log') return { text: '仅记录', type: 'warning' as const };
+  return { text: '未开启', type: 'default' as const };
+});
 </script>
 
 <template>
-  <div class="space-y-5">
-    <div class="flex min-h-[40px] flex-wrap items-center justify-between gap-3">
+  <div class="page-frame">
+    <div class="page-head">
       <div>
-        <h1 class="text-[18px] font-semibold tracking-[-0.02em] text-[var(--mx-ink)]">安全风控</h1>
-        <p class="mt-0.5 text-xs text-[var(--mx-ink-secondary)]">程序 SHA-256 指纹白名单、反调试/篡改风控上报、免费试用、黑白名单与操作审计</p>
+        <h1 class="page-head-title">安全风控</h1>
+        <p class="page-head-sub">程序 SHA-256 指纹白名单、反调试/篡改风控上报、免费试用、黑白名单与操作审计</p>
       </div>
-      <button v-if="tab === 'logs'" type="button" class="ui-btn ui-btn-secondary" @click="exportLogs">
-        <Download class="h-3.5 w-3.5" /> 导出日志 CSV
-      </button>
+      <NButton v-if="tab === 'logs'" secondary @click="exportLogs">
+        <template #icon><NIcon :size="14"><Download /></NIcon></template>
+        导出日志 CSV
+      </NButton>
     </div>
 
-    <!-- 统一下划线标签页 -->
-    <div class="ui-tabs">
-      <button
-        v-for="t in [
-          { id: 'risk', label: '指纹与风控', count: riskTotal },
-          { id: 'trials', label: '免费试用', count: trialTotal },
-          { id: 'blacklist', label: '黑白名单', count: blTotal },
-          { id: 'logs', label: '审计日志', count: logTotal },
-        ]"
-        :key="t.id"
-        type="button"
-        class="ui-tab"
-        :class="tab === t.id ? 'ui-tab-active' : ''"
-        @click="tab = t.id as any"
-      >
-        <span>{{ t.label }}</span>
-        <span class="rounded bg-[var(--mx-rail)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--mx-ink-muted)]">{{ t.count }}</span>
-      </button>
-    </div>
+    <NTabs v-model:value="tab" type="line" style="flex-shrink: 0;">
+      <NTab name="risk">指纹与风控 ({{ riskTotal }})</NTab>
+      <NTab name="trials">免费试用 ({{ trialTotal }})</NTab>
+      <NTab name="blacklist">黑白名单 ({{ blTotal }})</NTab>
+      <NTab name="logs">审计日志 ({{ logTotal }})</NTab>
+    </NTabs>
 
-    <!-- 1. 指纹与风控（7:5 等高非对称双栏） -->
-    <div v-if="tab === 'risk'" class="grid items-stretch gap-4 lg:grid-cols-12">
-      <!-- 左侧 7 列：近期风控事件 -->
-      <section class="ui-card flex flex-col overflow-hidden lg:col-span-7">
-        <div class="ui-card-header">
-          <h2 class="ui-card-title">近期风控拦截事件</h2>
-          <span class="font-mono text-xs text-[var(--mx-ink-muted)]">最近 30 条</span>
-        </div>
-        <div class="flex-1 overflow-x-auto">
-          <UiEmpty v-if="risks.length === 0" title="暂无风控异常记录" description="客户端上报调试器或指纹不符事件将实时汇总于此" />
-          <table v-else class="ui-table">
-            <thead>
-              <tr>
-                <th>事件类型</th>
-                <th>卡密</th>
-                <th>来源 IP</th>
-                <th>详情</th>
-                <th class="text-right">时间</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="r in risks" :key="r.id">
-                <td class="whitespace-nowrap"><UiBadge tone="rose">{{ r.action }}</UiBadge></td>
-                <td class="whitespace-nowrap font-mono text-xs">{{ r.card_key || '—' }}</td>
-                <td class="whitespace-nowrap font-mono text-xs text-[var(--mx-ink-secondary)]">{{ r.ip || '—' }}</td>
-                <td class="max-w-[220px] truncate font-mono text-xs text-[var(--mx-ink-secondary)]" :title="r.detail">{{ r.detail || '—' }}</td>
-                <td class="whitespace-nowrap text-right font-mono text-xs text-[var(--mx-ink-muted)]">{{ fmtTime(r.created_at) }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <div class="ui-card-footer text-xs text-[var(--mx-ink-muted)]">
-          <span>风控上报由服务端签名保护</span>
-          <button type="button" class="font-medium text-[var(--mx-accent)] hover:underline cursor-pointer" @click="tab = 'logs'">
-            查看完整审计流 →
-          </button>
-        </div>
-      </section>
+    <!-- 1. 指纹与风控：6+6+6+6 KPI + 14:10 严格并列等高双栏（卡片内部独立滚动） -->
+    <template v-if="tab === 'risk'">
+      <NGrid cols="1 s:2 l:4" responsive="screen" :x-gap="14" :y-gap="14" style="flex-shrink: 0;">
+        <NGridItem>
+          <NCard bordered class="kpi-card">
+            <div class="kpi-top">
+              <span>近期风控拦截</span>
+              <NIcon :size="16" :class="riskTotal > 0 ? 'text-danger' : 'muted'"><ShieldAlert /></NIcon>
+            </div>
+            <div class="kpi-value" :class="riskTotal > 0 ? 'text-danger' : ''">{{ riskTotal }}</div>
+            <div class="kpi-sub">反调试 / 脱机篡改 / 异常签名</div>
+          </NCard>
+        </NGridItem>
+        <NGridItem>
+          <NCard bordered class="kpi-card">
+            <div class="kpi-top">
+              <span>白名单指纹</span>
+              <NIcon :size="16" class="text-primary"><Hash /></NIcon>
+            </div>
+            <div class="kpi-value">{{ hashes.length }}</div>
+            <div class="kpi-sub">当前校验模式：{{ integrityLabel.text }}</div>
+          </NCard>
+        </NGridItem>
+        <NGridItem>
+          <NCard bordered class="kpi-card">
+            <div class="kpi-top">
+              <span>黑白名单规则</span>
+              <NIcon :size="16" class="muted"><Ban /></NIcon>
+            </div>
+            <div class="kpi-value">{{ blTotal }}</div>
+            <div class="kpi-sub">支持全局或按应用拦截 IP / HWID</div>
+          </NCard>
+        </NGridItem>
+        <NGridItem>
+          <NCard bordered class="kpi-card">
+            <div class="kpi-top">
+              <span>免费试用设备</span>
+              <NIcon :size="16" class="muted"><Sparkles /></NIcon>
+            </div>
+            <div class="kpi-value">{{ trialTotal }}</div>
+            <div class="kpi-sub">按硬件码防刷，支持单机重置</div>
+          </NCard>
+        </NGridItem>
+      </NGrid>
 
-      <!-- 右侧 5 列：程序 SHA-256 指纹白名单 -->
-      <section class="ui-card flex flex-col overflow-hidden lg:col-span-5">
-        <div class="ui-card-header">
-          <div class="flex items-center gap-2">
-            <ShieldCheck class="h-4 w-4 text-[var(--mx-accent)]" />
-            <h2 class="ui-card-title">程序 SHA-256 白名单</h2>
+      <div class="sec-split">
+        <!-- 左 14 列：7 日拦截柱图 + 内部滚动表格 -->
+        <NCard title="近期风控拦截事件" bordered class="eq-card sec-left">
+          <template #header-extra>
+            <span class="mono muted" style="font-size: 12px;">最近 30 条</span>
+          </template>
+
+          <div style="height: 118px; flex-shrink: 0; margin-bottom: 10px;">
+            <EChartBox :option="riskBarOption" height="118px" />
           </div>
-          <UiBadge :tone="store.activeApp?.integrity_mode === 'enforce' ? 'cobalt' : store.activeApp?.integrity_mode === 'log' ? 'amber' : 'zinc'">
-            {{ store.activeApp?.integrity_mode === 'enforce' ? '强制拦截' : store.activeApp?.integrity_mode === 'log' ? '仅记录' : '未开启' }}
-          </UiBadge>
-        </div>
 
-        <div class="ui-card-body flex flex-1 flex-col justify-between gap-4">
-          <div class="space-y-2">
-            <div
-              v-for="h in hashes"
-              :key="h.id"
-              class="rounded-[8px] border border-[var(--mx-border-subtle)] bg-[var(--mx-surface-subtle)] p-3"
-            >
-              <div class="flex items-center justify-between gap-2">
-                <div class="flex items-center gap-1.5 min-w-0">
-                  <UiBadge v-if="h.version" tone="emerald">v{{ h.version }}</UiBadge>
-                  <span class="truncate text-xs font-medium text-[var(--mx-ink)]">{{ h.note || '已登记二进制' }}</span>
-                </div>
-                <div class="flex shrink-0 items-center gap-1">
-                  <UiCopyBtn :text="h.sha256" toast="已复制 SHA-256" size="xs" />
-                  <button
-                    v-if="store.canWrite"
-                    type="button"
-                    class="ui-btn ui-btn-ghost !h-6 !w-6 !p-0 !text-[var(--mx-ink-muted)] hover:!text-[#BE123C]"
-                    @click="delHash(h.id)"
-                  >
-                    <Trash2 class="h-3.5 w-3.5" />
-                  </button>
+          <div style="flex: 1; min-height: 0; margin: 0 -18px -16px; display: flex; flex-direction: column;">
+            <NDataTable
+              :columns="riskColumns"
+              :data="risks"
+              :row-key="(r: any) => r.id"
+              :bordered="false"
+              size="small"
+              flex-height
+              style="flex: 1; min-height: 0;"
+            />
+          </div>
+
+          <template #footer>
+            <div class="flex-between" style="font-size: 12px;">
+              <span class="muted">风控上报由服务端签名保护</span>
+              <NButton text size="small" type="primary" @click="tab = 'logs'">查看完整审计流 →</NButton>
+            </div>
+          </template>
+        </NCard>
+
+        <!-- 右 10 列：程序 SHA-256 白名单（列表内部滚动 + 底部登记） -->
+        <NCard title="程序 EXE SHA-256 白名单" bordered class="eq-card sec-right">
+          <template #header-extra>
+            <NTag size="small" :bordered="false" :type="integrityLabel.type">{{ integrityLabel.text }}</NTag>
+          </template>
+
+          <div class="card-scroll-body">
+            <NScrollbar style="flex: 1; min-height: 0;">
+              <div v-if="hashes.length > 0" class="flex-col" style="gap: 8px; padding-right: 4px;">
+                <div v-for="item in hashes" :key="item.id" class="soft-panel" style="padding: 10px 12px;">
+                  <div class="flex-between">
+                    <div class="flex-row" style="min-width: 0;">
+                      <NTag v-if="item.version" size="small" :bordered="false" type="success">v{{ item.version }}</NTag>
+                      <span class="truncate" style="font-size: 12.5px; font-weight: 500;">{{ item.note || '已登记二进制' }}</span>
+                    </div>
+                    <div class="flex-row" style="gap: 2px; flex-shrink: 0;">
+                      <CopyBtn :text="item.sha256" label="已复制 SHA-256" />
+                      <NPopconfirm v-if="store.canWrite" @positive-click="delHash(item.id)">
+                        <template #trigger>
+                          <NButton quaternary size="tiny" type="error">
+                            <template #icon><NIcon :size="13"><Trash2 /></NIcon></template>
+                          </NButton>
+                        </template>
+                        移除此白名单指纹？
+                      </NPopconfirm>
+                    </div>
+                  </div>
+                  <div class="mono text-secondary truncate" style="font-size: 11.5px; margin-top: 6px;" :title="item.sha256">
+                    {{ item.sha256 }}
+                  </div>
                 </div>
               </div>
-              <p class="mt-1.5 truncate font-mono text-[11px] text-[var(--mx-ink-secondary)]" :title="h.sha256">{{ h.sha256 }}</p>
-            </div>
+              <NEmpty v-else size="small" description="暂未登记可执行文件指纹" style="padding: 32px 0;" />
+            </NScrollbar>
 
-            <div
-              v-if="hashes.length === 0"
-              class="rounded-[8px] border border-dashed border-[var(--mx-border)] py-8 text-center text-xs text-[var(--mx-ink-muted)]"
-            >
-              暂未登记可执行文件指纹
-            </div>
-          </div>
-
-          <div v-if="store.canWrite" class="space-y-2.5 border-t border-[var(--mx-border-subtle)] pt-4">
-            <input v-model="hashForm.sha256" class="ui-input font-mono text-xs" placeholder="粘贴 64 位 EXE SHA-256 指纹…" />
-            <div class="flex items-center gap-2">
-              <input v-model="hashForm.version" class="ui-input w-24 font-mono" placeholder="版本" />
-              <input v-model="hashForm.note" class="ui-input flex-1" placeholder="备注（如正式发布版）" />
-              <button type="button" class="ui-btn ui-btn-primary" @click="addHash">
-                <Plus class="h-3.5 w-3.5" /> 登记
-              </button>
+            <div v-if="store.canWrite" class="hash-add-form">
+              <NInput v-model:value="hashForm.sha256" placeholder="粘贴 64 位 EXE SHA-256 指纹…" class="mono" />
+              <div class="flex-row">
+                <NInput v-model:value="hashForm.version" placeholder="版本" class="mono" style="width: 96px;" />
+                <NInput v-model:value="hashForm.note" placeholder="备注（如正式发布版）" style="flex: 1;" />
+                <NButton type="primary" @click="addHash">
+                  <template #icon><NIcon :size="14"><Plus /></NIcon></template>
+                  登记
+                </NButton>
+              </div>
             </div>
           </div>
-        </div>
 
-        <div class="ui-card-footer text-xs text-[var(--mx-ink-muted)]">
-          <span>当前已登记 <strong class="font-mono text-[var(--mx-ink)]">{{ hashes.length }}</strong> 条指纹</span>
-          <RouterLink to="/apps" class="font-medium text-[var(--mx-accent)] hover:underline">切换校验模式 →</RouterLink>
-        </div>
-      </section>
-    </div>
+          <template #footer>
+            <div class="flex-between" style="font-size: 12px;">
+              <span class="muted">当前已登记 <strong class="mono" style="color: var(--yq-ink);">{{ hashes.length }}</strong> 条指纹</span>
+              <NButton text size="small" type="primary" @click="router.push('/apps')">切换校验模式 →</NButton>
+            </div>
+          </template>
+        </NCard>
+      </div>
+    </template>
 
     <!-- 2. 免费试用 -->
-    <section v-else-if="tab === 'trials'" class="ui-card overflow-hidden">
-      <div class="ui-card-header">
-        <h2 class="ui-card-title">免费试用设备记录</h2>
-        <span class="font-mono text-xs text-[var(--mx-ink-muted)]">共 {{ trialTotal }} 台</span>
+    <NCard v-else-if="tab === 'trials'" bordered class="table-card-fill">
+      <NDataTable :columns="trialColumns" :data="trials" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="800" flex-height remote />
+      <div class="table-card-footer">
+        <span class="muted" style="font-size: 12.5px;">共 {{ trialTotal }} 台试用设备</span>
+        <NPagination :page="trialPage" :page-size="20" :item-count="trialTotal" size="small" @update:page="(p: number) => { trialPage = p; loadTrials(); }" />
       </div>
-      <UiEmpty v-if="trials.length === 0" title="暂无免费试用记录" />
-      <div v-else class="overflow-x-auto">
-        <table class="ui-table">
-          <thead>
-            <tr>
-              <th>设备码 (HWID)</th>
-              <th>到期时间</th>
-              <th>最近 IP</th>
-              <th>登录次数</th>
-              <th class="ui-sticky-col text-right">操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="t in trials" :key="t.id">
-              <td class="whitespace-nowrap font-mono text-xs">{{ t.hwid }}</td>
-              <td class="whitespace-nowrap font-mono text-xs text-[var(--mx-ink-secondary)]">{{ fmtTime(t.expire_at) }}</td>
-              <td class="whitespace-nowrap font-mono text-xs text-[var(--mx-ink-secondary)]">{{ t.last_ip || '—' }}</td>
-              <td class="whitespace-nowrap font-mono text-xs">{{ t.login_count }}</td>
-              <td class="ui-sticky-col whitespace-nowrap text-right">
-                <button v-if="store.canWrite" type="button" class="ui-btn ui-btn-secondary ui-btn-sm" @click="resetTrial(t.id)">
-                  <RotateCcw class="h-3.5 w-3.5" /> 重置资格
-                </button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <UiPagination :page="trialPage" :page-size="20" :total="trialTotal" @change="(p) => { trialPage = p; loadTrials(); }" />
-    </section>
+    </NCard>
 
     <!-- 3. 黑白名单 -->
-    <div v-else-if="tab === 'blacklist'" class="space-y-4">
-      <div v-if="store.canWrite" class="ui-card p-4">
-        <div class="flex flex-wrap items-center gap-2">
-          <select v-model="blForm.list" class="ui-input !w-28">
-            <option value="black">黑名单</option>
-            <option value="white">白名单</option>
-          </select>
-          <select v-model="blForm.type" class="ui-input !w-28">
-            <option value="ip">IP 地址</option>
-            <option value="hwid">设备码</option>
-          </select>
-          <input v-model="blForm.value" class="ui-input min-w-[200px] flex-1 font-mono" placeholder="输入目标 IP 或设备码 HWID" />
-          <input v-model="blForm.note" class="ui-input !w-44" placeholder="备注（可选）" />
-          <div class="px-1">
-            <UiSwitch v-model="blForm.global" label="全局生效" />
+    <template v-else-if="tab === 'blacklist'">
+      <NCard v-if="store.canWrite" bordered size="small" :content-style="{ padding: '12px 16px' }" style="flex-shrink: 0;">
+        <div class="toolbar-group">
+          <NSelect
+            v-model:value="blForm.list"
+            :options="[{ label: '黑名单', value: 'black' }, { label: '白名单', value: 'white' }]"
+            style="width: 108px;"
+          />
+          <NSelect
+            v-model:value="blForm.type"
+            :options="[{ label: 'IP 地址', value: 'ip' }, { label: '设备码', value: 'hwid' }]"
+            style="width: 108px;"
+          />
+          <NInput v-model:value="blForm.value" placeholder="输入目标 IP 或设备码 HWID" class="mono" style="flex: 1; min-width: 200px;" />
+          <NInput v-model:value="blForm.note" placeholder="备注（可选）" style="width: 160px;" />
+          <div class="flex-row" style="padding: 0 4px;">
+            <NSwitch v-model:value="blForm.global" size="small" />
+            <span style="font-size: 12.5px;">全局生效</span>
           </div>
-          <button type="button" class="ui-btn ui-btn-primary" @click="addBl">
-            <Plus class="h-3.5 w-3.5" /> 添加规则
-          </button>
+          <NButton type="primary" @click="addBl">
+            <template #icon><NIcon :size="14"><Plus /></NIcon></template>
+            添加规则
+          </NButton>
         </div>
-      </div>
+      </NCard>
 
-      <section class="ui-card overflow-hidden">
-        <UiEmpty v-if="bl.length === 0" title="暂无黑白名单规则" />
-        <div v-else class="overflow-x-auto">
-          <table class="ui-table">
-            <thead>
-              <tr>
-                <th>名单类型</th>
-                <th>目标值</th>
-                <th>作用域</th>
-                <th>备注</th>
-                <th class="ui-sticky-col text-right">操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="item in bl" :key="item.id">
-                <td class="whitespace-nowrap">
-                  <UiBadge :tone="item.list === 'white' ? 'emerald' : 'rose'">
-                    {{ item.list === 'white' ? '白名单' : '黑名单' }} · {{ item.type.toUpperCase() }}
-                  </UiBadge>
-                </td>
-                <td class="whitespace-nowrap font-mono text-xs font-medium">{{ item.value }}</td>
-                <td class="whitespace-nowrap font-mono text-xs text-[var(--mx-ink-secondary)]">{{ item.app_id || '全局' }}</td>
-                <td class="max-w-[220px] truncate text-xs text-[var(--mx-ink-secondary)]">{{ item.note || '—' }}</td>
-                <td class="ui-sticky-col whitespace-nowrap text-right">
-                  <button
-                    v-if="store.canWrite"
-                    type="button"
-                    class="ui-btn ui-btn-ghost ui-btn-sm ui-btn-icon !text-[var(--mx-ink-muted)] hover:!text-[#BE123C]"
-                    @click="delBl(item.id)"
-                  >
-                    <Trash2 class="h-3.5 w-3.5" />
-                  </button>
-                </td>
-              </tr>
-            </tbody>
-          </table>
+      <NCard bordered class="table-card-fill">
+        <NDataTable :columns="blColumns" :data="bl" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="820" flex-height remote />
+        <div class="table-card-footer">
+          <span class="muted" style="font-size: 12.5px;">共 {{ blTotal }} 条规则</span>
+          <NPagination :page="blPage" :page-size="20" :item-count="blTotal" size="small" @update:page="(p: number) => { blPage = p; loadBl(); }" />
         </div>
-        <UiPagination :page="blPage" :page-size="20" :total="blTotal" @change="(p) => { blPage = p; loadBl(); }" />
-      </section>
-    </div>
+      </NCard>
+    </template>
 
     <!-- 4. 审计日志 -->
-    <section v-else class="ui-card overflow-hidden">
-      <div class="ui-card-header flex-wrap">
-        <form class="flex items-center gap-2" @submit.prevent="logPage = 1; loadLogs()">
-          <div class="relative w-64">
-            <Search class="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[var(--mx-ink-muted)]" />
-            <input v-model="logQuery" class="ui-input !pl-8.5" placeholder="搜卡密 / IP / 操作人 / 详情" />
+    <template v-else>
+      <NCard bordered size="small" :content-style="{ padding: '12px 16px' }" style="flex-shrink: 0;">
+        <div class="toolbar-row">
+          <div class="toolbar-group">
+            <NInput
+              v-model:value="logQuery"
+              clearable
+              placeholder="搜卡密 / IP / 操作人 / 详情"
+              style="width: 280px;"
+              @keyup.enter="logPage = 1; loadLogs()"
+              @clear="logPage = 1; loadLogs()"
+            >
+              <template #prefix>
+                <NIcon :size="14" class="muted"><Search /></NIcon>
+              </template>
+            </NInput>
+            <NButton secondary @click="logPage = 1; loadLogs()">筛选</NButton>
           </div>
-          <button type="submit" class="ui-btn ui-btn-secondary">筛选</button>
-        </form>
-        <span class="font-mono text-xs text-[var(--mx-ink-muted)]">共 {{ logTotal }} 条记录</span>
-      </div>
+          <span class="mono muted" style="font-size: 12.5px;">共 {{ logTotal }} 条记录</span>
+        </div>
+      </NCard>
 
-      <UiEmpty v-if="logs.length === 0" title="暂无审计日志" />
-      <div v-else class="overflow-x-auto">
-        <table class="ui-table">
-          <thead>
-            <tr>
-              <th>时间</th>
-              <th>事件</th>
-              <th>操作者 / 卡密</th>
-              <th>来源 IP</th>
-              <th>详情</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="l in logs" :key="l.id">
-              <td class="whitespace-nowrap font-mono text-xs text-[var(--mx-ink-muted)]">{{ fmtTime(l.created_at) }}</td>
-              <td class="whitespace-nowrap"><UiBadge tone="zinc">{{ l.action }}</UiBadge></td>
-              <td class="whitespace-nowrap font-mono text-xs">{{ l.card_key || l.operator_name || l.operator_type }}</td>
-              <td class="whitespace-nowrap font-mono text-xs text-[var(--mx-ink-secondary)]">{{ l.ip || '—' }}</td>
-              <td class="max-w-md truncate font-mono text-xs text-[var(--mx-ink-secondary)]" :title="l.detail || ''">{{ l.detail || '—' }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <UiPagination :page="logPage" :page-size="25" :total="logTotal" @change="(p) => { logPage = p; loadLogs(); }" />
-    </section>
+      <NCard bordered class="table-card-fill">
+        <NDataTable :columns="logColumns" :data="logs" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="920" flex-height remote />
+        <div class="table-card-footer">
+          <span class="muted" style="font-size: 12.5px;">共 {{ logTotal }} 条审计记录</span>
+          <NPagination :page="logPage" :page-size="25" :item-count="logTotal" size="small" @update:page="(p: number) => { logPage = p; loadLogs(); }" />
+        </div>
+      </NCard>
+    </template>
   </div>
 </template>
+
+<style scoped>
+.sec-split {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 14fr 10fr;
+  gap: 14px;
+}
+
+.sec-left,
+.sec-right {
+  min-height: 0;
+}
+
+.hash-add-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  margin-top: 12px;
+  border-top: 1px solid var(--yq-divider);
+  flex-shrink: 0;
+}
+
+@media (max-width: 1024px) {
+  .sec-split {
+    grid-template-columns: 1fr;
+    overflow-y: auto;
+  }
+}
+</style>

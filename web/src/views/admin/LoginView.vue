@@ -1,7 +1,18 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
-import { Shield, RefreshCw, Eye, EyeOff, Lock, Code2, ShieldCheck, Sun, Moon, ArrowRight } from 'lucide-vue-next';
+import {
+  NCard,
+  NForm,
+  NFormItem,
+  NInput,
+  NButton,
+  NIcon,
+  NTag,
+  type FormInst,
+  type FormRules,
+} from 'naive-ui';
+import { Shield, User, Lock, RefreshCw, Sun, Moon, Check, ArrowRight } from 'lucide-vue-next';
 import { adminApi, HttpError, setToken } from '@/lib/http';
 import { useAppStore } from '@/stores/app';
 import { notify } from '@/ui/toast';
@@ -9,10 +20,15 @@ import { notify } from '@/ui/toast';
 const router = useRouter();
 const store = useAppStore();
 
+const formRef = ref<FormInst | null>(null);
 const form = reactive({ username: '', password: '', captcha_code: '' });
 const captcha = ref<{ required: boolean; id?: string; svg?: string }>({ required: false });
-const showPwd = ref(false);
 const busy = ref(false);
+
+const rules: FormRules = {
+  username: [{ required: true, message: '请输入管理员账号', trigger: 'blur' }],
+  password: [{ required: true, message: '请输入登录密码', trigger: 'blur' }],
+};
 
 async function loadCaptcha(forceShow = false) {
   try {
@@ -24,7 +40,11 @@ async function loadCaptcha(forceShow = false) {
 }
 
 async function submit() {
-  if (!form.username.trim() || !form.password) return notify.error('请输入账号和密码');
+  try {
+    await formRef.value?.validate();
+  } catch {
+    return;
+  }
   busy.value = true;
   try {
     const res = await adminApi.post<{ token: string }>('/login', {
@@ -51,165 +71,333 @@ onMounted(() => loadCaptcha(false));
 </script>
 
 <template>
-  <div class="grid min-h-[100dvh] lg:grid-cols-12">
-    <!-- 左侧 45% 建筑点阵品牌区 -->
-    <section class="ui-dot-grid relative hidden flex-col justify-between border-r border-[var(--mx-border)] bg-[var(--mx-rail)] p-10 lg:col-span-5 lg:flex xl:p-12">
-      <div class="flex items-center gap-2.5">
-        <div class="flex h-8 w-8 items-center justify-center rounded-[8px] bg-[var(--mx-accent)] text-white">
-          <Shield class="h-4.5 w-4.5" />
-        </div>
-        <span class="text-[15px] font-semibold tracking-[-0.02em] text-[var(--mx-ink)]">{{ store.brandName }}</span>
+  <div class="auth-viewport">
+    <header class="auth-top">
+      <div class="flex-row">
+        <div class="auth-brand-icon"><Shield :size="16" /></div>
+        <span class="auth-brand-name">{{ store.brandName }}</span>
+        <NTag size="small" :bordered="false" type="info">v1.0</NTag>
       </div>
-
-      <div class="max-w-md space-y-8">
-        <div>
-          <span class="inline-flex h-[24px] items-center gap-1.5 rounded-full border border-[var(--mx-border)] bg-[var(--mx-surface)] px-2.5 font-mono text-[11px] text-[var(--mx-ink-secondary)]">
-            <span class="h-1.5 w-1.5 rounded-full bg-[#15803D] dark:bg-[#34D399]" />
-            Zero-Dependency C SDK · ECDSA P-256
-          </span>
-          <h1 class="mt-4 text-[26px] font-semibold leading-tight tracking-[-0.025em] text-[var(--mx-ink)]">
-            软件授权与云端验证控制台
-          </h1>
-          <p class="mt-2.5 text-[14px] leading-relaxed text-[var(--mx-ink-secondary)]">
-            应用级非对称响应防伪、SQLite 持久化会话与隔离沙箱云函数一体化管理架构。
-          </p>
-        </div>
-
-        <div class="space-y-5 border-l border-[var(--mx-border)] pl-5">
-          <div class="space-y-1">
-            <div class="flex items-center gap-2 text-[13px] font-semibold text-[var(--mx-ink)]">
-              <Lock class="h-3.5 w-3.5 text-[var(--mx-accent)]" /> ECDSA P-256 非对称防伪
-            </div>
-            <p class="text-xs leading-relaxed text-[var(--mx-ink-secondary)]">
-              按应用独立密钥对与无停机双公钥平滑轮换，阻断本地改包与重放攻击。
-            </p>
-          </div>
-          <div class="space-y-1">
-            <div class="flex items-center gap-2 text-[13px] font-semibold text-[var(--mx-ink)]">
-              <Code2 class="h-3.5 w-3.5 text-[var(--mx-accent)]" /> 云函数与远程变量热更新
-            </div>
-            <p class="text-xs leading-relaxed text-[var(--mx-ink-secondary)]">
-              核心逻辑在服务端隔离沙箱执行，远程参数随客户端心跳即时增量同步。
-            </p>
-          </div>
-          <div class="space-y-1">
-            <div class="flex items-center gap-2 text-[13px] font-semibold text-[var(--mx-ink)]">
-              <ShieldCheck class="h-3.5 w-3.5 text-[var(--mx-accent)]" /> 多级代理与全链路风控
-            </div>
-            <p class="text-xs leading-relaxed text-[var(--mx-ink-secondary)]">
-              自助解绑扣时、程序 SHA-256 指纹白名单、反调试熔断与操作审计追踪。
-            </p>
-          </div>
-        </div>
+      <div class="flex-row">
+        <RouterLink to="/agent/login">
+          <NButton text size="small" type="primary">代理商登录入口</NButton>
+        </RouterLink>
+        <NButton
+          quaternary
+          circle
+          size="small"
+          :aria-label="store.dark ? '切换到浅色模式' : '切换到暗色模式'"
+          @click="store.toggleTheme"
+        >
+          <template #icon>
+            <NIcon :size="16">
+              <Sun v-if="store.dark" />
+              <Moon v-else />
+            </NIcon>
+          </template>
+        </NButton>
       </div>
+    </header>
 
-      <div class="flex items-center justify-between font-mono text-[11px] text-[var(--mx-ink-muted)]">
-        <span>{{ store.brandName }} v1.0.0 · by MixrNet</span>
-        <span>ECDSA P-256 + Nonce</span>
-      </div>
-    </section>
-
-    <!-- 右侧 55% 登录工作区 -->
-    <section class="flex flex-col bg-[var(--mx-surface)] lg:col-span-7">
-      <div class="flex h-[56px] items-center justify-between px-6 lg:justify-end">
-        <div class="flex items-center gap-2 lg:hidden">
-          <div class="flex h-7 w-7 items-center justify-center rounded-[7px] bg-[var(--mx-accent)] text-white">
-            <Shield class="h-4 w-4" />
-          </div>
-          <span class="text-sm font-semibold">{{ store.brandName }}</span>
-        </div>
-        <div class="flex items-center gap-2">
-          <RouterLink to="/agent/login" class="ui-btn ui-btn-ghost !h-[32px] !text-xs">
-            代理商登录入口 <ArrowRight class="h-3.5 w-3.5" />
-          </RouterLink>
-          <button
-            type="button"
-            class="ui-btn ui-btn-ghost ui-btn-icon !h-[32px] !w-[32px]"
-            :title="store.dark ? '切换到浅色模式' : '切换到暗色模式'"
-            @click="store.toggleTheme"
-          >
-            <Sun v-if="store.dark" class="h-4 w-4" />
-            <Moon v-else class="h-4 w-4" />
-          </button>
-        </div>
-      </div>
-
-      <div class="flex flex-1 items-center justify-center px-6 py-10">
-        <div class="w-full max-w-[380px]">
-          <div class="mb-7">
-            <h2 class="text-[22px] font-semibold tracking-[-0.02em] text-[var(--mx-ink)]">登录管理后台</h2>
-            <p class="mt-1 text-[13px] text-[var(--mx-ink-secondary)]">使用管理员账号验证身份进入 {{ store.brandName }} 控制台</p>
-          </div>
-
-          <form class="space-y-4" @submit.prevent="submit">
+    <main class="auth-center">
+      <NCard class="auth-card" :content-style="{ padding: '0' }" bordered>
+        <div class="auth-grid">
+          <section class="auth-aside">
             <div>
-              <label class="ui-label">管理员账号</label>
-              <input
-                v-model="form.username"
-                class="ui-input ui-input-lg"
-                placeholder="admin"
-                autocomplete="username"
-                autofocus
-              />
+              <div class="auth-emblem"><Shield :size="20" /></div>
+              <h1 class="auth-aside-title">{{ store.brandName }} 云验证</h1>
+              <p class="auth-aside-sub">桌面软件授权与多级渠道分销平台</p>
+
+              <ul class="auth-points">
+                <li>
+                  <span class="point-check"><Check :size="12" /></span>
+                  <span>ECDSA P-256 独立应用离线验签</span>
+                </li>
+                <li>
+                  <span class="point-check"><Check :size="12" /></span>
+                  <span>零依赖原生 C/C++ SDK 开箱集成</span>
+                </li>
+                <li>
+                  <span class="point-check"><Check :size="12" /></span>
+                  <span>实时在线控卡、白名单与风控审计</span>
+                </li>
+              </ul>
             </div>
 
-            <div>
-              <label class="ui-label">密码</label>
-              <div class="relative">
-                <input
-                  v-model="form.password"
-                  :type="showPwd ? 'text' : 'password'"
-                  class="ui-input ui-input-lg !pr-10"
+            <div class="auth-aside-foot mono">v1.0.0 · 单文件 SQLite 部署</div>
+          </section>
+
+          <section class="auth-form-pane">
+            <h2 class="auth-form-title">登录管理控制台</h2>
+            <p class="auth-form-sub">请输入管理员账号与密码继续</p>
+
+            <NForm ref="formRef" :model="form" :rules="rules" label-placement="top" :show-require-mark="false" @submit.prevent="submit">
+              <NFormItem label="管理员账号" path="username">
+                <NInput
+                  v-model:value="form.username"
+                  size="large"
+                  placeholder="请输入管理员账号"
+                  :input-props="{ autocomplete: 'username' }"
+                  autofocus
+                >
+                  <template #prefix>
+                    <NIcon :size="16" class="muted"><User /></NIcon>
+                  </template>
+                </NInput>
+              </NFormItem>
+
+              <NFormItem label="登录密码" path="password">
+                <NInput
+                  v-model:value="form.password"
+                  type="password"
+                  show-password-on="click"
+                  size="large"
                   placeholder="请输入登录密码"
-                  autocomplete="current-password"
-                />
-                <button
-                  type="button"
-                  class="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-[var(--mx-ink-muted)] hover:text-[var(--mx-ink)] cursor-pointer"
-                  :aria-label="showPwd ? '隐藏密码' : '显示密码'"
-                  @click="showPwd = !showPwd"
+                  :input-props="{ autocomplete: 'current-password' }"
+                  @keyup.enter="submit"
                 >
-                  <EyeOff v-if="showPwd" class="h-4 w-4" />
-                  <Eye v-else class="h-4 w-4" />
-                </button>
+                  <template #prefix>
+                    <NIcon :size="16" class="muted"><Lock /></NIcon>
+                  </template>
+                </NInput>
+              </NFormItem>
+
+              <NFormItem v-if="captcha.required && captcha.svg" label="图形验证码">
+                <div class="captcha-row">
+                  <NInput
+                    v-model:value="form.captcha_code"
+                    size="large"
+                    placeholder="4 位字符"
+                    :maxlength="6"
+                    class="mono"
+                    @keyup.enter="submit"
+                  />
+                  <button type="button" class="captcha-img" title="点击刷新验证码" @click="loadCaptcha(true)" v-html="captcha.svg" />
+                  <NButton size="large" secondary @click="loadCaptcha(true)">
+                    <template #icon><NIcon :size="15"><RefreshCw /></NIcon></template>
+                  </NButton>
+                </div>
+              </NFormItem>
+
+              <div class="auth-form-meta">
+                <span class="muted" style="font-size: 12.5px;">MixrNet 本地安全会话</span>
+                <RouterLink to="/agent/login">
+                  <NButton text size="small" type="primary">代理商入口 →</NButton>
+                </RouterLink>
               </div>
-            </div>
 
-            <div v-if="captcha.required && captcha.svg">
-              <label class="ui-label">图形验证码</label>
-              <div class="flex items-center gap-2">
-                <input
-                  v-model="form.captcha_code"
-                  class="ui-input ui-input-lg font-mono uppercase tracking-widest"
-                  placeholder="4 位字符"
-                  maxlength="6"
-                />
-                <button
-                  type="button"
-                  class="h-[38px] w-[116px] shrink-0 overflow-hidden rounded-[8px] border border-[var(--mx-border)] bg-white cursor-pointer"
-                  title="点击刷新验证码"
-                  @click="loadCaptcha(true)"
-                >
-                  <div class="h-full w-full [&>svg]:h-full [&>svg]:w-full" v-html="captcha.svg" />
-                </button>
-                <button type="button" class="ui-btn ui-btn-secondary ui-btn-lg !w-[38px] !px-0" title="刷新验证码" @click="loadCaptcha(true)">
-                  <RefreshCw class="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-
-            <button type="submit" class="ui-btn ui-btn-primary ui-btn-lg mt-2 w-full" :disabled="busy">
-              <span>{{ busy ? '正在验证登录…' : '登录控制台' }}</span>
-              <ArrowRight v-if="!busy" class="h-4 w-4" />
-            </button>
-          </form>
-
-          <div class="mt-7 border-t border-[var(--mx-border-subtle)] pt-5 text-center text-xs text-[var(--mx-ink-muted)]">
-            代理渠道商请切换至
-            <RouterLink to="/agent/login" class="font-medium text-[var(--mx-accent)] hover:underline">代理端登录</RouterLink>
-          </div>
+              <NButton
+                type="primary"
+                size="large"
+                block
+                :loading="busy"
+                attr-type="submit"
+                style="margin-top: 14px;"
+              >
+                <template #icon>
+                  <NIcon :size="16"><ArrowRight /></NIcon>
+                </template>
+                登录控制台
+              </NButton>
+            </NForm>
+          </section>
         </div>
-      </div>
-    </section>
+      </NCard>
+    </main>
+
+    <footer class="auth-foot mono">{{ store.brandName }} · Powered by MixrNet</footer>
   </div>
 </template>
+
+<style scoped>
+.auth-top {
+  height: 60px;
+  padding: 0 28px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-shrink: 0;
+}
+
+.auth-brand-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  background-color: var(--yq-primary);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.auth-brand-name {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--yq-ink);
+}
+
+.auth-center {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.auth-card {
+  width: 100%;
+  max-width: 820px;
+  overflow: hidden;
+  box-shadow: 0 8px 28px rgba(24, 54, 66, 0.06);
+}
+
+.auth-grid {
+  display: grid;
+  grid-template-columns: 42% 58%;
+  min-height: 440px;
+}
+
+.auth-aside {
+  padding: 36px 32px;
+  background-color: var(--yq-surface-soft);
+  border-right: 1px solid var(--yq-divider);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.auth-emblem {
+  width: 38px;
+  height: 38px;
+  border-radius: 8px;
+  background-color: var(--yq-primary);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 18px;
+}
+
+.auth-aside-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--yq-ink);
+}
+
+.auth-aside-sub {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: var(--yq-ink-2);
+}
+
+.auth-points {
+  list-style: none;
+  margin: 26px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  font-size: 13px;
+  color: var(--yq-ink-2);
+}
+
+.auth-points li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.point-check {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background-color: var(--yq-primary-wash);
+  color: var(--yq-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.auth-aside-foot {
+  padding-top: 16px;
+  border-top: 1px solid var(--yq-divider);
+  font-size: 12px;
+  color: var(--yq-ink-3);
+}
+
+.auth-form-pane {
+  padding: 36px 40px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.auth-form-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--yq-ink);
+}
+
+.auth-form-sub {
+  margin: 4px 0 24px;
+  font-size: 13px;
+  color: var(--yq-ink-3);
+}
+
+.auth-form-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: -4px;
+}
+
+.captcha-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.captcha-img {
+  height: 40px;
+  width: 112px;
+  padding: 0;
+  border: 1px solid var(--yq-border);
+  border-radius: 4px;
+  background: #fff;
+  overflow: hidden;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.captcha-img :deep(svg) {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.auth-foot {
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  color: var(--yq-ink-3);
+  flex-shrink: 0;
+}
+
+@media (max-width: 760px) {
+  .auth-grid {
+    grid-template-columns: 1fr;
+  }
+  .auth-aside {
+    display: none;
+  }
+  .auth-form-pane {
+    padding: 28px 24px;
+  }
+}
+</style>

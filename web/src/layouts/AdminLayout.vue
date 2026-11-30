@@ -1,6 +1,27 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, h, onMounted, onUnmounted, ref, type Component } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import {
+  NLayout,
+  NLayoutSider,
+  NLayoutHeader,
+  NLayoutContent,
+  NMenu,
+  NBreadcrumb,
+  NBreadcrumbItem,
+  NSelect,
+  NButton,
+  NIcon,
+  NTag,
+  NAvatar,
+  NDropdown,
+  NTooltip,
+  NDrawer,
+  NDrawerContent,
+  NScrollbar,
+  type MenuOption,
+  type SelectOption,
+} from 'naive-ui';
 import {
   LayoutDashboard,
   KeyRound,
@@ -15,55 +36,142 @@ import {
   Sun,
   Moon,
   LogOut,
-  Menu,
-  X,
+  Menu as MenuIcon,
   Shield,
-  ChevronsUpDown,
-  Check,
+  RefreshCw,
+  PanelLeftClose,
+  PanelLeftOpen,
+  ExternalLink,
   Copy,
-  Plus,
-  Search,
+  Check,
 } from 'lucide-vue-next';
 import { useAppStore, type AppItem } from '@/stores/app';
 import { copyText } from '@/lib/format';
-import UiBadge from '@/ui/UiBadge.vue';
 
 const route = useRoute();
 const router = useRouter();
 const store = useAppStore();
-const mobileNavOpen = ref(false);
-const switcherOpen = ref(false);
-const appSearch = ref('');
-const switcherRef = ref<HTMLElement | null>(null);
 
-const appNav = [
-  { to: '/dashboard', label: '概览', icon: LayoutDashboard },
-  { to: '/cards', label: '卡密管理', icon: KeyRound },
-  { to: '/card-types', label: '卡种规则', icon: Tags },
-  { to: '/sessions', label: '在线会话', icon: Radio },
-  { to: '/cloud', label: '云端配置', icon: Cloud },
-  { to: '/security', label: '安全风控', icon: ShieldCheck },
-];
+const isMobile = ref(false);
+const mobileDrawer = ref(false);
+const copiedPub = ref(false);
 
-const platformNav = computed(() => [
-  { to: '/apps', label: '应用管理', icon: Boxes },
-  { to: '/agents', label: '代理分销', icon: Users },
-  ...(store.isSuper ? [{ to: '/admins', label: '管理员', icon: UserCog }] : []),
-  { to: '/settings', label: '系统设置', icon: Settings },
+function updateViewport() {
+  isMobile.value = window.innerWidth < 1024;
+}
+
+onMounted(() => {
+  updateViewport();
+  window.addEventListener('resize', updateViewport);
+});
+onUnmounted(() => {
+  window.removeEventListener('resize', updateViewport);
+});
+
+function renderIcon(icon: Component) {
+  return () => h(NIcon, { size: 17 }, { default: () => h(icon) });
+}
+
+const appRoutes = ['/dashboard', '/cards', '/card-types', '/sessions', '/cloud', '/security'];
+const platformRoutes = ['/apps', '/agents', '/admins', '/settings'];
+
+const routeTitles: Record<string, string> = {
+  '/dashboard': '概览',
+  '/cards': '卡密管理',
+  '/card-types': '卡种规则',
+  '/sessions': '在线会话',
+  '/cloud': '云端配置',
+  '/security': '安全风控',
+  '/apps': '应用管理',
+  '/agents': '代理分销',
+  '/admins': '管理员',
+  '/settings': '系统设置',
+};
+
+const isPlatformRoute = computed(() => platformRoutes.includes(route.path));
+const currentTitle = computed(() => routeTitles[route.path] ?? '控制台');
+
+const menuOptions = computed<MenuOption[]>(() => [
+  {
+    type: 'group',
+    label: '应用工作区',
+    key: 'grp-app',
+    children: [
+      { label: '概览', key: '/dashboard', icon: renderIcon(LayoutDashboard) },
+      { label: '卡密管理', key: '/cards', icon: renderIcon(KeyRound) },
+      { label: '卡种规则', key: '/card-types', icon: renderIcon(Tags) },
+      { label: '在线会话', key: '/sessions', icon: renderIcon(Radio) },
+      { label: '云端配置', key: '/cloud', icon: renderIcon(Cloud) },
+      { label: '安全风控', key: '/security', icon: renderIcon(ShieldCheck) },
+    ],
+  },
+  {
+    type: 'group',
+    label: '平台管理',
+    key: 'grp-platform',
+    children: [
+      { label: '应用管理', key: '/apps', icon: renderIcon(Boxes) },
+      { label: '代理分销', key: '/agents', icon: renderIcon(Users) },
+      ...(store.isSuper ? [{ label: '管理员', key: '/admins', icon: renderIcon(UserCog) }] : []),
+      { label: '系统设置', key: '/settings', icon: renderIcon(Settings) },
+    ],
+  },
 ]);
 
-const isPlatformRoute = computed(() => platformNav.value.some((n) => n.to === route.path));
+function handleMenuSelect(key: string) {
+  if (key !== route.path) router.push(key);
+  mobileDrawer.value = false;
+}
 
-const currentPageLabel = computed(() => {
-  const found = [...appNav, ...platformNav.value].find((n) => n.to === route.path);
-  return found?.label ?? '控制台';
-});
+function appDotColor(a?: AppItem | null): string {
+  if (!a) return '#8795A1';
+  if (a.frozen_at) return '#3B82F6';
+  if (a.status === 'maintenance') return '#D97706';
+  if (a.status === 'disabled') return '#D03050';
+  return '#18A058';
+}
 
-const filteredApps = computed(() => {
-  const q = appSearch.value.trim().toLowerCase();
-  if (!q) return store.apps;
-  return store.apps.filter((a) => a.name.toLowerCase().includes(q) || a.app_id.toLowerCase().includes(q));
-});
+const appSelectOptions = computed<SelectOption[]>(() =>
+  store.apps.map((a) => ({
+    label: `${a.name} (${a.app_id})`,
+    value: a.app_id,
+    raw: a,
+  })),
+);
+
+function renderAppOptionLabel(option: SelectOption) {
+  const a = option.raw as AppItem | undefined;
+  if (!a) return String(option.label ?? '');
+  return h(
+    'div',
+    { style: 'display:flex;align-items:center;gap:8px;min-width:0;' },
+    [
+      h('span', {
+        style: `width:7px;height:7px;border-radius:50%;flex-shrink:0;background:${appDotColor(a)};`,
+      }),
+      h(
+        'span',
+        { style: 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;' },
+        a.name,
+      ),
+      h(
+        'span',
+        {
+          class: 'mono',
+          style: 'font-size:11px;opacity:0.6;flex-shrink:0;',
+        },
+        a.app_id,
+      ),
+    ],
+  );
+}
+
+async function copyActivePubKey() {
+  if (!store.activeApp?.sign_pub) return;
+  await copyText(store.activeApp.sign_pub, '已复制当前应用 ECDSA P-256 公钥');
+  copiedPub.value = true;
+  setTimeout(() => (copiedPub.value = false), 1500);
+}
 
 const roleLabel = computed(() => {
   const r = store.admin?.role;
@@ -72,288 +180,355 @@ const roleLabel = computed(() => {
   return '只读观察者';
 });
 
-function appDotClass(a: AppItem | null | undefined) {
-  if (!a) return 'bg-[#8B929E]';
-  if (a.frozen_at) return 'bg-[#0369A1] dark:bg-[#38BDF8]';
-  if (a.status === 'maintenance') return 'bg-[#B45309] dark:bg-[#FBBF24]';
-  if (a.status === 'disabled') return 'bg-[#BE123C] dark:bg-[#FB7185]';
-  return 'bg-[#15803D] dark:bg-[#34D399]';
-}
+const userMenuOptions = computed(() => [
+  { label: `${store.admin?.username || 'admin'}（${roleLabel.value}）`, key: 'role', disabled: true },
+  { type: 'divider', key: 'd1' },
+  { label: '前往代理商入口', key: 'agent', icon: renderIcon(ExternalLink) },
+  { label: '退出登录', key: 'logout', icon: renderIcon(LogOut) },
+]);
 
-function selectApp(appId: string) {
-  store.setActiveApp(appId);
-  switcherOpen.value = false;
-  appSearch.value = '';
-}
-
-function onDocClick(e: MouseEvent) {
-  if (switcherOpen.value && switcherRef.value && !switcherRef.value.contains(e.target as Node)) {
-    switcherOpen.value = false;
+function handleUserMenu(key: string) {
+  if (key === 'agent') {
+    router.push('/agent/login');
+  } else if (key === 'logout') {
+    store.logoutAdmin();
+    router.push('/login');
   }
 }
 
-function onKey(e: KeyboardEvent) {
-  if (e.key === 'Escape' && switcherOpen.value) switcherOpen.value = false;
-}
-
-onMounted(() => {
-  document.addEventListener('click', onDocClick);
-  window.addEventListener('keydown', onKey);
-});
-onUnmounted(() => {
-  document.removeEventListener('click', onDocClick);
-  window.removeEventListener('keydown', onKey);
-});
-
-function logout() {
-  store.logoutAdmin();
-  router.push('/login');
-}
+const isAppRoute = computed(() => appRoutes.includes(route.path));
 </script>
 
 <template>
-  <div class="flex min-h-[100dvh] bg-[var(--mx-canvas)] text-[var(--mx-ink)]">
-    <!-- 纯净左侧导航栏（224px 桌面常驻 + 移动端抽屉） -->
-    <aside
-      class="fixed inset-y-0 left-0 z-40 flex w-[224px] shrink-0 flex-col border-r border-[var(--mx-border)] bg-[var(--mx-rail)] transition-transform duration-200 lg:static lg:translate-x-0"
-      :class="mobileNavOpen ? 'translate-x-0' : '-translate-x-full'"
+  <NLayout has-sider position="absolute" class="shell-root">
+    <!-- 桌面端可折叠洁净侧边栏（220px ↔ 64px） -->
+    <NLayoutSider
+      v-if="!isMobile"
+      bordered
+      collapse-mode="width"
+      :collapsed-width="64"
+      :width="220"
+      :collapsed="store.siderCollapsed"
+      :native-scrollbar="false"
+      class="shell-sider"
+      content-style="display:flex;flex-direction:column;height:100%;"
     >
-      <!-- 顶部品牌栏（52px 与顶栏严格齐平） -->
-      <div class="flex h-[52px] items-center justify-between border-b border-[var(--mx-border-subtle)] px-4">
-        <RouterLink to="/dashboard" class="flex min-w-0 items-center gap-2.5">
-          <div class="flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] bg-[var(--mx-accent)] text-white">
-            <Shield class="h-4 w-4" />
-          </div>
-          <span class="truncate text-[14px] font-semibold tracking-[-0.02em] text-[var(--mx-ink)]">{{ store.brandName }}</span>
-        </RouterLink>
-        <button
-          type="button"
-          class="ui-btn ui-btn-ghost ui-btn-sm ui-btn-icon lg:hidden"
-          aria-label="关闭菜单"
-          @click="mobileNavOpen = false"
-        >
-          <X class="h-4 w-4" />
-        </button>
+      <RouterLink to="/dashboard" class="sider-brand" :class="{ collapsed: store.siderCollapsed }">
+        <div class="brand-mark">
+          <Shield :size="16" />
+        </div>
+        <template v-if="!store.siderCollapsed">
+          <span class="brand-title truncate">{{ store.brandName }}</span>
+          <NTag size="small" :bordered="false" style="margin-left: auto; font-size: 11px; height: 20px; padding: 0 6px;">
+            v1.0
+          </NTag>
+        </template>
+      </RouterLink>
+
+      <div class="sider-menu-wrap">
+        <NScrollbar>
+          <NMenu
+            :value="route.path"
+            :options="menuOptions"
+            :collapsed="store.siderCollapsed"
+            :collapsed-width="64"
+            :collapsed-icon-size="18"
+            :indent="18"
+            :root-indent="16"
+            @update:value="handleMenuSelect"
+          />
+        </NScrollbar>
       </div>
 
-      <!-- 纯净分组导航 -->
-      <nav class="flex-1 space-y-5 overflow-y-auto px-3 py-4">
-        <div>
-          <p class="mb-1.5 px-2.5 text-[11px] font-medium tracking-[0.04em] text-[var(--mx-ink-muted)]">应用工作区</p>
-          <div class="space-y-0.5">
-            <RouterLink
-              v-for="item in appNav"
-              :key="item.to"
-              :to="item.to"
-              class="flex h-[34px] items-center gap-2.5 rounded-[8px] px-2.5 text-[13px] font-medium transition-colors"
-              :class="
-                route.path === item.to
-                  ? 'bg-[var(--mx-accent-wash)] text-[var(--mx-accent)]'
-                  : 'text-[var(--mx-ink-secondary)] hover:bg-[var(--mx-surface-hover)] hover:text-[var(--mx-ink)]'
-              "
-              @click="mobileNavOpen = false"
+      <div class="sider-footer" :class="{ collapsed: store.siderCollapsed }">
+        <div v-if="!store.siderCollapsed" class="sider-status">
+          <span class="status-dot" />
+          <span>服务运行正常</span>
+        </div>
+        <NTooltip placement="right">
+          <template #trigger>
+            <NButton
+              quaternary
+              size="small"
+              :aria-label="store.siderCollapsed ? '展开侧边栏' : '收起侧边栏'"
+              @click="store.setSiderCollapsed(!store.siderCollapsed)"
             >
-              <component :is="item.icon" class="h-4 w-4 shrink-0" />
-              <span class="truncate">{{ item.label }}</span>
-            </RouterLink>
-          </div>
-        </div>
-
-        <div>
-          <p class="mb-1.5 px-2.5 text-[11px] font-medium tracking-[0.04em] text-[var(--mx-ink-muted)]">平台管理</p>
-          <div class="space-y-0.5">
-            <RouterLink
-              v-for="item in platformNav"
-              :key="item.to"
-              :to="item.to"
-              class="flex h-[34px] items-center gap-2.5 rounded-[8px] px-2.5 text-[13px] font-medium transition-colors"
-              :class="
-                route.path === item.to
-                  ? 'bg-[var(--mx-accent-wash)] text-[var(--mx-accent)]'
-                  : 'text-[var(--mx-ink-secondary)] hover:bg-[var(--mx-surface-hover)] hover:text-[var(--mx-ink)]'
-              "
-              @click="mobileNavOpen = false"
-            >
-              <component :is="item.icon" class="h-4 w-4 shrink-0" />
-              <span class="truncate">{{ item.label }}</span>
-            </RouterLink>
-          </div>
-        </div>
-      </nav>
-
-      <!-- 底部紧凑操作员账号栏（56px） -->
-      <div class="flex h-[56px] items-center justify-between gap-2 border-t border-[var(--mx-border-subtle)] px-3.5">
-        <div class="flex min-w-0 items-center gap-2.5">
-          <div class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--mx-accent)] text-xs font-semibold text-white uppercase">
-            {{ (store.admin?.username || 'A').slice(0, 1) }}
-          </div>
-          <div class="min-w-0">
-            <p class="truncate text-xs font-semibold leading-tight text-[var(--mx-ink)]">{{ store.admin?.username }}</p>
-            <p class="mt-0.5 truncate text-[11px] leading-tight text-[var(--mx-ink-muted)]">{{ roleLabel }}</p>
-          </div>
-        </div>
-        <button
-          type="button"
-          class="ui-btn ui-btn-ghost ui-btn-sm ui-btn-icon"
-          title="退出登录"
-          @click="logout"
-        >
-          <LogOut class="h-3.5 w-3.5" />
-        </button>
+              <template #icon>
+                <NIcon :size="16">
+                  <PanelLeftOpen v-if="store.siderCollapsed" />
+                  <PanelLeftClose v-else />
+                </NIcon>
+              </template>
+            </NButton>
+          </template>
+          {{ store.siderCollapsed ? '展开侧边栏' : '收起侧边栏' }}
+        </NTooltip>
       </div>
-    </aside>
+    </NLayoutSider>
 
-    <!-- 移动端遮罩 -->
-    <Transition name="fade">
-      <div v-if="mobileNavOpen" class="fixed inset-0 z-30 bg-[#0B0C0F]/40 lg:hidden" @click="mobileNavOpen = false" />
-    </Transition>
-
-    <!-- 右侧主工作区 -->
-    <div class="flex min-w-0 flex-1 flex-col">
-      <!-- 顶部栏（52px 毛玻璃 + Vercel 风格作用域面包屑切换器） -->
-      <header class="sticky top-0 z-20 flex h-[52px] items-center justify-between gap-3 border-b border-[var(--mx-border)] bg-white/85 px-4 backdrop-blur-md lg:px-6 dark:bg-[#0B0C0F]/85">
-        <div class="flex min-w-0 items-center gap-2">
-          <button
-            type="button"
-            class="ui-btn ui-btn-ghost ui-btn-sm ui-btn-icon lg:hidden"
-            aria-label="打开菜单"
-            @click="mobileNavOpen = true"
-          >
-            <Menu class="h-4.5 w-4.5" />
-          </button>
-
-          <!-- 平台管理路由：明确显示全局作用域面包屑 -->
-          <div v-if="isPlatformRoute" class="flex min-w-0 items-center gap-2 text-[13px]">
-            <span class="text-[var(--mx-ink-muted)]">平台管理</span>
-            <span class="text-[var(--mx-border)]">/</span>
-            <span class="truncate font-medium text-[var(--mx-ink)]">{{ currentPageLabel }}</span>
-          </div>
-
-          <!-- 应用工作区路由：Vercel 行内面包屑应用切换器 -->
-          <div v-else class="flex min-w-0 items-center gap-1.5 text-[13px]">
-            <div v-if="store.apps.length > 0" ref="switcherRef" class="relative">
-              <button
-                type="button"
-                class="flex h-[32px] max-w-[240px] items-center gap-2 rounded-[7px] px-2 text-left transition-colors hover:bg-[var(--mx-surface-hover)] cursor-pointer"
-                :class="switcherOpen ? 'bg-[var(--mx-surface-hover)]' : ''"
-                @click="switcherOpen = !switcherOpen"
-              >
-                <span class="h-2 w-2 shrink-0 rounded-full" :class="appDotClass(store.activeApp)" />
-                <span class="truncate font-medium text-[var(--mx-ink)]">{{ store.activeApp?.name }}</span>
-                <span class="hidden rounded bg-[var(--mx-rail)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--mx-ink-secondary)] sm:inline">
-                  {{ store.activeApp?.app_id }}
-                </span>
-                <ChevronsUpDown class="h-3.5 w-3.5 shrink-0 text-[var(--mx-ink-muted)]" />
-              </button>
-
-              <!-- 自定义应用切换浮层 Popover -->
-              <Transition name="fade">
-                <div
-                  v-if="switcherOpen"
-                  class="absolute top-[calc(100%+6px)] left-0 z-50 w-[290px] overflow-hidden rounded-[10px] border border-[var(--mx-border)] bg-[var(--mx-surface)] shadow-[var(--mx-shadow-popover)]"
-                >
-                  <div v-if="store.apps.length > 4" class="border-b border-[var(--mx-border-subtle)] p-2">
-                    <div class="relative">
-                      <Search class="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-[var(--mx-ink-muted)]" />
-                      <input
-                        v-model="appSearch"
-                        class="ui-input !h-[30px] !pl-8 !text-xs"
-                        placeholder="搜索应用名或标识…"
-                      />
-                    </div>
-                  </div>
-
-                  <div class="max-h-64 overflow-y-auto p-1.5">
-                    <p class="px-2 py-1 text-[11px] font-medium text-[var(--mx-ink-muted)]">切换当前应用 ({{ store.apps.length }})</p>
-                    <div
-                      v-for="a in filteredApps"
-                      :key="a.app_id"
-                      class="group flex items-center justify-between gap-2 rounded-[7px] px-2 py-1.5 transition-colors hover:bg-[var(--mx-surface-hover)]"
-                      :class="a.app_id === store.activeAppId ? 'bg-[var(--mx-accent-wash)]' : ''"
-                    >
-                      <button
-                        type="button"
-                        class="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
-                        @click="selectApp(a.app_id)"
-                      >
-                        <span class="h-2 w-2 shrink-0 rounded-full" :class="appDotClass(a)" />
-                        <div class="min-w-0 flex-1">
-                          <p
-                            class="truncate text-[13px] font-medium leading-tight"
-                            :class="a.app_id === store.activeAppId ? 'text-[var(--mx-accent)]' : 'text-[var(--mx-ink)]'"
-                          >
-                            {{ a.name }}
-                          </p>
-                          <p class="mt-0.5 truncate font-mono text-[11px] text-[var(--mx-ink-muted)]">{{ a.app_id }}</p>
-                        </div>
-                        <Check v-if="a.app_id === store.activeAppId" class="h-3.5 w-3.5 shrink-0 text-[var(--mx-accent)]" />
-                      </button>
-                      <button
-                        type="button"
-                        class="ui-btn ui-btn-ghost !h-6 !w-6 !p-0 opacity-60 hover:opacity-100"
-                        title="复制该应用 ECDSA P-256 验签公钥"
-                        @click.stop="copyText(a.sign_pub, `已复制 ${a.app_id} 验签公钥`)"
-                      >
-                        <Copy class="h-3 w-3" />
-                      </button>
-                    </div>
-                  </div>
-
-                  <div class="border-t border-[var(--mx-border-subtle)] bg-[var(--mx-surface-subtle)] p-1.5">
-                    <RouterLink
-                      to="/apps"
-                      class="flex h-[30px] items-center gap-2 rounded-[6px] px-2 text-xs font-medium text-[var(--mx-ink-secondary)] transition-colors hover:bg-[var(--mx-surface-hover)] hover:text-[var(--mx-ink)]"
-                      @click="switcherOpen = false"
-                    >
-                      <Plus class="h-3.5 w-3.5" /> 管理 / 新建应用
-                    </RouterLink>
-                  </div>
-                </div>
-              </Transition>
+    <!-- 移动端抽屉导航 -->
+    <NDrawer v-model:show="mobileDrawer" placement="left" :width="236">
+      <NDrawerContent :body-content-style="{ padding: '8px 0' }">
+        <template #header>
+          <div class="flex-row">
+            <div class="brand-mark">
+              <Shield :size="15" />
             </div>
-
-            <RouterLink v-else to="/apps" class="flex h-[32px] items-center gap-1.5 rounded-[7px] px-2 text-xs font-medium text-[var(--mx-accent)] hover:bg-[var(--mx-accent-wash)]">
-              <Plus class="h-3.5 w-3.5" /> 创建首个应用
-            </RouterLink>
-
-            <span class="text-[var(--mx-border)]">/</span>
-            <span class="truncate font-medium text-[var(--mx-ink)]">{{ currentPageLabel }}</span>
-
-            <UiBadge v-if="store.activeApp?.frozen_at" tone="blue" class="ml-1 hidden sm:inline-flex">应用已冻结</UiBadge>
-            <UiBadge v-else-if="store.activeApp?.status === 'maintenance'" tone="amber" class="ml-1 hidden sm:inline-flex">维护中</UiBadge>
-            <UiBadge v-else-if="store.activeApp?.status === 'disabled'" tone="rose" class="ml-1 hidden sm:inline-flex">已停用</UiBadge>
+            <span class="brand-title">{{ store.brandName }}</span>
           </div>
+        </template>
+        <NMenu :value="route.path" :options="menuOptions" :indent="18" @update:value="handleMenuSelect" />
+      </NDrawerContent>
+    </NDrawer>
+
+    <!-- 右侧主区：56px 顶栏 + 一屏锁定内容容器 -->
+    <NLayout position="static" style="height: 100%; display: flex; flex-direction: column;">
+      <NLayoutHeader bordered class="shell-header">
+        <div class="header-left">
+          <NButton
+            v-if="isMobile"
+            quaternary
+            size="small"
+            aria-label="打开菜单"
+            @click="mobileDrawer = true"
+          >
+            <template #icon>
+              <NIcon :size="18"><MenuIcon /></NIcon>
+            </template>
+          </NButton>
+
+          <NBreadcrumb>
+            <NBreadcrumbItem>{{ isPlatformRoute ? '平台管理' : '应用工作区' }}</NBreadcrumbItem>
+            <NBreadcrumbItem>{{ currentTitle }}</NBreadcrumbItem>
+          </NBreadcrumb>
+
+          <!-- 作用域感知应用切换器：仅在应用工作区显示 -->
+          <template v-if="isAppRoute && store.apps.length > 0">
+            <div class="header-divider" />
+            <NSelect
+              :value="store.activeApp?.app_id ?? null"
+              :options="appSelectOptions"
+              :render-label="renderAppOptionLabel"
+              filterable
+              size="medium"
+              placeholder="选择应用"
+              class="app-switcher-select"
+              @update:value="(v: string) => store.setActiveApp(v)"
+            />
+            <NTooltip>
+              <template #trigger>
+                <NButton
+                  quaternary
+                  size="small"
+                  :type="copiedPub ? 'success' : 'default'"
+                  aria-label="复制应用公钥"
+                  @click="copyActivePubKey"
+                >
+                  <template #icon>
+                    <NIcon :size="15">
+                      <Check v-if="copiedPub" />
+                      <Copy v-else />
+                    </NIcon>
+                  </template>
+                </NButton>
+              </template>
+              {{ copiedPub ? '已复制公钥' : '复制当前应用 P-256 验签公钥' }}
+            </NTooltip>
+          </template>
         </div>
 
-        <!-- 顶栏右侧统一控件（34px 基准线） -->
-        <div class="flex items-center gap-2">
-          <span
-            v-if="!isPlatformRoute && store.activeApp && !store.activeApp.frozen_at && store.activeApp.status === 'enabled'"
-            class="hidden items-center gap-1.5 text-xs text-[var(--mx-ink-muted)] md:inline-flex"
+        <div class="header-right">
+          <NTag
+            v-if="isAppRoute && store.activeApp && !isMobile"
+            size="small"
+            :bordered="false"
+            type="success"
+            class="mono"
           >
-            <span class="h-1.5 w-1.5 rounded-full bg-[#15803D] dark:bg-[#34D399]" />
-            <span>心跳 <strong class="font-mono font-medium text-[var(--mx-ink-secondary)]">{{ store.activeApp.heartbeat_interval }}s</strong></span>
-          </span>
-          <span v-if="!isPlatformRoute && store.activeApp" class="hidden h-3.5 w-px bg-[var(--mx-border)] md:inline-block" />
-          <RouterLink to="/agent/login" class="ui-btn ui-btn-ghost hidden !h-[32px] !px-2.5 !text-xs sm:inline-flex">
-            代理入口
-          </RouterLink>
-          <button
-            type="button"
-            class="ui-btn ui-btn-ghost ui-btn-icon !h-[32px] !w-[32px]"
-            :title="store.dark ? '切换到浅色模式' : '切换到暗色模式'"
-            @click="store.toggleTheme"
-          >
-            <Sun v-if="store.dark" class="h-4 w-4" />
-            <Moon v-else class="h-4 w-4" />
-          </button>
-        </div>
-      </header>
+            心跳 {{ store.activeApp.heartbeat_interval }}s
+          </NTag>
 
-      <!-- 页面主容器（统一最大宽度 1320px） -->
-      <main class="mx-auto w-full max-w-[1320px] flex-1 px-4 py-5 lg:px-6 lg:py-6">
-        <RouterView />
-      </main>
-    </div>
-  </div>
+          <NTooltip>
+            <template #trigger>
+              <NButton quaternary circle size="small" aria-label="刷新当前视图" @click="store.triggerRefresh">
+                <template #icon>
+                  <NIcon :size="16"><RefreshCw /></NIcon>
+                </template>
+              </NButton>
+            </template>
+            刷新数据
+          </NTooltip>
+
+          <NTooltip>
+            <template #trigger>
+              <NButton
+                quaternary
+                circle
+                size="small"
+                :aria-label="store.dark ? '切换到浅色模式' : '切换到暗色模式'"
+                @click="store.toggleTheme"
+              >
+                <template #icon>
+                  <NIcon :size="16">
+                    <Sun v-if="store.dark" />
+                    <Moon v-else />
+                  </NIcon>
+                </template>
+              </NButton>
+            </template>
+            {{ store.dark ? '切换至宋韵影青（亮色）' : '切换至月映影青（暗色）' }}
+          </NTooltip>
+
+          <NDropdown trigger="click" :options="userMenuOptions" @select="handleUserMenu">
+            <button type="button" class="user-trigger">
+              <NAvatar round :size="28" color="#2B7A8C" style="font-size: 12px; font-weight: 600;">
+                {{ (store.admin?.username || 'A').slice(0, 1).toUpperCase() }}
+              </NAvatar>
+              <span v-if="!isMobile" class="user-name">{{ store.admin?.username }}</span>
+            </button>
+          </NDropdown>
+        </div>
+      </NLayoutHeader>
+
+      <NLayoutContent class="shell-content" content-style="height:100%;padding:16px 20px;overflow:hidden;">
+        <RouterView v-slot="{ Component: ViewComp }">
+          <Transition name="page-fade" mode="out-in">
+            <component :is="ViewComp" :key="`${route.path}-${store.refreshTick}`" />
+          </Transition>
+        </RouterView>
+      </NLayoutContent>
+    </NLayout>
+  </NLayout>
 </template>
+
+<style scoped>
+.shell-root {
+  height: 100dvh;
+}
+
+.sider-brand {
+  height: 56px;
+  padding: 0 16px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-bottom: 1px solid var(--yq-divider);
+  flex-shrink: 0;
+}
+
+.sider-brand.collapsed {
+  justify-content: center;
+  padding: 0;
+}
+
+.brand-mark {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  background-color: var(--yq-primary);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.brand-title {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--yq-ink);
+}
+
+.sider-menu-wrap {
+  flex: 1;
+  min-height: 0;
+  padding: 8px 0;
+}
+
+.sider-footer {
+  height: 44px;
+  padding: 0 12px 0 16px;
+  border-top: 1px solid var(--yq-divider);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-shrink: 0;
+}
+
+.sider-footer.collapsed {
+  justify-content: center;
+  padding: 0;
+}
+
+.sider-status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--yq-ink-3);
+}
+
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: var(--yq-success);
+}
+
+.shell-header {
+  height: 56px;
+  padding: 0 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.header-left,
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.header-divider {
+  width: 1px;
+  height: 16px;
+  background-color: var(--yq-border);
+  margin: 0 2px;
+}
+
+.app-switcher-select {
+  width: 224px;
+}
+
+.user-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 8px 3px 4px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--yq-ink);
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.user-trigger:hover {
+  background-color: var(--yq-surface-soft);
+}
+
+.user-name {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.shell-content {
+  height: calc(100dvh - 56px);
+  background-color: var(--yq-canvas);
+}
+</style>

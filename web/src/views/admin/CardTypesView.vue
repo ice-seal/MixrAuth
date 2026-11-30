@@ -1,19 +1,32 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref, watch } from 'vue';
-import { Plus, Pencil, Trash2 } from 'lucide-vue-next';
+import { computed, h, onMounted, reactive, ref, watch } from 'vue';
+import {
+  NCard,
+  NButton,
+  NIcon,
+  NDataTable,
+  NTag,
+  NModal,
+  NForm,
+  NFormItem,
+  NInput,
+  NInputNumber,
+  NSwitch,
+  NPopconfirm,
+  NTooltip,
+  type DataTableColumns,
+} from 'naive-ui';
+import { Plus } from 'lucide-vue-next';
 import { adminApi } from '@/lib/http';
 import { fmtDuration, fmtYuan } from '@/lib/format';
 import { useAppStore } from '@/stores/app';
-import { confirmAction, notify } from '@/ui/toast';
-import UiBadge from '@/ui/UiBadge.vue';
-import UiModal from '@/ui/UiModal.vue';
-import UiSwitch from '@/ui/UiSwitch.vue';
-import UiEmpty from '@/ui/UiEmpty.vue';
+import { notify } from '@/ui/toast';
 
 const store = useAppStore();
 const list = ref<any[]>([]);
 const loading = ref(false);
 const modalOpen = ref(false);
+const saving = ref(false);
 const editingId = ref<number | null>(null);
 
 const form = reactive({
@@ -84,6 +97,7 @@ function openEdit(ct: any) {
 
 async function save() {
   if (!form.name.trim()) return notify.error('请输入卡种名称');
+  saving.value = true;
   const payload = {
     name: form.name.trim(),
     duration_seconds: form.is_permanent ? null : Math.max(60, Math.round(form.duration_hours * 3600)),
@@ -109,149 +123,191 @@ async function save() {
     await load();
   } catch (e: any) {
     notify.error(e.message);
+  } finally {
+    saving.value = false;
   }
 }
 
 async function remove(ct: any) {
-  if (!(await confirmAction({ title: `删除卡种「${ct.name}」`, message: '不会删除已生成的历史卡密。', danger: true }))) return;
-  await adminApi.del(`/card-types/${ct.id}`);
-  notify.success('卡种已删除');
-  await load();
+  try {
+    await adminApi.del(`/card-types/${ct.id}`);
+    notify.success('卡种已删除');
+    await load();
+  } catch (e: any) {
+    notify.error(e.message);
+  }
 }
+
+const columns = computed<DataTableColumns<any>>(() => [
+  {
+    title: '卡种名称',
+    key: 'name',
+    width: 170,
+    ellipsis: { tooltip: true },
+    render: (ct) => h('span', { style: 'font-weight:500;' }, ct.name),
+  },
+  {
+    title: '有效时长 / 点数',
+    key: 'duration',
+    width: 165,
+    render: (ct) =>
+      h('span', { class: 'mono', style: 'font-size:12.5px;' }, [
+        fmtDuration(ct.duration_seconds),
+        ct.points > 0 ? h('span', { class: 'text-primary', style: 'margin-left:6px;' }, `+ ${ct.points}点`) : null,
+      ]),
+  },
+  {
+    title: '代理基准价',
+    key: 'price',
+    width: 115,
+    align: 'right',
+    render: (ct) => h('span', { class: 'mono', style: 'font-size:13px;' }, fmtYuan(ct.price)),
+  },
+  {
+    title: '设备上限',
+    key: 'max_devices',
+    width: 96,
+    render: (ct) => h('span', { class: 'mono text-secondary' }, `${ct.max_devices} 台`),
+  },
+  {
+    title: '周期免费解绑',
+    key: 'free_unbinds',
+    width: 135,
+    render: (ct) =>
+      h(
+        'span',
+        { class: 'mono text-secondary', style: 'font-size:12.5px;' },
+        ct.free_unbinds > 0 ? `${ct.free_unbinds}次 / ${ct.free_unbind_period_days}天` : '无',
+      ),
+  },
+  {
+    title: '前缀',
+    key: 'prefix',
+    width: 88,
+    render: (ct) => h('span', { class: 'mono muted' }, ct.prefix || '—'),
+  },
+  {
+    title: '状态',
+    key: 'enabled',
+    width: 150,
+    render: (ct) =>
+      h('div', { style: 'display:inline-flex;gap:6px;' }, [
+        h(NTag, { size: 'small', bordered: false, type: ct.enabled ? 'success' : 'default' }, () => (ct.enabled ? '启用' : '停用')),
+        ct.agent_allowed ? h(NTag, { size: 'small', bordered: false, type: 'info' }, () => '代理可制') : null,
+      ]),
+  },
+  {
+    title: '操作',
+    key: 'actions',
+    width: 120,
+    fixed: 'right',
+    align: 'right',
+    render: (ct) =>
+      store.canWrite
+        ? h('div', { style: 'display:inline-flex;gap:12px;' }, [
+            h(NButton, { text: true, size: 'small', type: 'primary', onClick: () => openEdit(ct) }, () => '编辑'),
+            h(
+              NPopconfirm,
+              { onPositiveClick: () => remove(ct) },
+              {
+                trigger: () => h(NButton, { text: true, size: 'small', type: 'error' }, () => '删除'),
+                default: () => `确认删除卡种「${ct.name}」？（不影响历史卡密）`,
+              },
+            ),
+          ])
+        : h('span', { class: 'muted' }, '只读'),
+  },
+]);
 </script>
 
 <template>
-  <div class="space-y-5">
-    <div class="flex min-h-[40px] flex-wrap items-center justify-between gap-3">
+  <div class="page-frame">
+    <div class="page-head">
       <div>
-        <h1 class="text-[18px] font-semibold tracking-[-0.02em] text-[var(--mx-ink)]">卡种规则</h1>
-        <p class="mt-0.5 text-xs text-[var(--mx-ink-secondary)]">定义卡密时长、点卡点数、设备上限、周期免费解绑与代理拿货基准价</p>
+        <h1 class="page-head-title">卡种规则</h1>
+        <p class="page-head-sub">定义卡密时长、点卡点数、设备上限、周期免费解绑与代理拿货基准价</p>
       </div>
-      <button v-if="store.canWrite" type="button" class="ui-btn ui-btn-primary" @click="openCreate">
-        <Plus class="h-3.5 w-3.5" /> 新建卡种
-      </button>
+      <NTooltip :disabled="store.canWrite">
+        <template #trigger>
+          <NButton type="primary" :disabled="!store.canWrite" @click="openCreate">
+            <template #icon><NIcon :size="15"><Plus /></NIcon></template>
+            新建卡种
+          </NButton>
+        </template>
+        只读观察者无权新建卡种
+      </NTooltip>
     </div>
 
-    <div class="ui-card overflow-hidden">
-      <div v-if="loading && list.length === 0" class="divide-y divide-[var(--mx-border-subtle)] p-4">
-        <div v-for="i in 4" :key="i" class="flex h-[46px] items-center gap-4">
-          <div class="ui-skeleton h-4 w-32" />
-          <div class="ui-skeleton h-4 w-24" />
-          <div class="ui-skeleton h-4 w-20" />
-          <div class="ui-skeleton ml-auto h-6 w-24" />
-        </div>
-      </div>
+    <NCard bordered class="table-card-fill">
+      <NDataTable
+        :columns="columns"
+        :data="list"
+        :loading="loading"
+        :row-key="(r: any) => r.id"
+        :bordered="false"
+        :scroll-x="960"
+        flex-height
+      />
+    </NCard>
 
-      <UiEmpty v-else-if="list.length === 0" title="暂无卡种" description="为当前应用创建时长卡、永久卡或点卡模板">
-        <button v-if="store.canWrite" type="button" class="ui-btn ui-btn-primary" @click="openCreate">
-          <Plus class="h-3.5 w-3.5" /> 新建卡种
-        </button>
-      </UiEmpty>
+    <NModal v-model:show="modalOpen" preset="card" :title="editingId ? '编辑卡种' : '新建卡种'" style="width: 520px;">
+      <NForm label-placement="top">
+        <NFormItem label="卡种名称">
+          <NInput v-model:value="form.name" placeholder="如：月卡 / 100点卡" />
+        </NFormItem>
 
-      <div v-else class="overflow-x-auto">
-        <table class="ui-table">
-          <thead>
-            <tr>
-              <th>名称</th>
-              <th>时长 / 点数</th>
-              <th>代理基准价</th>
-              <th>设备上限</th>
-              <th>周期免费解绑</th>
-              <th>前缀</th>
-              <th>状态</th>
-              <th class="ui-sticky-col text-right">操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="ct in list" :key="ct.id">
-              <td class="whitespace-nowrap font-medium text-[var(--mx-ink)]">{{ ct.name }}</td>
-              <td class="whitespace-nowrap font-mono text-xs">
-                <span>{{ fmtDuration(ct.duration_seconds) }}</span>
-                <span v-if="ct.points > 0" class="ml-1.5 text-[var(--mx-accent)]">+ {{ ct.points }}点</span>
-              </td>
-              <td class="whitespace-nowrap font-mono text-xs">{{ fmtYuan(ct.price) }}</td>
-              <td class="whitespace-nowrap font-mono text-xs text-[var(--mx-ink-secondary)]">{{ ct.max_devices }} 台</td>
-              <td class="whitespace-nowrap font-mono text-xs text-[var(--mx-ink-secondary)]">
-                {{ ct.free_unbinds > 0 ? `${ct.free_unbinds}次 / ${ct.free_unbind_period_days}天` : '无' }}
-              </td>
-              <td class="whitespace-nowrap font-mono text-xs text-[var(--mx-ink-muted)]">{{ ct.prefix || '—' }}</td>
-              <td class="whitespace-nowrap">
-                <div class="inline-flex items-center gap-1.5">
-                  <UiBadge :tone="ct.enabled ? 'emerald' : 'zinc'">{{ ct.enabled ? '启用' : '停用' }}</UiBadge>
-                  <UiBadge v-if="ct.agent_allowed" tone="cobalt">代理可制</UiBadge>
-                </div>
-              </td>
-              <td class="ui-sticky-col whitespace-nowrap text-right">
-                <div v-if="store.canWrite" class="inline-flex items-center justify-end gap-1">
-                  <button type="button" class="ui-btn ui-btn-ghost ui-btn-sm" @click="openEdit(ct)">
-                    <Pencil class="h-3.5 w-3.5" /> 编辑
-                  </button>
-                  <button
-                    type="button"
-                    class="ui-btn ui-btn-ghost ui-btn-sm ui-btn-icon !text-[var(--mx-ink-muted)] hover:!text-[#BE123C]"
-                    title="删除卡种"
-                    @click="remove(ct)"
-                  >
-                    <Trash2 class="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
+        <div class="soft-panel flex-between" style="margin-bottom: 16px;">
+          <div>
+            <div style="font-size: 13px; font-weight: 500;">永久卡 / 纯点卡</div>
+            <div class="muted" style="font-size: 12px;">不按时长到期，适合永久授权或纯按次点卡</div>
+          </div>
+          <NSwitch v-model:value="form.is_permanent" />
+        </div>
 
-    <UiModal :open="modalOpen" :title="editingId ? '编辑卡种' : '新建卡种'" size="md" @close="modalOpen = false">
-      <div class="grid gap-4 sm:grid-cols-2">
-        <div class="sm:col-span-2">
-          <label class="ui-label">卡种名称</label>
-          <input v-model="form.name" class="ui-input" placeholder="如：月卡 / 100点卡" />
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px;">
+          <NFormItem v-if="!form.is_permanent" label="有效时长（小时，720=30天）">
+            <NInputNumber v-model:value="form.duration_hours" :min="0.1" style="width: 100%;" />
+          </NFormItem>
+          <NFormItem label="附带点数（0 表示非点卡）">
+            <NInputNumber v-model:value="form.points" :min="0" style="width: 100%;" />
+          </NFormItem>
+          <NFormItem label="代理拿货基准价（元）">
+            <NInputNumber v-model:value="form.price_yuan" :min="0" :precision="2" style="width: 100%;" />
+          </NFormItem>
+          <NFormItem label="最大同时绑定设备数">
+            <NInputNumber v-model:value="form.max_devices" :min="1" :max="100" style="width: 100%;" />
+          </NFormItem>
+          <NFormItem label="周期免费解绑次数">
+            <NInputNumber v-model:value="form.free_unbinds" :min="0" style="width: 100%;" />
+          </NFormItem>
+          <NFormItem label="免费解绑周期（天）">
+            <NInputNumber v-model:value="form.free_unbind_period_days" :min="0" style="width: 100%;" />
+          </NFormItem>
+          <NFormItem label="卡密前缀（可选）">
+            <NInput v-model:value="form.prefix" placeholder="如 VIP" class="mono" />
+          </NFormItem>
+          <NFormItem label="排序值（小靠前）">
+            <NInputNumber v-model:value="form.sort" style="width: 100%;" />
+          </NFormItem>
         </div>
-        <div class="rounded-[8px] border border-[var(--mx-border-subtle)] bg-[var(--mx-surface-subtle)] p-3 sm:col-span-2">
-          <UiSwitch v-model="form.is_permanent" label="永久卡 / 纯点卡" description="不按时长到期，适合永久授权或纯按次点卡" />
+
+        <div class="flex-row" style="gap: 24px;">
+          <div class="flex-row">
+            <NSwitch v-model:value="form.enabled" size="small" />
+            <span style="font-size: 13px;">启用此卡种</span>
+          </div>
+          <div class="flex-row">
+            <NSwitch v-model:value="form.agent_allowed" size="small" />
+            <span style="font-size: 13px;">允许代理商制卡</span>
+          </div>
         </div>
-        <div v-if="!form.is_permanent">
-          <label class="ui-label">有效时长（小时，720=30天）</label>
-          <input v-model.number="form.duration_hours" type="number" min="0.1" step="1" class="ui-input font-mono" />
-        </div>
-        <div>
-          <label class="ui-label">附带点数（0 表示非点卡）</label>
-          <input v-model.number="form.points" type="number" min="0" class="ui-input font-mono" />
-        </div>
-        <div>
-          <label class="ui-label">代理拿货基准价（元）</label>
-          <input v-model.number="form.price_yuan" type="number" min="0" step="0.01" class="ui-input font-mono" />
-        </div>
-        <div>
-          <label class="ui-label">最大同时绑定设备数</label>
-          <input v-model.number="form.max_devices" type="number" min="1" max="100" class="ui-input font-mono" />
-        </div>
-        <div>
-          <label class="ui-label">周期免费解绑次数</label>
-          <input v-model.number="form.free_unbinds" type="number" min="0" class="ui-input font-mono" />
-        </div>
-        <div>
-          <label class="ui-label">免费解绑周期（天）</label>
-          <input v-model.number="form.free_unbind_period_days" type="number" min="0" class="ui-input font-mono" />
-        </div>
-        <div>
-          <label class="ui-label">卡密前缀（可选）</label>
-          <input v-model="form.prefix" class="ui-input font-mono uppercase" placeholder="如 VIP" />
-        </div>
-        <div>
-          <label class="ui-label">排序值（小靠前）</label>
-          <input v-model.number="form.sort" type="number" class="ui-input font-mono" />
-        </div>
-        <div class="flex flex-wrap items-center gap-6 pt-1 sm:col-span-2">
-          <UiSwitch v-model="form.enabled" label="启用此卡种" />
-          <UiSwitch v-model="form.agent_allowed" label="允许代理商制卡" />
-        </div>
-      </div>
+      </NForm>
       <template #footer>
-        <button type="button" class="ui-btn ui-btn-secondary" @click="modalOpen = false">取消</button>
-        <button type="button" class="ui-btn ui-btn-primary" @click="save">保存规则</button>
+        <div class="flex-row" style="justify-content: flex-end;">
+          <NButton secondary @click="modalOpen = false">取消</NButton>
+          <NButton type="primary" :loading="saving" @click="save">保存规则</NButton>
+        </div>
       </template>
-    </UiModal>
+    </NModal>
   </div>
 </template>

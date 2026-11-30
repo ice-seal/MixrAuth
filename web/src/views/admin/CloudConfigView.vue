@@ -1,20 +1,37 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref, watch } from 'vue';
-import { Plus, Trash2, Play, Pencil, Upload } from 'lucide-vue-next';
+import { computed, h, onMounted, reactive, ref, watch } from 'vue';
+import {
+  NCard,
+  NTabs,
+  NTab,
+  NButton,
+  NIcon,
+  NDataTable,
+  NTag,
+  NModal,
+  NForm,
+  NFormItem,
+  NInput,
+  NInputNumber,
+  NSelect,
+  NSwitch,
+  NPopconfirm,
+  NScrollbar,
+  NEmpty,
+  NTooltip,
+  type DataTableColumns,
+} from 'naive-ui';
+import { Plus, Play, Upload } from 'lucide-vue-next';
 import { adminApi } from '@/lib/http';
 import { fmtBytes, fmtTime } from '@/lib/format';
 import { useAppStore } from '@/stores/app';
 import { confirmAction, notify } from '@/ui/toast';
-import UiBadge from '@/ui/UiBadge.vue';
-import UiModal from '@/ui/UiModal.vue';
-import UiSwitch from '@/ui/UiSwitch.vue';
-import UiCopyBtn from '@/ui/UiCopyBtn.vue';
-import UiEmpty from '@/ui/UiEmpty.vue';
+import CopyBtn from '@/components/CopyBtn.vue';
 
 const store = useAppStore();
 const tab = ref<'vars' | 'functions' | 'resources' | 'announcements'>('vars');
 
-// ---------- 远程变量 ----------
+// 1. 远程变量
 const vars = ref<any[]>([]);
 const varModal = ref(false);
 const varForm = reactive({ key: '', value: '', remark: '', trial_visible: false });
@@ -35,6 +52,7 @@ function openVar(v?: any) {
 }
 
 async function saveVar() {
+  if (!varForm.key.trim()) return notify.error('请填写变量键名');
   try {
     await adminApi.post(`/apps/${encodeURIComponent(store.activeAppId)}/variables`, varForm);
     notify.success('远程变量已保存，客户端将在下次心跳热更新');
@@ -47,11 +65,11 @@ async function saveVar() {
 
 async function delVar(key: string) {
   await adminApi.del(`/apps/${encodeURIComponent(store.activeAppId)}/variables/${encodeURIComponent(key)}`);
-  notify.success('已删除');
+  notify.success('变量已删除');
   await loadVars();
 }
 
-// ---------- 云函数 ----------
+// 2. 云函数
 const funcs = ref<any[]>([]);
 const fnModal = ref(false);
 const fnForm = reactive({
@@ -65,7 +83,7 @@ const fnForm = reactive({
   remark: '',
 });
 const fnTestParams = ref('{"a": 1, "b": 2}');
-const fnTestResult = ref<string>('');
+const fnTestResult = ref('');
 const fnTesting = ref(false);
 
 async function loadFuncs() {
@@ -103,6 +121,7 @@ function openFn(f?: any) {
 }
 
 async function saveFn() {
+  if (!fnForm.name.trim()) return notify.error('请填写函数名');
   try {
     if (fnForm.id) {
       await adminApi.put(`/functions/${fnForm.id}`, fnForm);
@@ -141,7 +160,7 @@ async function delFn(f: any) {
   await loadFuncs();
 }
 
-// ---------- 资源文件 ----------
+// 3. 资源文件
 const resources = ref<any[]>([]);
 const resModal = ref(false);
 const resForm = reactive({ name: '', filename: '', content_type: '', data_base64: '', remark: '', enabled: true });
@@ -188,13 +207,12 @@ async function toggleResource(r: any) {
 }
 
 async function delResource(r: any) {
-  if (!(await confirmAction({ title: `删除资源「${r.name}」`, message: '删除后客户端将无法下载。', danger: true }))) return;
   await adminApi.del(`/resources/${r.id}`);
   notify.success('资源已删除');
   await loadResources();
 }
 
-// ---------- 客户端公告 ----------
+// 4. 客户端公告
 const announcements = ref<any[]>([]);
 const annModal = ref(false);
 const annForm = reactive({ id: 0, title: '', content: '', type: 'info' as 'info' | 'warning' | 'popup', enabled: true, sort: 0 });
@@ -215,6 +233,7 @@ function openAnn(a?: any) {
 }
 
 async function saveAnn() {
+  if (!annForm.title.trim()) return notify.error('请填写公告标题');
   try {
     if (annForm.id) {
       await adminApi.put(`/apps/${encodeURIComponent(store.activeAppId)}/announcements/${annForm.id}`, annForm);
@@ -241,340 +260,382 @@ async function loadAll() {
 
 watch(() => store.activeAppId, loadAll);
 onMounted(loadAll);
+
+const varColumns = computed<DataTableColumns<any>>(() => [
+  {
+    title: '键名',
+    key: 'key',
+    width: 180,
+    render: (v) => h('span', { class: 'mono text-primary', style: 'font-weight:600;font-size:13px;' }, v.key),
+  },
+  {
+    title: '变量值',
+    key: 'value',
+    minWidth: 260,
+    ellipsis: { tooltip: true },
+    render: (v) =>
+      h('div', { style: 'display:flex;align-items:center;gap:4px;' }, [
+        h('span', { class: 'mono truncate', style: 'font-size:12.5px;max-width:340px;' }, v.value),
+        h(CopyBtn, { text: v.value, label: '已复制变量值' }),
+      ]),
+  },
+  {
+    title: '试用可见',
+    key: 'trial_visible',
+    width: 110,
+    render: (v) => h(NTag, { size: 'small', bordered: false, type: v.trial_visible ? 'success' : 'default' }, () => (v.trial_visible ? '试用可见' : '仅正式卡')),
+  },
+  { title: '备注', key: 'remark', width: 200, ellipsis: { tooltip: true }, render: (v) => v.remark || '—' },
+  {
+    title: '操作',
+    key: 'actions',
+    width: 120,
+    fixed: 'right',
+    align: 'right',
+    render: (v) =>
+      store.canWrite
+        ? h('div', { style: 'display:inline-flex;gap:12px;' }, [
+            h(NButton, { text: true, size: 'small', type: 'primary', onClick: () => openVar(v) }, () => '编辑'),
+            h(
+              NPopconfirm,
+              { onPositiveClick: () => delVar(v.key) },
+              {
+                trigger: () => h(NButton, { text: true, size: 'small', type: 'error' }, () => '删除'),
+                default: () => `删除变量「${v.key}」？`,
+              },
+            ),
+          ])
+        : h('span', { class: 'muted' }, '只读'),
+  },
+]);
+
+const fnColumns = computed<DataTableColumns<any>>(() => [
+  {
+    title: '函数名',
+    key: 'name',
+    width: 180,
+    render: (f) => h('span', { class: 'mono text-primary', style: 'font-weight:600;font-size:13px;' }, f.name),
+  },
+  {
+    title: '扣点 / 单卡日限',
+    key: 'cost',
+    width: 150,
+    render: (f) => h('span', { class: 'mono', style: 'font-size:12.5px;' }, `${f.cost} 点 / ${f.daily_limit || '不限'}`),
+  },
+  {
+    title: '累计调用',
+    key: 'call_count',
+    width: 105,
+    render: (f) => h('span', { class: 'mono text-secondary' }, String(f.call_count)),
+  },
+  {
+    title: '状态',
+    key: 'enabled',
+    width: 90,
+    render: (f) => h(NTag, { size: 'small', bordered: false, type: f.enabled ? 'success' : 'default' }, () => (f.enabled ? '启用' : '停用')),
+  },
+  { title: '说明', key: 'remark', minWidth: 180, ellipsis: { tooltip: true }, render: (f) => f.remark || '—' },
+  {
+    title: '操作',
+    key: 'actions',
+    width: 150,
+    fixed: 'right',
+    align: 'right',
+    render: (f) =>
+      store.isSuper
+        ? h('div', { style: 'display:inline-flex;gap:12px;' }, [
+            h(NButton, { text: true, size: 'small', type: 'primary', onClick: () => openFn(f) }, () => '编辑 / 调试'),
+            h(NButton, { text: true, size: 'small', type: 'error', onClick: () => delFn(f) }, () => '删除'),
+          ])
+        : h('span', { class: 'muted' }, '需超管'),
+  },
+]);
+
+const resColumns = computed<DataTableColumns<any>>(() => [
+  {
+    title: '资源标识',
+    key: 'name',
+    width: 180,
+    render: (r) => h('span', { class: 'mono', style: 'font-weight:600;' }, r.name),
+  },
+  {
+    title: '文件名 / 大小',
+    key: 'filename',
+    width: 220,
+    ellipsis: { tooltip: true },
+    render: (r) =>
+      h('span', null, [
+        r.filename,
+        h('span', { class: 'mono muted', style: 'margin-left:6px;font-size:12px;' }, `(${fmtBytes(r.size)})`),
+      ]),
+  },
+  {
+    title: 'MD5 校验值',
+    key: 'md5',
+    minWidth: 260,
+    render: (r) =>
+      h('div', { style: 'display:flex;align-items:center;gap:4px;' }, [
+        h('span', { class: 'mono text-secondary', style: 'font-size:12px;' }, r.md5),
+        h(CopyBtn, { text: r.md5, label: '已复制 MD5' }),
+      ]),
+  },
+  {
+    title: '状态',
+    key: 'enabled',
+    width: 100,
+    render: (r) => h(NTag, { size: 'small', bordered: false, type: r.enabled ? 'success' : 'default' }, () => (r.enabled ? '开放下载' : '已停用')),
+  },
+  {
+    title: '操作',
+    key: 'actions',
+    width: 130,
+    fixed: 'right',
+    align: 'right',
+    render: (r) =>
+      store.canWrite
+        ? h('div', { style: 'display:inline-flex;gap:12px;' }, [
+            h(NButton, { text: true, size: 'small', type: 'primary', onClick: () => toggleResource(r) }, () => (r.enabled ? '停用' : '启用')),
+            h(
+              NPopconfirm,
+              { onPositiveClick: () => delResource(r) },
+              {
+                trigger: () => h(NButton, { text: true, size: 'small', type: 'error' }, () => '删除'),
+                default: () => `删除资源「${r.name}」？`,
+              },
+            ),
+          ])
+        : h('span', { class: 'muted' }, '只读'),
+  },
+]);
+
+const annTypeOptions = [
+  { label: '普通通知 (info)', value: 'info' },
+  { label: '重要警告 (warning)', value: 'warning' },
+  { label: '弹窗强提示 (popup)', value: 'popup' },
+];
 </script>
 
 <template>
-  <div class="space-y-5">
-    <!-- 页头 -->
-    <div class="flex min-h-[40px] flex-wrap items-center justify-between gap-3">
+  <div class="page-frame">
+    <div class="page-head">
       <div>
-        <h1 class="text-[18px] font-semibold tracking-[-0.02em] text-[var(--mx-ink)]">云端配置</h1>
-        <p class="mt-0.5 text-xs text-[var(--mx-ink-secondary)]">管理远程变量热更新、隔离沙箱云函数、云端资源与客户端公告</p>
+        <h1 class="page-head-title">云端配置</h1>
+        <p class="page-head-sub">管理远程变量热更新、隔离沙箱云函数、云端资源与客户端公告</p>
       </div>
-      <div class="flex items-center gap-2">
-        <button v-if="tab === 'vars' && store.canWrite" type="button" class="ui-btn ui-btn-primary" @click="openVar()">
-          <Plus class="h-3.5 w-3.5" /> 新增变量
-        </button>
-        <button v-else-if="tab === 'functions' && store.isSuper" type="button" class="ui-btn ui-btn-primary" @click="openFn()">
-          <Plus class="h-3.5 w-3.5" /> 新建云函数
-        </button>
-        <button v-else-if="tab === 'resources' && store.canWrite" type="button" class="ui-btn ui-btn-primary" @click="resModal = true">
-          <Upload class="h-3.5 w-3.5" /> 上传资源
-        </button>
-        <button v-else-if="tab === 'announcements' && store.canWrite" type="button" class="ui-btn ui-btn-primary" @click="openAnn()">
-          <Plus class="h-3.5 w-3.5" /> 发布公告
-        </button>
+      <div>
+        <NTooltip v-if="tab === 'vars'" :disabled="store.canWrite">
+          <template #trigger>
+            <NButton type="primary" :disabled="!store.canWrite" @click="openVar()">
+              <template #icon><NIcon :size="15"><Plus /></NIcon></template>
+              新增变量
+            </NButton>
+          </template>
+          只读观察者无权操作
+        </NTooltip>
+        <NTooltip v-else-if="tab === 'functions'" :disabled="store.isSuper">
+          <template #trigger>
+            <NButton type="primary" :disabled="!store.isSuper" @click="openFn()">
+              <template #icon><NIcon :size="15"><Plus /></NIcon></template>
+              新建云函数
+            </NButton>
+          </template>
+          仅超级管理员可读写沙箱云函数
+        </NTooltip>
+        <NTooltip v-else-if="tab === 'resources'" :disabled="store.canWrite">
+          <template #trigger>
+            <NButton type="primary" :disabled="!store.canWrite" @click="resModal = true">
+              <template #icon><NIcon :size="15"><Upload /></NIcon></template>
+              上传资源
+            </NButton>
+          </template>
+          只读观察者无权上传
+        </NTooltip>
+        <NTooltip v-else :disabled="store.canWrite">
+          <template #trigger>
+            <NButton type="primary" :disabled="!store.canWrite" @click="openAnn()">
+              <template #icon><NIcon :size="15"><Plus /></NIcon></template>
+              发布公告
+            </NButton>
+          </template>
+          只读观察者无权发布公告
+        </NTooltip>
       </div>
     </div>
 
-    <!-- 统一下划线标签页 -->
-    <div class="ui-tabs">
-      <button
-        v-for="t in [
-          { id: 'vars', label: '远程变量', count: vars.length },
-          { id: 'functions', label: '云函数', count: funcs.length },
-          { id: 'resources', label: '资源文件', count: resources.length },
-          { id: 'announcements', label: '客户端公告', count: announcements.length },
-        ]"
-        :key="t.id"
-        type="button"
-        class="ui-tab"
-        :class="tab === t.id ? 'ui-tab-active' : ''"
-        @click="tab = t.id as any"
-      >
-        <span>{{ t.label }}</span>
-        <span class="rounded bg-[var(--mx-rail)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--mx-ink-muted)]">{{ t.count }}</span>
-      </button>
-    </div>
+    <NTabs v-model:value="tab" type="line" style="flex-shrink: 0;">
+      <NTab name="vars">远程变量 ({{ vars.length }})</NTab>
+      <NTab name="functions">云函数 ({{ funcs.length }})</NTab>
+      <NTab name="resources">资源文件 ({{ resources.length }})</NTab>
+      <NTab name="announcements">客户端公告 ({{ announcements.length }})</NTab>
+    </NTabs>
 
-    <!-- 1. 远程变量 -->
-    <section v-if="tab === 'vars'" class="ui-card overflow-hidden">
-      <div class="ui-card-header">
-        <h2 class="ui-card-title">远程变量列表</h2>
-        <span class="text-xs text-[var(--mx-ink-muted)]">客户端心跳自动检测版本号并热拉取</span>
-      </div>
-      <UiEmpty v-if="vars.length === 0" title="暂无远程变量" description="将动态接口地址、开关参数托管在云端，随时热更新" />
-      <div v-else class="overflow-x-auto">
-        <table class="ui-table">
-          <thead>
-            <tr>
-              <th>键名</th>
-              <th>变量值</th>
-              <th>试用可见</th>
-              <th>备注</th>
-              <th class="ui-sticky-col text-right">操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="v in vars" :key="v.id">
-              <td class="whitespace-nowrap font-mono text-xs font-semibold text-[var(--mx-accent)]">{{ v.key }}</td>
-              <td class="max-w-md">
-                <div class="flex items-center gap-1">
-                  <span class="truncate font-mono text-xs text-[var(--mx-ink)]" :title="v.value">{{ v.value }}</span>
-                  <UiCopyBtn :text="v.value" toast="已复制变量值" size="xs" />
-                </div>
-              </td>
-              <td class="whitespace-nowrap">
-                <UiBadge :tone="v.trial_visible ? 'emerald' : 'zinc'">{{ v.trial_visible ? '试用可见' : '仅正式卡' }}</UiBadge>
-              </td>
-              <td class="max-w-[200px] truncate text-xs text-[var(--mx-ink-secondary)]">{{ v.remark || '—' }}</td>
-              <td class="ui-sticky-col whitespace-nowrap text-right">
-                <div v-if="store.canWrite" class="inline-flex items-center gap-1">
-                  <button type="button" class="ui-btn ui-btn-ghost ui-btn-sm" @click="openVar(v)">
-                    <Pencil class="h-3.5 w-3.5" /> 编辑
-                  </button>
-                  <button type="button" class="ui-btn ui-btn-ghost ui-btn-sm ui-btn-icon !text-[var(--mx-ink-muted)] hover:!text-[#BE123C]" @click="delVar(v.key)">
-                    <Trash2 class="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
+    <NCard v-if="tab === 'vars'" bordered class="table-card-fill">
+      <NDataTable :columns="varColumns" :data="vars" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="880" flex-height />
+    </NCard>
 
-    <!-- 2. 云函数 -->
-    <section v-else-if="tab === 'functions'" class="ui-card overflow-hidden">
-      <div class="ui-card-header">
-        <h2 class="ui-card-title">服务端沙箱云函数</h2>
-        <span class="text-xs text-[var(--mx-ink-muted)]">独立 Worker + 硬化 VM 沙箱执行，仅超级管理员可读写与在线调试</span>
-      </div>
-      <UiEmpty v-if="funcs.length === 0" title="暂无云函数" description="将核心算法或按次计费逻辑托管于服务端执行" />
-      <div v-else class="overflow-x-auto">
-        <table class="ui-table">
-          <thead>
-            <tr>
-              <th>函数名</th>
-              <th>扣点 / 单卡日限</th>
-              <th>累计调用</th>
-              <th>状态</th>
-              <th>说明</th>
-              <th class="ui-sticky-col text-right">操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="f in funcs" :key="f.id">
-              <td class="whitespace-nowrap font-mono text-xs font-semibold text-[var(--mx-accent)]">{{ f.name }}</td>
-              <td class="whitespace-nowrap font-mono text-xs">{{ f.cost }} 点 / {{ f.daily_limit || '不限' }}</td>
-              <td class="whitespace-nowrap font-mono text-xs text-[var(--mx-ink-secondary)]">{{ f.call_count }}</td>
-              <td class="whitespace-nowrap"><UiBadge :tone="f.enabled ? 'emerald' : 'zinc'">{{ f.enabled ? '启用' : '停用' }}</UiBadge></td>
-              <td class="max-w-[240px] truncate text-xs text-[var(--mx-ink-secondary)]">{{ f.remark || '—' }}</td>
-              <td class="ui-sticky-col whitespace-nowrap text-right">
-                <div v-if="store.isSuper" class="inline-flex items-center gap-1">
-                  <button type="button" class="ui-btn ui-btn-secondary ui-btn-sm" @click="openFn(f)">编辑 / 调试</button>
-                  <button type="button" class="ui-btn ui-btn-ghost ui-btn-sm ui-btn-icon !text-[var(--mx-ink-muted)] hover:!text-[#BE123C]" @click="delFn(f)">
-                    <Trash2 class="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
+    <NCard v-else-if="tab === 'functions'" bordered class="table-card-fill">
+      <NDataTable :columns="fnColumns" :data="funcs" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="880" flex-height />
+    </NCard>
 
-    <!-- 3. 资源文件 -->
-    <section v-else-if="tab === 'resources'" class="ui-card overflow-hidden">
-      <div class="ui-card-header">
-        <h2 class="ui-card-title">云端分发资源</h2>
-        <span class="text-xs text-[var(--mx-ink-muted)]">短时随机令牌下载 + 内置 MD5 校验，支持直读内存</span>
-      </div>
-      <UiEmpty v-if="resources.length === 0" title="暂无资源文件" description="上传配置文件、插件或规则包供授权客户端安全拉取" />
-      <div v-else class="overflow-x-auto">
-        <table class="ui-table">
-          <thead>
-            <tr>
-              <th>资源标识</th>
-              <th>文件名 / 大小</th>
-              <th>MD5 校验值</th>
-              <th>状态</th>
-              <th class="ui-sticky-col text-right">操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="r in resources" :key="r.id">
-              <td class="whitespace-nowrap font-mono text-xs font-semibold text-[var(--mx-ink)]">{{ r.name }}</td>
-              <td class="whitespace-nowrap text-xs">
-                <span>{{ r.filename }}</span>
-                <span class="ml-1.5 font-mono text-[var(--mx-ink-muted)]">({{ fmtBytes(r.size) }})</span>
-              </td>
-              <td class="whitespace-nowrap">
-                <div class="flex items-center gap-1">
-                  <span class="font-mono text-xs text-[var(--mx-ink-secondary)]">{{ r.md5 }}</span>
-                  <UiCopyBtn :text="r.md5" toast="已复制 MD5" size="xs" />
-                </div>
-              </td>
-              <td class="whitespace-nowrap"><UiBadge :tone="r.enabled ? 'emerald' : 'zinc'">{{ r.enabled ? '开放下载' : '已停用' }}</UiBadge></td>
-              <td class="ui-sticky-col whitespace-nowrap text-right">
-                <div v-if="store.canWrite" class="inline-flex items-center gap-1">
-                  <button type="button" class="ui-btn ui-btn-ghost ui-btn-sm" @click="toggleResource(r)">
-                    {{ r.enabled ? '停用' : '启用' }}
-                  </button>
-                  <button type="button" class="ui-btn ui-btn-ghost ui-btn-sm ui-btn-icon !text-[var(--mx-ink-muted)] hover:!text-[#BE123C]" @click="delResource(r)">
-                    <Trash2 class="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
+    <NCard v-else-if="tab === 'resources'" bordered class="table-card-fill">
+      <NDataTable :columns="resColumns" :data="resources" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="880" flex-height />
+    </NCard>
 
-    <!-- 4. 客户端公告 -->
-    <section v-else class="ui-card overflow-hidden">
-      <div class="ui-card-header">
-        <h2 class="ui-card-title">客户端公告列表</h2>
-        <span class="text-xs text-[var(--mx-ink-muted)]">随 mixrauth_init 初始化自动下发</span>
-      </div>
-      <UiEmpty v-if="announcements.length === 0" title="暂无公告" />
-      <div v-else class="divide-y divide-[var(--mx-border-subtle)]">
-        <div v-for="a in announcements" :key="a.id" class="flex items-start justify-between gap-4 px-5 py-4">
-          <div class="min-w-0 flex-1">
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="text-[14px] font-semibold text-[var(--mx-ink)]">{{ a.title }}</span>
-              <UiBadge :tone="a.type === 'warning' ? 'amber' : a.type === 'popup' ? 'cobalt' : 'blue'">{{ a.type }}</UiBadge>
-              <UiBadge :tone="a.enabled ? 'emerald' : 'zinc'">{{ a.enabled ? '生效中' : '已关闭' }}</UiBadge>
+    <NCard v-else bordered class="table-card-fill">
+      <NScrollbar style="flex: 1; min-height: 0;" content-style="padding: 16px 20px;">
+        <NEmpty v-if="announcements.length === 0" description="暂无客户端公告" style="padding: 48px 0;" />
+        <div v-else class="flex-col" style="gap: 12px;">
+          <div v-for="a in announcements" :key="a.id" class="soft-panel flex-between" style="align-items: flex-start;">
+            <div style="min-width: 0; flex: 1;">
+              <div class="flex-row" style="flex-wrap: wrap;">
+                <strong style="font-size: 14px;">{{ a.title }}</strong>
+                <NTag size="small" :bordered="false" :type="a.type === 'warning' ? 'warning' : 'info'">{{ a.type }}</NTag>
+                <NTag size="small" :bordered="false" :type="a.enabled ? 'success' : 'default'">{{ a.enabled ? '生效中' : '已关闭' }}</NTag>
+              </div>
+              <p class="text-secondary" style="margin: 6px 0 0; font-size: 13px; white-space: pre-line;">{{ a.content }}</p>
+              <div class="mono muted" style="font-size: 11.5px; margin-top: 6px;">{{ fmtTime(a.created_at) }}</div>
             </div>
-            <p class="mt-1.5 whitespace-pre-line text-xs leading-relaxed text-[var(--mx-ink-secondary)]">{{ a.content }}</p>
-            <p class="mt-1.5 font-mono text-[11px] text-[var(--mx-ink-muted)]">{{ fmtTime(a.created_at) }}</p>
-          </div>
-          <div v-if="store.canWrite" class="flex shrink-0 items-center gap-1">
-            <button type="button" class="ui-btn ui-btn-ghost ui-btn-sm" @click="openAnn(a)">
-              <Pencil class="h-3.5 w-3.5" /> 编辑
-            </button>
-            <button type="button" class="ui-btn ui-btn-ghost ui-btn-sm ui-btn-icon !text-[var(--mx-ink-muted)] hover:!text-[#BE123C]" @click="delAnn(a.id)">
-              <Trash2 class="h-3.5 w-3.5" />
-            </button>
+            <div v-if="store.canWrite" class="flex-row" style="flex-shrink: 0; gap: 12px;">
+              <NButton text size="small" type="primary" @click="openAnn(a)">编辑</NButton>
+              <NPopconfirm @positive-click="delAnn(a.id)">
+                <template #trigger>
+                  <NButton text size="small" type="error">删除</NButton>
+                </template>
+                确认删除此公告？
+              </NPopconfirm>
+            </div>
           </div>
         </div>
-      </div>
-    </section>
+      </NScrollbar>
+    </NCard>
 
-    <!-- 变量弹窗（540px） -->
-    <UiModal :open="varModal" title="保存远程变量" size="md" @close="varModal = false">
-      <div class="space-y-4">
-        <div>
-          <label class="ui-label">变量键名</label>
-          <input v-model="varForm.key" class="ui-input font-mono" placeholder="如 api_url" />
+    <!-- 变量 Modal（520px） -->
+    <NModal v-model:show="varModal" preset="card" title="保存远程变量" style="width: 520px;">
+      <NForm label-placement="top">
+        <NFormItem label="变量键名">
+          <NInput v-model:value="varForm.key" placeholder="如 api_url" class="mono" />
+        </NFormItem>
+        <NFormItem label="变量值（支持纯文本或 JSON）">
+          <NInput v-model:value="varForm.value" type="textarea" :rows="4" class="mono" />
+        </NFormItem>
+        <NFormItem label="备注">
+          <NInput v-model:value="varForm.remark" placeholder="可选" />
+        </NFormItem>
+        <div class="soft-panel flex-between">
+          <div>
+            <div style="font-size: 13px; font-weight: 500;">允许免费试用会话读取</div>
+            <div class="muted" style="font-size: 12px;">核心业务参数建议保持关闭</div>
+          </div>
+          <NSwitch v-model:value="varForm.trial_visible" />
         </div>
-        <div>
-          <label class="ui-label">变量值（支持纯文本或 JSON）</label>
-          <textarea v-model="varForm.value" rows="4" class="ui-input font-mono text-xs" />
-        </div>
-        <div>
-          <label class="ui-label">备注</label>
-          <input v-model="varForm.remark" class="ui-input" placeholder="可选" />
-        </div>
-        <UiSwitch v-model="varForm.trial_visible" label="允许免费试用会话读取此变量" description="核心业务参数建议保持关闭" />
-      </div>
+      </NForm>
       <template #footer>
-        <button type="button" class="ui-btn ui-btn-secondary" @click="varModal = false">取消</button>
-        <button type="button" class="ui-btn ui-btn-primary" @click="saveVar">保存变量</button>
+        <div class="flex-row" style="justify-content: flex-end;">
+          <NButton secondary @click="varModal = false">取消</NButton>
+          <NButton type="primary" @click="saveVar">保存变量</NButton>
+        </div>
       </template>
-    </UiModal>
+    </NModal>
 
-    <!-- 云函数编辑与沙箱调试弹窗（720px） -->
-    <UiModal :open="fnModal" :title="fnForm.id ? `编辑云函数 · ${fnForm.name}` : '新建云函数'" size="lg" @close="fnModal = false">
-      <div class="space-y-4">
-        <div class="grid gap-3 sm:grid-cols-4">
-          <div>
-            <label class="ui-label">函数名</label>
-            <input v-model="fnForm.name" class="ui-input font-mono" placeholder="add_fn" />
-          </div>
-          <div>
-            <label class="ui-label">每次扣点</label>
-            <input v-model.number="fnForm.cost" type="number" min="0" class="ui-input font-mono" />
-          </div>
-          <div>
-            <label class="ui-label">单卡日限（0 不限）</label>
-            <input v-model.number="fnForm.daily_limit" type="number" min="0" class="ui-input font-mono" />
-          </div>
-          <div>
-            <label class="ui-label">超时（ms）</label>
-            <input v-model.number="fnForm.timeout_ms" type="number" min="50" max="5000" class="ui-input font-mono" />
-          </div>
-        </div>
-        <div>
-          <label class="ui-label">JavaScript 源码（需定义同步函数 <code class="font-mono text-[var(--mx-accent)]">function main(params, ctx)</code>）</label>
-          <textarea v-model="fnForm.code" rows="10" class="ui-input font-mono text-xs leading-relaxed" spellcheck="false" />
-        </div>
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <input v-model="fnForm.remark" class="ui-input max-w-sm" placeholder="函数用途备注" />
-          <UiSwitch v-model="fnForm.enabled" label="启用此云函数" />
+    <!-- 云函数 Modal（680px） -->
+    <NModal v-model:show="fnModal" preset="card" :title="fnForm.id ? `编辑云函数 · ${fnForm.name}` : '新建云函数'" style="width: 680px;" :mask-closable="false">
+      <NForm label-placement="top">
+        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px;">
+          <NFormItem label="函数名">
+            <NInput v-model:value="fnForm.name" placeholder="add_fn" class="mono" />
+          </NFormItem>
+          <NFormItem label="每次扣点">
+            <NInputNumber v-model:value="fnForm.cost" :min="0" style="width: 100%;" />
+          </NFormItem>
+          <NFormItem label="单卡日限 (0不限)">
+            <NInputNumber v-model:value="fnForm.daily_limit" :min="0" style="width: 100%;" />
+          </NFormItem>
+          <NFormItem label="超时 (ms)">
+            <NInputNumber v-model:value="fnForm.timeout_ms" :min="50" :max="5000" style="width: 100%;" />
+          </NFormItem>
         </div>
 
-        <div class="rounded-[10px] border border-[var(--mx-border)] bg-[var(--mx-surface-subtle)] p-4 space-y-2.5">
-          <div class="flex items-center justify-between gap-2">
-            <span class="text-xs font-semibold text-[var(--mx-ink)]">沙箱在线调试</span>
-            <button type="button" class="ui-btn ui-btn-secondary ui-btn-sm" :disabled="fnTesting" @click="testFn">
-              <Play class="h-3.5 w-3.5" /> {{ fnTesting ? '执行中…' : '试运行' }}
-            </button>
+        <NFormItem label="JavaScript 源码（需定义同步函数 function main(params, ctx)）">
+          <NInput v-model:value="fnForm.code" type="textarea" :rows="9" class="mono" :input-props="{ spellcheck: false }" />
+        </NFormItem>
+
+        <div class="flex-between" style="margin-bottom: 14px;">
+          <NInput v-model:value="fnForm.remark" placeholder="函数用途备注" style="max-width: 340px;" />
+          <div class="flex-row">
+            <NSwitch v-model:value="fnForm.enabled" size="small" />
+            <span style="font-size: 13px;">启用此云函数</span>
           </div>
-          <input v-model="fnTestParams" class="ui-input font-mono text-xs" placeholder='测试参数 JSON，如 {"a": 1, "b": 2}' />
-          <pre v-if="fnTestResult" class="overflow-x-auto rounded-[8px] border border-white/10 bg-[#0F1115] p-3 font-mono text-xs text-[#E5E7EB]">{{ fnTestResult }}</pre>
         </div>
-      </div>
+
+        <div class="soft-panel flex-col" style="gap: 10px;">
+          <div class="flex-between">
+            <strong style="font-size: 13px;">沙箱在线调试</strong>
+            <NButton size="small" secondary :loading="fnTesting" @click="testFn">
+              <template #icon><NIcon :size="13"><Play /></NIcon></template>
+              试运行
+            </NButton>
+          </div>
+          <NInput v-model:value="fnTestParams" class="mono" placeholder='测试参数 JSON，如 {"a": 1, "b": 2}' />
+          <pre v-if="fnTestResult" class="code-box" style="margin: 0; max-height: 140px; overflow: auto;">{{ fnTestResult }}</pre>
+        </div>
+      </NForm>
       <template #footer>
-        <button type="button" class="ui-btn ui-btn-secondary" @click="fnModal = false">取消</button>
-        <button type="button" class="ui-btn ui-btn-primary" @click="saveFn">保存函数</button>
+        <div class="flex-row" style="justify-content: flex-end;">
+          <NButton secondary @click="fnModal = false">取消</NButton>
+          <NButton type="primary" @click="saveFn">保存函数</NButton>
+        </div>
       </template>
-    </UiModal>
+    </NModal>
 
-    <!-- 上传资源弹窗（540px） -->
-    <UiModal :open="resModal" title="上传资源文件" size="md" @close="resModal = false">
-      <div class="space-y-4">
-        <div>
-          <label class="ui-label">选择本地文件</label>
-          <input type="file" class="ui-input !py-1.5 text-xs" @change="onPickFile" />
-        </div>
-        <div>
-          <label class="ui-label">资源标识（SDK 按此名下载）</label>
-          <input v-model="resForm.name" class="ui-input font-mono" placeholder="如 plugin.dll" />
-        </div>
-        <div>
-          <label class="ui-label">备注</label>
-          <input v-model="resForm.remark" class="ui-input" placeholder="可选" />
-        </div>
-      </div>
+    <!-- 上传资源 Modal（520px） -->
+    <NModal v-model:show="resModal" preset="card" title="上传资源文件" style="width: 520px;">
+      <NForm label-placement="top">
+        <NFormItem label="选择本地文件">
+          <input type="file" style="font-size: 13px;" @change="onPickFile" />
+        </NFormItem>
+        <NFormItem label="资源标识（SDK 按此名下载）">
+          <NInput v-model:value="resForm.name" placeholder="如 plugin.dll" class="mono" />
+        </NFormItem>
+        <NFormItem label="备注" :show-feedback="false">
+          <NInput v-model:value="resForm.remark" placeholder="可选" />
+        </NFormItem>
+      </NForm>
       <template #footer>
-        <button type="button" class="ui-btn ui-btn-secondary" @click="resModal = false">取消</button>
-        <button type="button" class="ui-btn ui-btn-primary" :disabled="resUploading" @click="uploadResource">{{ resUploading ? '上传中…' : '上传资源' }}</button>
+        <div class="flex-row" style="justify-content: flex-end;">
+          <NButton secondary @click="resModal = false">取消</NButton>
+          <NButton type="primary" :loading="resUploading" @click="uploadResource">上传资源</NButton>
+        </div>
       </template>
-    </UiModal>
+    </NModal>
 
-    <!-- 公告弹窗（540px） -->
-    <UiModal :open="annModal" :title="annForm.id ? '编辑公告' : '发布客户端公告'" size="md" @close="annModal = false">
-      <div class="space-y-4">
-        <div>
-          <label class="ui-label">公告标题</label>
-          <input v-model="annForm.title" class="ui-input" placeholder="简明标题" />
+    <!-- 公告 Modal（520px） -->
+    <NModal v-model:show="annModal" preset="card" :title="annForm.id ? '编辑公告' : '发布客户端公告'" style="width: 520px;">
+      <NForm label-placement="top">
+        <NFormItem label="公告标题">
+          <NInput v-model:value="annForm.title" placeholder="简明标题" />
+        </NFormItem>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+          <NFormItem label="展示类型">
+            <NSelect v-model:value="annForm.type" :options="annTypeOptions" />
+          </NFormItem>
+          <NFormItem label="排序值">
+            <NInputNumber v-model:value="annForm.sort" style="width: 100%;" />
+          </NFormItem>
         </div>
-        <div class="grid gap-3.5 sm:grid-cols-2">
-          <div>
-            <label class="ui-label">展示类型</label>
-            <select v-model="annForm.type" class="ui-input">
-              <option value="info">普通通知 (info)</option>
-              <option value="warning">重要警告 (warning)</option>
-              <option value="popup">弹窗强提示 (popup)</option>
-            </select>
-          </div>
-          <div>
-            <label class="ui-label">排序值</label>
-            <input v-model.number="annForm.sort" type="number" class="ui-input font-mono" />
-          </div>
+        <NFormItem label="正文内容">
+          <NInput v-model:value="annForm.content" type="textarea" :rows="4" />
+        </NFormItem>
+        <div class="flex-row">
+          <NSwitch v-model:value="annForm.enabled" size="small" />
+          <span style="font-size: 13px;">立即生效</span>
         </div>
-        <div>
-          <label class="ui-label">正文内容</label>
-          <textarea v-model="annForm.content" rows="4" class="ui-input" />
-        </div>
-        <UiSwitch v-model="annForm.enabled" label="立即生效" />
-      </div>
+      </NForm>
       <template #footer>
-        <button type="button" class="ui-btn ui-btn-secondary" @click="annModal = false">取消</button>
-        <button type="button" class="ui-btn ui-btn-primary" @click="saveAnn">保存公告</button>
+        <div class="flex-row" style="justify-content: flex-end;">
+          <NButton secondary @click="annModal = false">取消</NButton>
+          <NButton type="primary" @click="saveAnn">保存公告</NButton>
+        </div>
       </template>
-    </UiModal>
+    </NModal>
   </div>
 </template>

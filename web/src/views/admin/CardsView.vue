@@ -1,33 +1,41 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { computed, h, onMounted, reactive, ref, watch } from 'vue';
 import {
-  Plus,
-  Upload,
-  Download,
-  Search,
-  Eye,
-  Trash2,
-  Unlink,
-  Lock,
-  Ban,
-  ShieldCheck,
-  Snowflake,
-  Sun,
-  Clock,
-  Coins,
-  X,
-} from 'lucide-vue-next';
+  NCard,
+  NButton,
+  NIcon,
+  NInput,
+  NInputNumber,
+  NSelect,
+  NRadioGroup,
+  NRadioButton,
+  NDataTable,
+  NTag,
+  NPagination,
+  NDrawer,
+  NDrawerContent,
+  NDescriptions,
+  NDescriptionsItem,
+  NModal,
+  NForm,
+  NFormItem,
+  NSwitch,
+  NDropdown,
+  NPopconfirm,
+  NAlert,
+  NTooltip,
+  NEmpty,
+  NDivider,
+  type DataTableColumns,
+  type DataTableRowKey,
+} from 'naive-ui';
+import { Plus, Upload, Download, Search, MoreHorizontal, Lock, Unlink, Trash2 } from 'lucide-vue-next';
 import { adminApi } from '@/lib/http';
-import { CARD_STATUS_META, fmtDuration, fmtTime } from '@/lib/format';
+import { fmtDuration, fmtTime } from '@/lib/format';
+import { CARD_STATUS_TAG } from '@/theme/yingqing';
 import { useAppStore } from '@/stores/app';
 import { confirmAction, notify } from '@/ui/toast';
-import UiBadge from '@/ui/UiBadge.vue';
-import UiModal from '@/ui/UiModal.vue';
-import UiDrawer from '@/ui/UiDrawer.vue';
-import UiSwitch from '@/ui/UiSwitch.vue';
-import UiCopyBtn from '@/ui/UiCopyBtn.vue';
-import UiEmpty from '@/ui/UiEmpty.vue';
-import UiPagination from '@/ui/UiPagination.vue';
+import CopyBtn from '@/components/CopyBtn.vue';
 
 const store = useAppStore();
 
@@ -35,11 +43,13 @@ const items = ref<any[]>([]);
 const loading = ref(false);
 const total = ref(0);
 const page = ref(1);
-const pageSize = 20;
+const pageSize = ref(20);
 const filterStatus = ref('');
 const search = ref('');
-const selected = ref<number[]>([]);
+const selected = ref<DataTableRowKey[]>([]);
 const cardTypes = ref<any[]>([]);
+
+const selectedIds = computed(() => selected.value.map((k) => Number(k)));
 
 async function loadCardTypes() {
   if (!store.activeAppId) return;
@@ -51,7 +61,7 @@ async function load() {
   try {
     const qs = new URLSearchParams({
       page: String(page.value),
-      pageSize: String(pageSize),
+      pageSize: String(pageSize.value),
     });
     if (store.activeAppId) qs.set('app_id', store.activeAppId);
     if (filterStatus.value) qs.set('status', filterStatus.value);
@@ -65,34 +75,35 @@ async function load() {
   }
 }
 
-watch(() => store.activeAppId, () => {
-  page.value = 1;
-  loadCardTypes();
-  load();
-});
+watch(
+  () => store.activeAppId,
+  () => {
+    page.value = 1;
+    loadCardTypes();
+    load();
+  },
+);
 onMounted(() => {
   loadCardTypes();
   load();
 });
 
-const allSelected = computed(() => items.value.length > 0 && selected.value.length === items.value.length);
-function toggleSelectAll() {
-  selected.value = allSelected.value ? [] : items.value.map((c) => c.id);
-}
-function toggleRow(id: number) {
-  const idx = selected.value.indexOf(id);
-  if (idx >= 0) selected.value.splice(idx, 1);
-  else selected.value.push(id);
-}
+const cardTypeOptions = computed(() =>
+  cardTypes.value.map((ct) => ({
+    label: `${ct.name}（${fmtDuration(ct.duration_seconds)}${ct.points > 0 ? ` · ${ct.points}点` : ''}）`,
+    value: ct.id,
+  })),
+);
 
 // 批量生成卡密
 const genOpen = ref(false);
-const genForm = reactive({ card_type_id: 0, count: 10, prefix: '', note: '' });
+const genBusy = ref(false);
+const genForm = reactive({ card_type_id: 0 as number | null, count: 10, prefix: '', note: '' });
 const generatedKeys = ref<string[]>([]);
 
 function openGenerate() {
   generatedKeys.value = [];
-  genForm.card_type_id = cardTypes.value[0]?.id ?? 0;
+  genForm.card_type_id = cardTypes.value[0]?.id ?? null;
   genForm.count = 10;
   genForm.prefix = '';
   genForm.note = '';
@@ -101,6 +112,7 @@ function openGenerate() {
 
 async function doGenerate() {
   if (!store.activeAppId) return notify.error('请先选择应用');
+  genBusy.value = true;
   try {
     const res = await adminApi.post<{ batch_id: string; cards: string[] }>('/cards/generate', {
       app_id: store.activeAppId,
@@ -114,23 +126,30 @@ async function doGenerate() {
     await load();
   } catch (e: any) {
     notify.error(e.message);
+  } finally {
+    genBusy.value = false;
   }
 }
 
 // 导入卡密
 const impOpen = ref(false);
-const impForm = reactive({ card_type_id: 0, text: '', note: '' });
+const impBusy = ref(false);
+const impForm = reactive({ card_type_id: 0 as number | null, text: '', note: '' });
 
 function openImport() {
-  impForm.card_type_id = cardTypes.value[0]?.id ?? 0;
+  impForm.card_type_id = cardTypes.value[0]?.id ?? null;
   impForm.text = '';
   impForm.note = '';
   impOpen.value = true;
 }
 
 async function doImport() {
-  const keys = impForm.text.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  const keys = impForm.text
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
   if (keys.length === 0) return notify.error('请输入至少一行卡密');
+  impBusy.value = true;
   try {
     const res = await adminApi.post<{ imported: number; skipped: number }>('/cards/import', {
       app_id: store.activeAppId,
@@ -143,27 +162,30 @@ async function doImport() {
     await load();
   } catch (e: any) {
     notify.error(e.message);
+  } finally {
+    impBusy.value = false;
   }
 }
 
 // 通用单卡 / 批量操作
-async function execCardAction(ids: number[], action: string, extra: Record<string, unknown> = {}, refreshDetailId?: number) {
+async function execCardAction(
+  ids: number[],
+  action: string,
+  extra: Record<string, unknown> = {},
+  refreshDetailId?: number,
+) {
   if (ids.length === 0) return;
   if (action === 'delete') {
     const ok = await confirmAction({
       title: ids.length > 1 ? `删除 ${ids.length} 张卡密` : '删除此卡密',
-      message: '删除后不可恢复，在线设备也将被踢下线。',
+      message: '删除后不可恢复，关联在线设备将被立即踢下线。',
       confirmText: '确认删除',
       danger: true,
     });
     if (!ok) return;
   }
   try {
-    const res = await adminApi.post<{ affected: number }>('/cards/batch', {
-      ids,
-      action,
-      ...extra,
-    });
+    const res = await adminApi.post<{ affected: number }>('/cards/batch', { ids, action, ...extra });
     const labelMap: Record<string, string> = {
       ban: '已封禁',
       unban: '已解封',
@@ -187,11 +209,8 @@ async function execCardAction(ids: number[], action: string, extra: Record<strin
   }
 }
 
-async function runBatch(action: string, extra: Record<string, unknown> = {}) {
-  await execCardAction(selected.value, action, extra);
-}
-
-// 封禁弹窗
+// 封禁弹窗（420px）
+const banModalOpen = ref(false);
 const banTargetIds = ref<number[]>([]);
 const banTargetDetailId = ref<number | undefined>(undefined);
 const banForm = reactive({ hours: 0, reason: '', freeze: false });
@@ -202,12 +221,13 @@ function openBanModal(ids: number[], detailId?: number) {
   banForm.hours = 0;
   banForm.reason = '';
   banForm.freeze = false;
+  banModalOpen.value = true;
 }
 
 async function submitBan() {
   const ids = banTargetIds.value;
   const detailId = banTargetDetailId.value;
-  banTargetIds.value = [];
+  banModalOpen.value = false;
   await execCardAction(
     ids,
     'ban',
@@ -220,8 +240,14 @@ async function submitBan() {
   );
 }
 
-// 补时/加点弹窗
-const adjustOpen = ref<'time' | 'points' | null>(null);
+// 补时/加点弹窗（420px）
+const adjustMode = ref<'time' | 'points' | null>(null);
+const adjustOpen = computed({
+  get: () => adjustMode.value !== null,
+  set: (v: boolean) => {
+    if (!v) adjustMode.value = null;
+  },
+});
 const adjustTargetIds = ref<number[]>([]);
 const adjustTargetDetailId = ref<number | undefined>(undefined);
 const adjustVal = ref(24);
@@ -230,14 +256,14 @@ function openAdjust(mode: 'time' | 'points', ids: number[], detailId?: number) {
   adjustTargetIds.value = [...ids];
   adjustTargetDetailId.value = detailId;
   adjustVal.value = mode === 'time' ? 24 : 50;
-  adjustOpen.value = mode;
+  adjustMode.value = mode;
 }
 
 async function submitAdjust() {
-  const mode = adjustOpen.value;
+  const mode = adjustMode.value;
   const ids = adjustTargetIds.value;
   const detailId = adjustTargetDetailId.value;
-  adjustOpen.value = null;
+  adjustMode.value = null;
   if (mode === 'time') {
     await execCardAction(ids, 'add_time', { delta_seconds: Math.round(adjustVal.value * 3600) }, detailId);
   } else if (mode === 'points') {
@@ -245,8 +271,14 @@ async function submitAdjust() {
   }
 }
 
-// 卡密详情右侧抽屉
+// 卡密详情 500px 抽屉
 const detail = ref<any | null>(null);
+const drawerOpen = computed({
+  get: () => Boolean(detail.value),
+  set: (v: boolean) => {
+    if (!v) detail.value = null;
+  },
+});
 const kvForm = reactive({ key: '', value: '', locked: false });
 
 async function openDetail(id: number) {
@@ -278,7 +310,7 @@ async function saveCardKv() {
 async function delCardKv(key: string) {
   if (!detail.value) return;
   await adminApi.del(`/cards/${detail.value.id}/data/${encodeURIComponent(key)}`);
-  notify.success('已删除');
+  notify.success('键值已删除');
   await openDetail(detail.value.id);
 }
 
@@ -302,468 +334,507 @@ const statusTabs = [
   { v: 'banned', label: '已封禁' },
   { v: 'expired', label: '已到期' },
 ];
+
+const columns = computed<DataTableColumns<any>>(() => [
+  ...(store.canWrite ? [{ type: 'selection' as const, width: 42 }] : []),
+  {
+    title: '卡密凭证',
+    key: 'card_key',
+    width: 248,
+    render: (c) =>
+      h('div', { style: 'display:flex;flex-direction:column;gap:2px;' }, [
+        h('div', { style: 'display:flex;align-items:center;gap:4px;' }, [
+          h(
+            'span',
+            {
+              class: 'mono',
+              style: `font-size:13px;font-weight:500;${c.status === 'banned' ? 'text-decoration:line-through;opacity:0.55;' : ''}`,
+            },
+            c.card_key,
+          ),
+          h(CopyBtn, { text: c.card_key, label: '已复制卡密', tooltip: '复制卡密' }),
+        ]),
+        h('span', { class: 'mono muted', style: 'font-size:11px;' }, c.batch_id || fmtTime(c.created_at)),
+      ]),
+  },
+  {
+    title: '卡种',
+    key: 'card_type',
+    width: 130,
+    ellipsis: { tooltip: true },
+  },
+  {
+    title: '状态',
+    key: 'display_status',
+    width: 96,
+    render: (c) => {
+      const m = CARD_STATUS_TAG[c.display_status] ?? { label: c.display_status, type: 'default' as const };
+      return h(NTag, { size: 'small', bordered: false, type: m.type }, () => m.label);
+    },
+  },
+  {
+    title: '剩余时长 / 点数',
+    key: 'remaining',
+    width: 152,
+    render: (c) =>
+      h('div', { class: 'mono', style: 'font-size:12.5px;' }, [
+        h('div', null, c.status === 'unused' ? fmtDuration(c.duration_seconds) : fmtDuration(c.remaining_seconds)),
+        c.points !== null
+          ? h('div', { class: 'text-primary', style: 'font-size:11.5px;margin-top:1px;' }, `${c.points}/${c.points_total} 点`)
+          : null,
+      ]),
+  },
+  {
+    title: '设备',
+    key: 'bound_devices',
+    width: 82,
+    render: (c) => h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, `${c.bound_devices} / ${c.max_devices}`),
+  },
+  {
+    title: '备注 / 归属',
+    key: 'note',
+    minWidth: 140,
+    ellipsis: { tooltip: true },
+    render: (c) =>
+      h('span', { style: 'font-size:12.5px;', class: 'text-secondary' }, [
+        c.owner_name ? h(NTag, { size: 'small', bordered: false, style: 'margin-right:6px;' }, () => c.owner_name) : null,
+        c.note || '—',
+      ]),
+  },
+  {
+    title: '操作',
+    key: 'actions',
+    width: 210,
+    fixed: 'right',
+    align: 'right',
+    render: (c) => {
+      const moreOptions = [
+        { label: '补时 / 扣时', key: 'time' },
+        { label: '增减点数', key: 'points' },
+        { label: '解绑全部设备', key: 'unbind' },
+        { type: 'divider', key: 'd1' },
+        { label: '删除卡密', key: 'delete' },
+      ];
+      return h('div', { style: 'display:inline-flex;align-items:center;justify-content:flex-end;gap:10px;' }, [
+        h(NButton, { text: true, size: 'small', type: 'primary', onClick: () => openDetail(c.id) }, () => '详情'),
+        store.canWrite && c.display_status !== 'banned'
+          ? h(
+              NButton,
+              {
+                text: true,
+                size: 'small',
+                type: c.frozen_by ? 'warning' : 'default',
+                onClick: () => execCardAction([c.id], c.frozen_by ? 'unfreeze' : 'freeze'),
+              },
+              () => (c.frozen_by ? '解冻' : '冻结'),
+            )
+          : null,
+        store.canWrite
+          ? h(
+              NButton,
+              {
+                text: true,
+                size: 'small',
+                type: c.status === 'banned' ? 'success' : 'error',
+                onClick: () => (c.status === 'banned' ? execCardAction([c.id], 'unban') : openBanModal([c.id])),
+              },
+              () => (c.status === 'banned' ? '解封' : '封禁'),
+            )
+          : null,
+        store.canWrite
+          ? h(
+              NDropdown,
+              {
+                trigger: 'click',
+                options: moreOptions,
+                onSelect: (key: string) => {
+                  if (key === 'time') openAdjust('time', [c.id]);
+                  else if (key === 'points') openAdjust('points', [c.id]);
+                  else if (key === 'unbind') execCardAction([c.id], 'unbind_all');
+                  else if (key === 'delete') execCardAction([c.id], 'delete');
+                },
+              },
+              {
+                default: () =>
+                  h(
+                    NButton,
+                    { text: true, size: 'small', ariaLabel: '更多操作' },
+                    { icon: () => h(NIcon, { size: 15 }, { default: () => h(MoreHorizontal) }) },
+                  ),
+              },
+            )
+          : null,
+      ]);
+    },
+  },
+]);
 </script>
 
 <template>
-  <div class="space-y-5">
-    <!-- Zone 1: 页头（全部按钮严格 34px） -->
-    <div class="flex min-h-[40px] flex-wrap items-center justify-between gap-3">
+  <!-- 严格一屏锁定：顶栏筛选固定 + 中部表格卡片 flex:1 内部滚动 + 底部分页贴底 -->
+  <div class="page-frame">
+    <div class="page-head">
       <div>
-        <h1 class="text-[18px] font-semibold tracking-[-0.02em] text-[var(--mx-ink)]">卡密管理</h1>
-        <p class="mt-0.5 text-xs text-[var(--mx-ink-secondary)]">
-          共 <span class="font-mono font-medium text-[var(--mx-ink)]">{{ total }}</span> 张卡密 · 支持时长卡、永久卡、点卡与多设备绑定
-        </p>
+        <h1 class="page-head-title">卡密管理</h1>
+        <p class="page-head-sub">共 <strong class="mono" style="color: var(--yq-ink);">{{ total }}</strong> 张卡密 · 支持时长卡、永久卡、点卡与多设备绑定</p>
       </div>
-      <div class="flex flex-wrap items-center gap-2">
-        <button type="button" class="ui-btn ui-btn-secondary" @click="exportCards('txt')">
-          <Download class="h-3.5 w-3.5" /> 导出 TXT
-        </button>
-        <button type="button" class="ui-btn ui-btn-secondary" @click="exportCards('csv')">
-          <Download class="h-3.5 w-3.5" /> 导出 CSV
-        </button>
-        <button v-if="store.canWrite" type="button" class="ui-btn ui-btn-secondary" @click="openImport">
-          <Upload class="h-3.5 w-3.5" /> 导入
-        </button>
-        <button v-if="store.canWrite" type="button" class="ui-btn ui-btn-primary" @click="openGenerate">
-          <Plus class="h-3.5 w-3.5" /> 生成卡密
-        </button>
+      <div class="toolbar-group">
+        <NButton secondary @click="exportCards('txt')">
+          <template #icon><NIcon :size="14"><Download /></NIcon></template>
+          导出 TXT
+        </NButton>
+        <NButton secondary @click="exportCards('csv')">
+          <template #icon><NIcon :size="14"><Download /></NIcon></template>
+          导出 CSV
+        </NButton>
+        <NTooltip :disabled="store.canWrite">
+          <template #trigger>
+            <NButton secondary :disabled="!store.canWrite" @click="openImport">
+              <template #icon><NIcon :size="14"><Upload /></NIcon></template>
+              导入
+            </NButton>
+          </template>
+          只读观察者无权导入
+        </NTooltip>
+        <NTooltip :disabled="store.canWrite">
+          <template #trigger>
+            <NButton type="primary" :disabled="!store.canWrite" @click="openGenerate">
+              <template #icon><NIcon :size="14"><Plus /></NIcon></template>
+              生成卡密
+            </NButton>
+          </template>
+          只读观察者无权生成卡密
+        </NTooltip>
       </div>
     </div>
 
-    <!-- Zone 2: 严格 34px 统一筛选工具栏 -->
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <div class="ui-segmented max-w-full overflow-x-auto">
-        <button
-          v-for="tab in statusTabs"
-          :key="tab.v"
-          type="button"
-          class="ui-seg-item"
-          :class="filterStatus === tab.v ? 'ui-seg-item-active' : ''"
-          @click="filterStatus = tab.v; page = 1; load()"
+    <!-- 严格 34px 对齐筛选栏 -->
+    <NCard bordered size="small" :content-style="{ padding: '12px 16px' }" style="flex-shrink: 0;">
+      <div class="toolbar-row">
+        <NRadioGroup
+          :value="filterStatus"
+          size="medium"
+          @update:value="(v: string) => { filterStatus = v; page = 1; load(); }"
         >
-          {{ tab.label }}
-        </button>
-      </div>
+          <NRadioButton v-for="t in statusTabs" :key="t.v" :value="t.v" :label="t.label" />
+        </NRadioGroup>
 
-      <form class="flex items-center gap-2" @submit.prevent="page = 1; load()">
-        <div class="relative w-60 sm:w-64">
-          <Search class="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[var(--mx-ink-muted)]" />
-          <input v-model="search" class="ui-input !pl-8.5" placeholder="搜索卡密 / 设备码 / 备注" />
-        </div>
-        <button type="submit" class="ui-btn ui-btn-secondary">搜索</button>
-      </form>
-    </div>
-
-    <!-- Zone 3: 全宽标准数据表（40px 表头 / 46px 行高 / 右侧吸附操作列） -->
-    <div class="ui-card overflow-hidden">
-      <div v-if="loading && items.length === 0" class="divide-y divide-[var(--mx-border-subtle)] p-4">
-        <div v-for="i in 6" :key="i" class="flex h-[46px] items-center gap-4">
-          <div class="ui-skeleton h-4 w-4" />
-          <div class="ui-skeleton h-4 w-52" />
-          <div class="ui-skeleton h-4 w-20" />
-          <div class="ui-skeleton h-5 w-16" />
-          <div class="ui-skeleton ml-auto h-6 w-36" />
+        <div class="toolbar-group">
+          <NInput
+            v-model:value="search"
+            size="medium"
+            clearable
+            placeholder="搜索卡密 / 硬件码 / 备注"
+            style="width: 248px;"
+            @keyup.enter="page = 1; load()"
+            @clear="page = 1; load()"
+          >
+            <template #prefix>
+              <NIcon :size="14" class="muted"><Search /></NIcon>
+            </template>
+          </NInput>
+          <NButton secondary size="medium" @click="page = 1; load()">查询</NButton>
         </div>
       </div>
+    </NCard>
 
-      <UiEmpty v-else-if="items.length === 0" title="暂无卡密" description="点击右上角「生成卡密」或切换筛选条件">
-        <button v-if="store.canWrite" type="button" class="ui-btn ui-btn-primary" @click="openGenerate">
-          <Plus class="h-3.5 w-3.5" /> 生成卡密
-        </button>
-      </UiEmpty>
+    <!-- 撑满剩余高度的纯 Naive UI 表格卡片（内部 flex-height 滚动） -->
+    <NCard bordered class="table-card-fill">
+      <NDataTable
+        v-model:checked-row-keys="selected"
+        :columns="columns"
+        :data="items"
+        :loading="loading"
+        :row-key="(r: any) => r.id"
+        :bordered="false"
+        :scroll-x="1040"
+        flex-height
+        remote
+      />
 
-      <div v-else class="overflow-x-auto">
-        <table class="ui-table">
-          <thead>
-            <tr>
-              <th class="w-10">
-                <input type="checkbox" class="ui-checkbox" :checked="allSelected" @change="toggleSelectAll" />
-              </th>
-              <th>卡密</th>
-              <th>卡种</th>
-              <th>状态</th>
-              <th>剩余时长 / 点数</th>
-              <th>设备</th>
-              <th>备注 / 归属</th>
-              <th class="ui-sticky-col text-right">操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              v-for="c in items"
-              :key="c.id"
-              :class="selected.includes(c.id) ? 'bg-[var(--mx-accent-wash)]/50' : ''"
+      <div class="table-card-footer">
+        <div v-if="selectedIds.length > 0 && store.canWrite" class="batch-inline">
+          <span>已选 <strong class="mono text-primary">{{ selectedIds.length }}</strong> 项：</span>
+          <NButton text size="small" type="primary" @click="openAdjust('time', selectedIds)">补时</NButton>
+          <NButton text size="small" type="primary" @click="openAdjust('points', selectedIds)">加点</NButton>
+          <NButton text size="small" @click="execCardAction(selectedIds, 'unbind_all')">解绑设备</NButton>
+          <NButton text size="small" type="warning" @click="execCardAction(selectedIds, 'freeze')">冻结</NButton>
+          <NButton text size="small" @click="execCardAction(selectedIds, 'unfreeze')">解冻</NButton>
+          <NButton text size="small" type="error" @click="openBanModal(selectedIds)">封禁</NButton>
+          <NButton text size="small" type="success" @click="execCardAction(selectedIds, 'unban')">解封</NButton>
+          <NButton text size="small" type="error" @click="execCardAction(selectedIds, 'delete')">删除</NButton>
+          <NButton text size="small" @click="selected = []">取消</NButton>
+        </div>
+        <span v-else class="muted" style="font-size: 12.5px;">共 {{ total }} 条记录</span>
+
+        <NPagination
+          :page="page"
+          :page-size="pageSize"
+          :item-count="total"
+          size="small"
+          show-quick-jumper
+          @update:page="(p: number) => { page = p; load(); }"
+        />
+      </div>
+    </NCard>
+
+    <!-- 500px 右侧卡密详情抽屉 -->
+    <NDrawer v-model:show="drawerOpen" :width="500" placement="right">
+      <NDrawerContent closable :native-scrollbar="false">
+        <template #header>
+          <div class="flex-row" v-if="detail">
+            <span style="font-size: 15px; font-weight: 600;">卡密详情</span>
+            <NTag
+              size="small"
+              :bordered="false"
+              :type="(CARD_STATUS_TAG[detail.display_status]?.type ?? 'default')"
             >
-              <td>
-                <input type="checkbox" class="ui-checkbox" :checked="selected.includes(c.id)" @change="toggleRow(c.id)" />
-              </td>
-              <td class="whitespace-nowrap">
-                <div class="flex items-center gap-1">
-                  <span
-                    class="font-mono text-[13px] font-medium"
-                    :class="c.status === 'banned' ? 'text-[var(--mx-ink-muted)] line-through' : 'text-[var(--mx-ink)]'"
-                  >
-                    {{ c.card_key }}
-                  </span>
-                  <UiCopyBtn :text="c.card_key" toast="已复制卡密" size="xs" />
-                </div>
-                <p class="mt-0.5 font-mono text-[11px] text-[var(--mx-ink-muted)]">{{ c.batch_id || fmtTime(c.created_at) }}</p>
-              </td>
-              <td class="whitespace-nowrap text-xs text-[var(--mx-ink-secondary)]">{{ c.card_type }}</td>
-              <td class="whitespace-nowrap">
-                <UiBadge :tone="CARD_STATUS_META[c.display_status]?.tone ?? 'zinc'">
-                  {{ CARD_STATUS_META[c.display_status]?.label ?? c.display_status }}
-                </UiBadge>
-              </td>
-              <td class="whitespace-nowrap font-mono text-xs">
-                <div>{{ c.status === 'unused' ? fmtDuration(c.duration_seconds) : fmtDuration(c.remaining_seconds) }}</div>
-                <div v-if="c.points !== null" class="mt-0.5 text-[11px] text-[var(--mx-accent)]">
-                  {{ c.points }}/{{ c.points_total }} 点
-                </div>
-              </td>
-              <td class="whitespace-nowrap font-mono text-xs text-[var(--mx-ink-secondary)]">
-                {{ c.bound_devices }} / {{ c.max_devices }}
-              </td>
-              <td class="max-w-[180px] truncate text-xs text-[var(--mx-ink-secondary)]" :title="c.note || ''">
-                <span v-if="c.owner_name" class="mr-1.5 rounded bg-[var(--mx-rail)] px-1.5 py-0.5 text-[11px] text-[var(--mx-ink)]">
-                  {{ c.owner_name }}
-                </span>
-                <span>{{ c.note || '—' }}</span>
-              </td>
-              <td class="ui-sticky-col whitespace-nowrap text-right">
-                <div class="inline-flex items-center justify-end gap-1">
-                  <button
-                    v-if="store.canWrite && c.display_status !== 'banned'"
-                    type="button"
-                    class="ui-btn ui-btn-ghost ui-btn-sm"
-                    :title="c.frozen_by ? '解冻并补回冻结时长' : '冻结此卡密'"
-                    @click="execCardAction([c.id], c.frozen_by ? 'unfreeze' : 'freeze')"
-                  >
-                    <Sun v-if="c.frozen_by" class="h-3.5 w-3.5 text-[#B45309] dark:text-[#FBBF24]" />
-                    <Snowflake v-else class="h-3.5 w-3.5 text-[#0369A1] dark:text-[#38BDF8]" />
-                    <span>{{ c.frozen_by ? '解冻' : '冻结' }}</span>
-                  </button>
-                  <button
-                    v-if="store.canWrite"
-                    type="button"
-                    class="ui-btn ui-btn-ghost ui-btn-sm"
-                    :class="
-                      c.status === 'banned'
-                        ? '!text-[#15803D] dark:!text-[#34D399]'
-                        : '!text-[#BE123C] dark:!text-[#FB7185]'
-                    "
-                    @click="c.status === 'banned' ? execCardAction([c.id], 'unban') : openBanModal([c.id])"
-                  >
-                    <ShieldCheck v-if="c.status === 'banned'" class="h-3.5 w-3.5" />
-                    <Ban v-else class="h-3.5 w-3.5" />
-                    <span>{{ c.status === 'banned' ? '解封' : '封禁' }}</span>
-                  </button>
-                  <button type="button" class="ui-btn ui-btn-secondary ui-btn-sm" @click="openDetail(c.id)">
-                    <Eye class="h-3.5 w-3.5" /> 详情
-                  </button>
-                  <button
-                    v-if="store.canWrite"
-                    type="button"
-                    class="ui-btn ui-btn-ghost ui-btn-sm ui-btn-icon !text-[var(--mx-ink-muted)] hover:!text-[#BE123C] dark:hover:!text-[#FB7185]"
-                    title="删除卡密"
-                    @click="execCardAction([c.id], 'delete')"
-                  >
-                    <Trash2 class="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <UiPagination :page="page" :page-size="pageSize" :total="total" @change="(p) => { page = p; load(); }" />
-    </div>
+              {{ CARD_STATUS_TAG[detail.display_status]?.label ?? detail.display_status }}
+            </NTag>
+          </div>
+        </template>
 
-    <!-- 居中单行批量操作悬浮胶囊栏 -->
-    <Transition name="fade">
-      <div
-        v-if="selected.length > 0 && store.canWrite"
-        class="fixed bottom-5 left-1/2 z-30 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-1.5 overflow-x-auto rounded-full border border-white/10 bg-[#14161B] px-4 py-2 text-xs text-white shadow-2xl dark:border-white/15 dark:bg-[#1C1F26]"
-      >
-        <span class="flex items-center gap-1.5 pr-1 font-medium whitespace-nowrap">
-          <span class="h-1.5 w-1.5 rounded-full bg-[#4F7DF3]" />
-          已选 <strong class="font-mono">{{ selected.length }}</strong> 张
-        </span>
-        <span class="h-3.5 w-px bg-white/15" />
-        <button type="button" class="h-[26px] rounded-full px-2.5 whitespace-nowrap hover:bg-white/10 cursor-pointer" @click="openAdjust('time', selected)">补时</button>
-        <button type="button" class="h-[26px] rounded-full px-2.5 whitespace-nowrap hover:bg-white/10 cursor-pointer" @click="openAdjust('points', selected)">加点</button>
-        <button type="button" class="h-[26px] rounded-full px-2.5 whitespace-nowrap hover:bg-white/10 cursor-pointer" @click="runBatch('unbind_all')">解绑设备</button>
-        <button type="button" class="h-[26px] rounded-full px-2.5 whitespace-nowrap hover:bg-white/10 cursor-pointer" @click="runBatch('freeze')">冻结</button>
-        <button type="button" class="h-[26px] rounded-full px-2.5 whitespace-nowrap hover:bg-white/10 cursor-pointer" @click="runBatch('unfreeze')">解冻</button>
-        <button type="button" class="h-[26px] rounded-full px-2.5 whitespace-nowrap hover:bg-white/10 cursor-pointer" @click="openBanModal(selected)">封禁</button>
-        <button type="button" class="h-[26px] rounded-full px-2.5 whitespace-nowrap hover:bg-white/10 cursor-pointer" @click="runBatch('unban')">解封</button>
-        <span class="h-3.5 w-px bg-white/15" />
-        <button type="button" class="h-[26px] rounded-full px-2.5 whitespace-nowrap text-[#FB7185] hover:bg-rose-500/20 cursor-pointer" @click="runBatch('delete')">删除</button>
-        <button type="button" class="ml-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-white/60 hover:bg-white/10 hover:text-white cursor-pointer" title="取消选择" @click="selected = []">
-          <X class="h-3.5 w-3.5" />
-        </button>
-      </div>
-    </Transition>
+        <div v-if="detail" class="flex-col" style="gap: 16px;">
+          <!-- 卡密凭证条 -->
+          <div class="soft-panel flex-between">
+            <span class="mono truncate" style="font-size: 14px; font-weight: 600;">{{ detail.card_key }}</span>
+            <CopyBtn :text="detail.card_key" button-text="复制" label="已复制卡密" size="small" secondary />
+          </div>
 
-    <!-- 右侧 480px 卡密详情浮层抽屉 -->
-    <UiDrawer
-      :open="!!detail"
-      title="卡密详情"
-      :subtitle="detail?.card_key"
-      @close="detail = null"
-    >
-      <template #badge>
-        <UiBadge v-if="detail" :tone="CARD_STATUS_META[detail.display_status]?.tone ?? 'zinc'">
-          {{ CARD_STATUS_META[detail.display_status]?.label ?? detail.display_status }}
-        </UiBadge>
+          <!-- 28px 生命周期快捷操作条 -->
+          <div v-if="store.canWrite" class="flex-row" style="flex-wrap: wrap; gap: 8px;">
+            <NButton size="small" secondary @click="openAdjust('time', [detail.id], detail.id)">补时/扣时</NButton>
+            <NButton size="small" secondary @click="openAdjust('points', [detail.id], detail.id)">增减点数</NButton>
+            <NButton
+              v-if="detail.status !== 'banned'"
+              size="small"
+              secondary
+              :type="detail.frozen_by ? 'warning' : 'default'"
+              @click="execCardAction([detail.id], detail.frozen_by ? 'unfreeze' : 'freeze', {}, detail.id)"
+            >
+              {{ detail.frozen_by ? '解冻' : '冻结' }}
+            </NButton>
+            <NButton
+              size="small"
+              secondary
+              :type="detail.status === 'banned' ? 'success' : 'error'"
+              @click="detail.status === 'banned' ? execCardAction([detail.id], 'unban', {}, detail.id) : openBanModal([detail.id], detail.id)"
+            >
+              {{ detail.status === 'banned' ? '解封' : '封禁' }}
+            </NButton>
+            <NButton size="small" quaternary type="error" style="margin-left: auto;" @click="execCardAction([detail.id], 'delete', {}, detail.id)">
+              删除
+            </NButton>
+          </div>
+
+          <NAlert v-if="detail.ban_reason" type="error" :show-icon="false">
+            封禁原因：{{ detail.ban_reason }}
+            <span v-if="detail.ban_until" class="mono">（截止 {{ fmtTime(detail.ban_until) }}）</span>
+          </NAlert>
+
+          <!-- 原生 Naive UI 边框描述表 -->
+          <NDescriptions bordered label-placement="top" :column="2" size="small">
+            <NDescriptionsItem label="卡种规格">{{ detail.card_type }}</NDescriptionsItem>
+            <NDescriptionsItem label="到期时间">
+              <span class="mono">{{ detail.expire_at ? fmtTime(detail.expire_at) : '永久 / 未激活' }}</span>
+            </NDescriptionsItem>
+            <NDescriptionsItem label="点数配额">
+              <span class="mono">{{ detail.points !== null ? `${detail.points} / ${detail.points_total} 点` : '纯时长卡' }}</span>
+            </NDescriptionsItem>
+            <NDescriptionsItem label="解绑配额">
+              <span class="mono">{{ detail.unbind_count }}/{{ detail.max_unbinds < 0 ? '∞' : detail.max_unbinds }}</span>
+              <span class="text-success" style="margin-left: 6px; font-size: 12px;">免费余 {{ detail.free_unbinds_left }}</span>
+            </NDescriptionsItem>
+          </NDescriptions>
+
+          <!-- 已绑定设备 -->
+          <div>
+            <div class="flex-between" style="margin-bottom: 8px;">
+              <strong style="font-size: 13.5px;">已绑定设备 ({{ detail.devices.length }}/{{ detail.max_devices }})</strong>
+              <NPopconfirm v-if="store.canWrite && detail.devices.length > 0" @positive-click="unbindDevice()">
+                <template #trigger>
+                  <NButton size="small" secondary>
+                    <template #icon><NIcon :size="13"><Unlink /></NIcon></template>
+                    全部解绑
+                  </NButton>
+                </template>
+                确认解绑该卡密名下全部设备？
+              </NPopconfirm>
+            </div>
+
+            <div v-if="detail.devices.length > 0" class="flex-col" style="gap: 8px;">
+              <div v-for="d in detail.devices" :key="d.id" class="soft-panel flex-between" style="padding: 10px 12px;">
+                <div style="min-width: 0; flex: 1;">
+                  <div class="mono truncate" style="font-size: 12.5px; font-weight: 500;" :title="d.hwid">{{ d.hwid }}</div>
+                  <div class="mono muted" style="font-size: 11.5px; margin-top: 2px;">
+                    {{ d.last_ip || '—' }} · 登录 {{ d.login_count }} 次 · {{ fmtTime(d.last_login_at) }}
+                  </div>
+                </div>
+                <NPopconfirm v-if="store.canWrite" @positive-click="unbindDevice(d.hwid)">
+                  <template #trigger>
+                    <NButton text size="small" type="error">解绑</NButton>
+                  </template>
+                  确认解绑此设备？
+                </NPopconfirm>
+              </div>
+            </div>
+            <NEmpty v-else size="small" description="暂未绑定任何设备" style="padding: 16px 0;" />
+          </div>
+
+          <NDivider style="margin: 2px 0;" />
+
+          <!-- 云端 KV 数据 -->
+          <div>
+            <strong style="font-size: 13.5px; display: block; margin-bottom: 8px;">云端 KV 数据 ({{ detail.data.length }})</strong>
+            <div v-if="detail.data.length > 0" class="flex-col" style="gap: 8px; margin-bottom: 12px;">
+              <div v-for="row in detail.data" :key="row.key" class="soft-panel flex-between" style="padding: 10px 12px;">
+                <div style="min-width: 0; flex: 1;">
+                  <div class="flex-row" style="gap: 6px;">
+                    <span class="mono text-primary" style="font-size: 12.5px; font-weight: 600;">{{ row.key }}</span>
+                    <NTooltip v-if="row.locked">
+                      <template #trigger>
+                        <NIcon :size="13" class="text-warning"><Lock /></NIcon>
+                      </template>
+                      已锁定，禁止客户端覆写
+                    </NTooltip>
+                  </div>
+                  <div class="mono text-secondary" style="font-size: 12px; word-break: break-all; margin-top: 2px;">{{ row.value }}</div>
+                </div>
+                <NPopconfirm v-if="store.canWrite" @positive-click="delCardKv(row.key)">
+                  <template #trigger>
+                    <NButton quaternary size="tiny" type="error">
+                      <template #icon><NIcon :size="13"><Trash2 /></NIcon></template>
+                    </NButton>
+                  </template>
+                  删除键值「{{ row.key }}」？
+                </NPopconfirm>
+              </div>
+            </div>
+            <NEmpty v-else size="small" description="暂无云端 KV 数据" style="padding: 12px 0;" />
+
+            <div v-if="store.canWrite" class="soft-panel flex-col" style="gap: 10px; padding: 12px;">
+              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+                <NInput v-model:value="kvForm.key" size="medium" placeholder="键名 key" class="mono" />
+                <NInput v-model:value="kvForm.value" size="medium" placeholder="键值 value" />
+              </div>
+              <div class="flex-between">
+                <div class="flex-row">
+                  <NSwitch v-model:value="kvForm.locked" size="small" />
+                  <span style="font-size: 12.5px;" class="text-secondary">锁定键（禁止客户端覆写）</span>
+                </div>
+                <NButton type="primary" size="small" @click="saveCardKv">保存键值</NButton>
+              </div>
+            </div>
+          </div>
+        </div>
+      </NDrawerContent>
+    </NDrawer>
+
+    <!-- 生成卡密 Modal（520px） -->
+    <NModal v-model:show="genOpen" preset="card" title="批量生成卡密" style="width: 520px;" :mask-closable="false">
+      <NForm v-if="generatedKeys.length === 0" label-placement="top">
+        <NFormItem label="选择卡种">
+          <NSelect v-model:value="genForm.card_type_id" :options="cardTypeOptions" placeholder="请选择卡种" />
+        </NFormItem>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+          <NFormItem label="生成数量（1~500）">
+            <NInputNumber v-model:value="genForm.count" :min="1" :max="500" style="width: 100%;" />
+          </NFormItem>
+          <NFormItem label="自定义前缀（可选）">
+            <NInput v-model:value="genForm.prefix" placeholder="留空按卡种前缀" class="mono" />
+          </NFormItem>
+        </div>
+        <NFormItem label="批次备注" :show-feedback="false">
+          <NInput v-model:value="genForm.note" placeholder="如：官网渠道发放" />
+        </NFormItem>
+      </NForm>
+      <div v-else class="flex-col" style="gap: 12px;">
+        <div class="flex-between">
+          <NTag type="success" :bordered="false">已成功生成 {{ generatedKeys.length }} 张卡密</NTag>
+          <CopyBtn :text="generatedKeys.join('\n')" button-text="复制全部" label="已复制全部卡密" size="small" secondary />
+        </div>
+        <NInput type="textarea" readonly :rows="10" :value="generatedKeys.join('\n')" class="mono" />
+      </div>
+      <template #footer>
+        <div class="flex-row" style="justify-content: flex-end;">
+          <NButton secondary @click="genOpen = false">关闭</NButton>
+          <NButton v-if="generatedKeys.length === 0" type="primary" :loading="genBusy" @click="doGenerate">立即生成</NButton>
+        </div>
       </template>
+    </NModal>
 
-      <div v-if="detail" class="space-y-5 text-xs">
-        <!-- 卡密单号复制与快捷操作条（统一 28px） -->
-        <div class="flex items-center justify-between rounded-[8px] border border-[var(--mx-border-subtle)] bg-[var(--mx-surface-subtle)] px-3 py-2">
-          <span class="truncate font-mono text-[13px] font-semibold text-[var(--mx-ink)]">{{ detail.card_key }}</span>
-          <UiCopyBtn :text="detail.card_key" label="复制" toast="已复制卡密" variant="secondary" size="sm" />
+    <!-- 导入卡密 Modal（520px） -->
+    <NModal v-model:show="impOpen" preset="card" title="批量导入卡密" style="width: 520px;" :mask-closable="false">
+      <NForm label-placement="top">
+        <NFormItem label="归属卡种">
+          <NSelect v-model:value="impForm.card_type_id" :options="cardTypeOptions" />
+        </NFormItem>
+        <NFormItem label="卡密列表（每行一条，自动跳过重复/空行）">
+          <NInput v-model:value="impForm.text" type="textarea" :rows="8" placeholder="每行粘贴一个卡密…" class="mono" />
+        </NFormItem>
+        <NFormItem label="备注" :show-feedback="false">
+          <NInput v-model:value="impForm.note" placeholder="可选" />
+        </NFormItem>
+      </NForm>
+      <template #footer>
+        <div class="flex-row" style="justify-content: flex-end;">
+          <NButton secondary @click="impOpen = false">取消</NButton>
+          <NButton type="primary" :loading="impBusy" @click="doImport">导入卡密</NButton>
         </div>
+      </template>
+    </NModal>
 
-        <div v-if="store.canWrite" class="flex flex-wrap items-center gap-1.5">
-          <button type="button" class="ui-btn ui-btn-secondary ui-btn-sm" @click="openAdjust('time', [detail.id], detail.id)">
-            <Clock class="h-3.5 w-3.5" /> 补时/扣时
-          </button>
-          <button type="button" class="ui-btn ui-btn-secondary ui-btn-sm" @click="openAdjust('points', [detail.id], detail.id)">
-            <Coins class="h-3.5 w-3.5" /> 增减点数
-          </button>
-          <button
-            v-if="detail.status !== 'banned'"
-            type="button"
-            class="ui-btn ui-btn-secondary ui-btn-sm"
-            @click="execCardAction([detail.id], detail.frozen_by ? 'unfreeze' : 'freeze', {}, detail.id)"
-          >
-            <Sun v-if="detail.frozen_by" class="h-3.5 w-3.5 text-[#B45309] dark:text-[#FBBF24]" />
-            <Snowflake v-else class="h-3.5 w-3.5 text-[#0369A1] dark:text-[#38BDF8]" />
-            {{ detail.frozen_by ? '解冻' : '冻结' }}
-          </button>
-          <button
-            type="button"
-            class="ui-btn ui-btn-secondary ui-btn-sm"
-            :class="detail.status === 'banned' ? '!text-[#15803D] dark:!text-[#34D399]' : '!text-[#BE123C] dark:!text-[#FB7185]'"
-            @click="detail.status === 'banned' ? execCardAction([detail.id], 'unban', {}, detail.id) : openBanModal([detail.id], detail.id)"
-          >
-            <ShieldCheck v-if="detail.status === 'banned'" class="h-3.5 w-3.5" />
-            <Ban v-else class="h-3.5 w-3.5" />
-            {{ detail.status === 'banned' ? '解封' : '封禁' }}
-          </button>
-          <button
-            type="button"
-            class="ui-btn ui-btn-danger-soft ui-btn-sm"
-            @click="execCardAction([detail.id], 'delete', {}, detail.id)"
-          >
-            <Trash2 class="h-3.5 w-3.5" /> 删除
-          </button>
-        </div>
-
-        <div
-          v-if="detail.ban_reason"
-          class="rounded-[8px] border border-[#BE123C]/25 bg-[#FFF1F2] px-3.5 py-2.5 text-xs text-[#BE123C] dark:border-rose-400/25 dark:bg-rose-500/10 dark:text-[#FB7185]"
+    <!-- 补时/加点 Modal（420px） -->
+    <NModal
+      v-model:show="adjustOpen"
+      preset="card"
+      :title="adjustMode === 'time' ? (adjustTargetIds.length > 1 ? '批量补时/扣时' : '补时/扣时') : (adjustTargetIds.length > 1 ? '批量增减点数' : '增减点数')"
+      style="width: 420px;"
+    >
+      <NForm label-placement="top">
+        <NFormItem
+          :label="adjustMode === 'time' ? '变更小时数（正数补时，负数扣时）' : '变更点数（正数加点，负数扣点）'"
+          :show-feedback="false"
         >
-          封禁原因：{{ detail.ban_reason }}
-          <span v-if="detail.ban_until" class="ml-1.5 font-mono">（截止 {{ fmtTime(detail.ban_until) }}）</span>
-        </div>
-
-        <!-- 等高 2×2 元数据网格 -->
-        <div class="grid grid-cols-2 gap-2.5">
-          <div class="rounded-[8px] border border-[var(--mx-border-subtle)] bg-[var(--mx-surface-subtle)] p-3">
-            <p class="text-[11px] text-[var(--mx-ink-muted)]">卡种规格</p>
-            <p class="mt-1 truncate text-[13px] font-medium text-[var(--mx-ink)]">{{ detail.card_type }}</p>
-          </div>
-          <div class="rounded-[8px] border border-[var(--mx-border-subtle)] bg-[var(--mx-surface-subtle)] p-3">
-            <p class="text-[11px] text-[var(--mx-ink-muted)]">到期时间</p>
-            <p class="mt-1 font-mono text-[13px] font-medium text-[var(--mx-ink)]">{{ detail.expire_at ? fmtTime(detail.expire_at) : '永久 / 未激活' }}</p>
-          </div>
-          <div class="rounded-[8px] border border-[var(--mx-border-subtle)] bg-[var(--mx-surface-subtle)] p-3">
-            <p class="text-[11px] text-[var(--mx-ink-muted)]">点数配额</p>
-            <p class="mt-1 font-mono text-[13px] font-medium text-[var(--mx-ink)]">
-              {{ detail.points !== null ? `${detail.points} / ${detail.points_total}` : '纯时长卡' }}
-            </p>
-          </div>
-          <div class="rounded-[8px] border border-[var(--mx-border-subtle)] bg-[var(--mx-surface-subtle)] p-3">
-            <p class="text-[11px] text-[var(--mx-ink-muted)]">解绑配额</p>
-            <p class="mt-1 font-mono text-[13px] font-medium text-[var(--mx-ink)]">
-              {{ detail.unbind_count }}/{{ detail.max_unbinds < 0 ? '∞' : detail.max_unbinds }}
-              <span class="ml-1 font-sans text-[11px] font-normal text-[#15803D] dark:text-[#34D399]">(免费余 {{ detail.free_unbinds_left }})</span>
-            </p>
-          </div>
-        </div>
-
-        <!-- 绑定设备 -->
-        <div class="space-y-2">
-          <div class="flex items-center justify-between">
-            <h4 class="text-[13px] font-semibold text-[var(--mx-ink)]">已绑定设备 ({{ detail.devices.length }}/{{ detail.max_devices }})</h4>
-            <button
-              v-if="store.canWrite && detail.devices.length > 0"
-              type="button"
-              class="ui-btn ui-btn-secondary ui-btn-sm"
-              @click="unbindDevice()"
-            >
-              <Unlink class="h-3 w-3" /> 全部解绑
-            </button>
-          </div>
-          <div class="divide-y divide-[var(--mx-border-subtle)] overflow-hidden rounded-[8px] border border-[var(--mx-border)]">
-            <div v-for="d in detail.devices" :key="d.id" class="flex items-center justify-between gap-2 px-3.5 py-2.5">
-              <div class="min-w-0">
-                <p class="truncate font-mono text-xs font-medium text-[var(--mx-ink)]" :title="d.hwid">{{ d.hwid }}</p>
-                <p class="mt-0.5 font-mono text-[11px] text-[var(--mx-ink-muted)]">
-                  {{ d.last_ip || '—' }} · 登录 {{ d.login_count }} 次 · {{ fmtTime(d.last_login_at) }}
-                </p>
-              </div>
-              <button v-if="store.canWrite" type="button" class="ui-btn ui-btn-danger-soft ui-btn-sm" @click="unbindDevice(d.hwid)">解绑</button>
-            </div>
-            <div v-if="detail.devices.length === 0" class="py-5 text-center text-xs text-[var(--mx-ink-muted)]">暂未绑定任何设备</div>
-          </div>
-        </div>
-
-        <!-- 云端 KV 数据 -->
-        <div class="space-y-2.5">
-          <h4 class="text-[13px] font-semibold text-[var(--mx-ink)]">云端 KV 数据 ({{ detail.data.length }})</h4>
-          <div class="divide-y divide-[var(--mx-border-subtle)] overflow-hidden rounded-[8px] border border-[var(--mx-border)]">
-            <div v-for="row in detail.data" :key="row.key" class="flex items-center justify-between gap-2 px-3.5 py-2.5">
-              <div class="min-w-0 flex-1">
-                <div class="flex items-center gap-1.5">
-                  <span class="font-mono text-xs font-semibold text-[var(--mx-accent)]">{{ row.key }}</span>
-                  <Lock v-if="row.locked" class="h-3 w-3 text-[#B45309] dark:text-[#FBBF24]" title="已锁定，客户端不可覆写" />
-                </div>
-                <p class="mt-0.5 break-all font-mono text-xs text-[var(--mx-ink-secondary)]">{{ row.value }}</p>
-              </div>
-              <button
-                v-if="store.canWrite"
-                type="button"
-                class="ui-btn ui-btn-ghost ui-btn-sm ui-btn-icon !text-[var(--mx-ink-muted)] hover:!text-[#BE123C]"
-                @click="delCardKv(row.key)"
-              >
-                <Trash2 class="h-3.5 w-3.5" />
-              </button>
-            </div>
-            <div v-if="detail.data.length === 0" class="py-5 text-center text-xs text-[var(--mx-ink-muted)]">暂无云端 KV 数据</div>
-          </div>
-
-          <div v-if="store.canWrite" class="space-y-2.5 rounded-[8px] border border-[var(--mx-border-subtle)] bg-[var(--mx-surface-subtle)] p-3">
-            <div class="grid grid-cols-2 gap-2">
-              <input v-model="kvForm.key" class="ui-input font-mono" placeholder="键名 key" />
-              <input v-model="kvForm.value" class="ui-input" placeholder="键值 value" />
-            </div>
-            <div class="flex items-center justify-between gap-2">
-              <UiSwitch v-model="kvForm.locked" label="锁定键（禁止客户端覆写）" />
-              <button type="button" class="ui-btn ui-btn-primary ui-btn-sm" @click="saveCardKv">保存键值</button>
-            </div>
-          </div>
-        </div>
-      </div>
-    </UiDrawer>
-
-    <!-- 生成卡密弹窗（540px） -->
-    <UiModal :open="genOpen" title="批量生成卡密" subtitle="单次最多生成 500 张，自动归属当前应用" size="md" @close="genOpen = false">
-      <div v-if="generatedKeys.length === 0" class="space-y-4">
-        <div>
-          <label class="ui-label">选择卡种</label>
-          <select v-model.number="genForm.card_type_id" class="ui-input">
-            <option v-for="ct in cardTypes" :key="ct.id" :value="ct.id">
-              {{ ct.name }}（{{ fmtDuration(ct.duration_seconds) }}{{ ct.points > 0 ? ` · ${ct.points}点` : '' }}）
-            </option>
-          </select>
-        </div>
-        <div class="grid gap-3.5 sm:grid-cols-2">
-          <div>
-            <label class="ui-label">生成数量（1~500）</label>
-            <input v-model.number="genForm.count" type="number" min="1" max="500" class="ui-input font-mono" />
-          </div>
-          <div>
-            <label class="ui-label">自定义前缀（可选）</label>
-            <input v-model="genForm.prefix" class="ui-input font-mono uppercase" placeholder="留空按卡种前缀" />
-          </div>
-        </div>
-        <div>
-          <label class="ui-label">批次备注</label>
-          <input v-model="genForm.note" class="ui-input" placeholder="如：官网渠道发放" />
-        </div>
-      </div>
-      <div v-else class="space-y-3">
-        <div class="flex items-center justify-between">
-          <UiBadge tone="emerald">已成功生成 {{ generatedKeys.length }} 张卡密</UiBadge>
-          <UiCopyBtn :text="generatedKeys.join('\n')" label="复制全部" toast="已复制全部卡密" variant="secondary" size="sm" />
-        </div>
-        <textarea readonly rows="10" class="ui-input font-mono text-xs" :value="generatedKeys.join('\n')" />
-      </div>
+          <NInputNumber v-model:value="adjustVal" style="width: 100%;" />
+        </NFormItem>
+      </NForm>
       <template #footer>
-        <button type="button" class="ui-btn ui-btn-secondary" @click="genOpen = false">关闭</button>
-        <button v-if="generatedKeys.length === 0" type="button" class="ui-btn ui-btn-primary" @click="doGenerate">立即生成</button>
-      </template>
-    </UiModal>
-
-    <!-- 导入卡密弹窗（540px） -->
-    <UiModal :open="impOpen" title="批量导入卡密" subtitle="每行一条卡密，重复或空行自动跳过" size="md" @close="impOpen = false">
-      <div class="space-y-4">
-        <div>
-          <label class="ui-label">归属卡种</label>
-          <select v-model.number="impForm.card_type_id" class="ui-input">
-            <option v-for="ct in cardTypes" :key="ct.id" :value="ct.id">{{ ct.name }}</option>
-          </select>
+        <div class="flex-row" style="justify-content: flex-end;">
+          <NButton secondary @click="adjustOpen = false">取消</NButton>
+          <NButton type="primary" @click="submitAdjust">确认应用</NButton>
         </div>
-        <div>
-          <label class="ui-label">卡密列表</label>
-          <textarea v-model="impForm.text" rows="8" class="ui-input font-mono text-xs" placeholder="每行粘贴一个卡密…" />
-        </div>
-        <div>
-          <label class="ui-label">备注</label>
-          <input v-model="impForm.note" class="ui-input" placeholder="可选" />
-        </div>
-      </div>
-      <template #footer>
-        <button type="button" class="ui-btn ui-btn-secondary" @click="impOpen = false">取消</button>
-        <button type="button" class="ui-btn ui-btn-primary" @click="doImport">导入卡密</button>
       </template>
-    </UiModal>
+    </NModal>
 
-    <!-- 补时/加点弹窗（420px） -->
-    <UiModal
-      :open="!!adjustOpen"
-      :title="adjustOpen === 'time' ? (adjustTargetIds.length > 1 ? '批量补时/扣时' : '补时/扣时') : (adjustTargetIds.length > 1 ? '批量增减点数' : '增减点数')"
-      size="sm"
-      @close="adjustOpen = null"
-    >
-      <div>
-        <label class="ui-label">
-          {{ adjustOpen === 'time' ? '变更小时数（正数补时，负数扣时）' : '变更点数（正数加点，负数扣点）' }}
-        </label>
-        <input v-model.number="adjustVal" type="number" class="ui-input font-mono" />
-      </div>
-      <template #footer>
-        <button type="button" class="ui-btn ui-btn-secondary" @click="adjustOpen = null">取消</button>
-        <button type="button" class="ui-btn ui-btn-primary" @click="submitAdjust">确认应用</button>
-      </template>
-    </UiModal>
-
-    <!-- 封禁弹窗（420px） -->
-    <UiModal
-      :open="banTargetIds.length > 0"
+    <!-- 封禁 Modal（420px） -->
+    <NModal
+      v-model:show="banModalOpen"
+      preset="card"
       :title="banTargetIds.length > 1 ? `封禁 ${banTargetIds.length} 张卡密` : '封禁卡密'"
-      subtitle="封禁后在线设备将在下次心跳立即下线"
-      size="sm"
-      @close="banTargetIds = []"
+      style="width: 420px;"
     >
-      <div class="space-y-4">
-        <div>
-          <label class="ui-label">封禁时长（小时，填 0 为永久封禁）</label>
-          <input v-model.number="banForm.hours" type="number" min="0" max="87600" class="ui-input font-mono" />
+      <NForm label-placement="top">
+        <NFormItem label="封禁时长（小时，填 0 为永久封禁）">
+          <NInputNumber v-model:value="banForm.hours" :min="0" :max="87600" style="width: 100%;" />
+        </NFormItem>
+        <NFormItem label="封禁原因（可选，将返回给客户端）">
+          <NInput v-model:value="banForm.reason" placeholder="如：违规共享卡密" />
+        </NFormItem>
+        <div class="soft-panel flex-between">
+          <div>
+            <div style="font-size: 13px; font-weight: 500;">封禁期间暂停倒计时</div>
+            <div class="muted" style="font-size: 12px;">解封时自动补回封禁期间消耗的时长</div>
+          </div>
+          <NSwitch v-model:value="banForm.freeze" />
         </div>
-        <div>
-          <label class="ui-label">封禁原因（可选，将返回给客户端提示）</label>
-          <input v-model="banForm.reason" class="ui-input" placeholder="如：违规共享卡密" />
-        </div>
-        <UiSwitch v-model="banForm.freeze" label="封禁期间暂停倒计时" description="解封时自动补回封禁期间消耗的时长" />
-      </div>
+      </NForm>
       <template #footer>
-        <button type="button" class="ui-btn ui-btn-secondary" @click="banTargetIds = []">取消</button>
-        <button type="button" class="ui-btn ui-btn-danger" @click="submitBan">确认封禁</button>
+        <div class="flex-row" style="justify-content: flex-end;">
+          <NButton secondary @click="banModalOpen = false">取消</NButton>
+          <NButton type="error" @click="submitBan">确认封禁</NButton>
+        </div>
       </template>
-    </UiModal>
+    </NModal>
   </div>
 </template>

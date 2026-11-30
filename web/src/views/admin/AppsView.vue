@@ -1,20 +1,36 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue';
-import { Plus, KeyRound, Settings2, Snowflake, Sun, Trash2, Upload, RefreshCw } from 'lucide-vue-next';
+import { computed, reactive, ref } from 'vue';
+import {
+  NCard,
+  NGrid,
+  NGridItem,
+  NButton,
+  NIcon,
+  NTag,
+  NModal,
+  NForm,
+  NFormItem,
+  NInput,
+  NInputNumber,
+  NSelect,
+  NSwitch,
+  NScrollbar,
+  NEmpty,
+  NTooltip,
+  NAlert,
+} from 'naive-ui';
+import { Plus, RefreshCw } from 'lucide-vue-next';
 import { adminApi } from '@/lib/http';
 import { buildCppSnippet, fmtTime } from '@/lib/format';
 import { useAppStore, type AppItem } from '@/stores/app';
 import { confirmAction, notify } from '@/ui/toast';
-import UiBadge from '@/ui/UiBadge.vue';
-import UiModal from '@/ui/UiModal.vue';
-import UiSwitch from '@/ui/UiSwitch.vue';
-import UiCopyBtn from '@/ui/UiCopyBtn.vue';
-import UiEmpty from '@/ui/UiEmpty.vue';
+import CopyBtn from '@/components/CopyBtn.vue';
 
 const store = useAppStore();
 
 // 创建/编辑应用
 const editOpen = ref(false);
+const saving = ref(false);
 const editingAppId = ref<string | null>(null);
 const appForm = reactive({
   app_id: '',
@@ -85,6 +101,9 @@ function openEdit(a: AppItem) {
 }
 
 async function saveApp() {
+  if (!editingAppId.value && !appForm.app_id.trim()) return notify.error('请填写应用标识 (app_id)');
+  if (!appForm.name.trim()) return notify.error('请填写应用名称');
+  saving.value = true;
   try {
     if (editingAppId.value) {
       const { app_id: _, ...patch } = appForm;
@@ -98,6 +117,8 @@ async function saveApp() {
     await store.loadApps();
   } catch (e: any) {
     notify.error(e.message);
+  } finally {
+    saving.value = false;
   }
 }
 
@@ -140,6 +161,12 @@ async function removeApp(a: AppItem) {
 
 // SDK 密钥与轮换弹窗
 const keyModalApp = ref<AppItem | null>(null);
+const keyModalOpen = computed({
+  get: () => Boolean(keyModalApp.value),
+  set: (v: boolean) => {
+    if (!v) keyModalApp.value = null;
+  },
+});
 const rotatePassword = ref('');
 
 function openKeyModal(a: AppItem) {
@@ -156,7 +183,7 @@ async function generateStandby() {
     });
     keyModalApp.value = updated;
     rotatePassword.value = '';
-    notify.success('已生成备用签名密钥，请先发布新版客户端并同时配置主/备公钥');
+    notify.success('已生成备用签名密钥，请先发布同时携带主/备公钥的新版客户端');
     await store.loadApps();
   } catch (e: any) {
     notify.error(e.message);
@@ -179,8 +206,14 @@ async function promoteStandby() {
   }
 }
 
-// 发布版本弹窗
+// 版本发布弹窗
 const verModalApp = ref<AppItem | null>(null);
+const verModalOpen = computed({
+  get: () => Boolean(verModalApp.value),
+  set: (v: boolean) => {
+    if (!v) verModalApp.value = null;
+  },
+});
 const verList = ref<any[]>([]);
 const verForm = reactive({ version: '', min_version: '', force_update: false, update_url: '', update_notes: '', update_md5: '' });
 
@@ -214,283 +247,284 @@ function integrityLabel(mode: string) {
   if (mode === 'log') return '仅记录';
   return '关闭';
 }
+
+function appStatusTag(a: AppItem) {
+  if (a.frozen_at) return { label: '已冻结', type: 'warning' as const };
+  if (a.status === 'enabled') return { label: '运行中', type: 'success' as const };
+  if (a.status === 'maintenance') return { label: '维护中', type: 'warning' as const };
+  return { label: '已停用', type: 'error' as const };
+}
+
+const statusOptions = [
+  { label: '运行中', value: 'enabled' },
+  { label: '维护中', value: 'maintenance' },
+  { label: '已停用', value: 'disabled' },
+];
+
+const integrityOptions = [
+  { label: '关闭', value: 'off' },
+  { label: '仅记录风控日志', value: 'log' },
+  { label: '强制拦截未登记哈希', value: 'enforce' },
+];
 </script>
 
 <template>
-  <div class="space-y-5">
-    <div class="flex min-h-[40px] flex-wrap items-center justify-between gap-3">
+  <div class="page-frame">
+    <div class="page-head">
       <div>
-        <h1 class="text-[18px] font-semibold tracking-[-0.02em] text-[var(--mx-ink)]">应用管理</h1>
-        <p class="mt-0.5 text-xs text-[var(--mx-ink-secondary)]">每个应用拥有独立的 ECDSA P-256 签名密钥、卡种规则、云端配置与版本策略</p>
+        <h1 class="page-head-title">应用管理</h1>
+        <p class="page-head-sub">每个应用拥有独立的 ECDSA P-256 签名密钥、卡种规则、云端配置与版本策略</p>
       </div>
-      <button v-if="store.canWrite" type="button" class="ui-btn ui-btn-primary" @click="openCreate">
-        <Plus class="h-3.5 w-3.5" /> 新建应用
-      </button>
+      <NTooltip :disabled="store.canWrite">
+        <template #trigger>
+          <NButton type="primary" :disabled="!store.canWrite" @click="openCreate">
+            <template #icon><NIcon :size="15"><Plus /></NIcon></template>
+            新建应用
+          </NButton>
+        </template>
+        只读观察者无权新建应用
+      </NTooltip>
     </div>
 
-    <div v-if="store.apps.length === 0" class="ui-card">
-      <UiEmpty title="还没有任何应用" description="创建一个应用后，系统会自动生成独立签名密钥和默认卡种">
-        <button v-if="store.canWrite" type="button" class="ui-btn ui-btn-primary" @click="openCreate">
-          <Plus class="h-3.5 w-3.5" /> 新建应用
-        </button>
-      </UiEmpty>
-    </div>
+    <NScrollbar style="flex: 1; min-height: 0;">
+      <NCard v-if="store.apps.length === 0" bordered>
+        <NEmpty description="还没有任何应用，创建一个应用后将自动生成独立签名密钥与默认卡种" style="padding: 40px 0;">
+          <template #extra>
+            <NButton v-if="store.canWrite" type="primary" @click="openCreate">新建应用</NButton>
+          </template>
+        </NEmpty>
+      </NCard>
 
-    <!-- 严格等高 2 列三段式应用卡片（对齐 Spec Section 3 Row B） -->
-    <div v-else class="grid items-stretch gap-4 md:grid-cols-2">
-      <article v-for="a in store.apps" :key="a.app_id" class="ui-card flex flex-col">
-        <!-- 48px 固定顶栏 -->
-        <div class="ui-card-header">
-          <div class="flex min-w-0 items-center gap-2">
-            <h2 class="truncate text-[14px] font-semibold text-[var(--mx-ink)]">{{ a.name }}</h2>
-            <span class="shrink-0 rounded bg-[var(--mx-rail)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--mx-ink-secondary)]">{{ a.app_id }}</span>
-          </div>
-          <div class="flex shrink-0 items-center gap-2">
-            <UiBadge v-if="a.frozen_at" tone="blue">已冻结</UiBadge>
-            <UiBadge v-else-if="a.status === 'enabled'" tone="emerald">运行中</UiBadge>
-            <UiBadge v-else-if="a.status === 'maintenance'" tone="amber">维护中</UiBadge>
-            <UiBadge v-else tone="rose">已停用</UiBadge>
-          </div>
+      <!-- 严格对齐规范蓝图 Section 2：12:12 双列三段式等高实体卡 -->
+      <NGrid v-else cols="1 m:2" responsive="screen" :x-gap="14" :y-gap="14">
+        <NGridItem v-for="a in store.apps" :key="a.app_id">
+          <NCard bordered class="eq-card">
+            <template #header>
+              <div class="flex-row" style="min-width: 0;">
+                <span class="truncate" style="font-size: 15px; font-weight: 600;">{{ a.name }}</span>
+                <NTag size="small" :bordered="false" class="mono">{{ a.app_id }}</NTag>
+              </div>
+            </template>
+            <template #header-extra>
+              <NTag size="small" :bordered="false" :type="appStatusTag(a).type">{{ appStatusTag(a).label }}</NTag>
+            </template>
+
+            <div class="spec-grid-2x2">
+              <div class="spec-cell">
+                <div class="spec-cell-label">在线 / 卡密总数</div>
+                <div class="spec-cell-val mono">
+                  <span class="text-primary">{{ a.online_count ?? 0 }}</span>
+                  <span class="muted" style="margin: 0 4px;">/</span>
+                  <span>{{ a.card_count ?? 0 }}</span>
+                </div>
+              </div>
+              <div class="spec-cell">
+                <div class="spec-cell-label">最新版本 / 心跳</div>
+                <div class="spec-cell-val mono">v{{ a.latest_version }} · {{ a.heartbeat_interval }}s</div>
+              </div>
+              <div class="spec-cell">
+                <div class="spec-cell-label">自助解绑策略</div>
+                <div class="spec-cell-val mono">
+                  {{ a.max_unbinds < 0 ? '不限次' : `上限 ${a.max_unbinds} 次` }} · 扣 {{ a.unbind_deduct_hours }}h
+                </div>
+              </div>
+              <div class="spec-cell">
+                <div class="spec-cell-label">指纹校验 / 免费试用</div>
+                <div class="spec-cell-val">
+                  <span :class="a.integrity_mode === 'enforce' ? 'text-danger' : ''">{{ integrityLabel(a.integrity_mode) }}</span>
+                  <span class="muted" style="margin: 0 5px;">·</span>
+                  <span class="mono">{{ a.trial_enabled ? `${Math.round(a.trial_seconds / 3600)}h` : '无试用' }}</span>
+                </div>
+              </div>
+            </div>
+
+            <template #footer>
+              <div class="flex-between">
+                <div class="flex-row" style="gap: 14px; flex-wrap: wrap;">
+                  <NButton text size="small" type="primary" @click="openKeyModal(a)">公钥与 SDK</NButton>
+                  <NButton text size="small" @click="openVersions(a)">版本发布</NButton>
+                  <NButton v-if="store.canWrite" text size="small" @click="openEdit(a)">配置</NButton>
+                </div>
+                <div class="flex-row" style="gap: 12px;">
+                  <NButton
+                    v-if="store.canWrite"
+                    text
+                    size="small"
+                    :type="a.frozen_at ? 'success' : 'warning'"
+                    @click="toggleFreeze(a)"
+                  >
+                    {{ a.frozen_at ? '解冻应用' : '冻结应用' }}
+                  </NButton>
+                  <NButton v-if="store.isSuper" text size="small" type="error" @click="removeApp(a)">删除</NButton>
+                </div>
+              </div>
+            </template>
+          </NCard>
+        </NGridItem>
+      </NGrid>
+    </NScrollbar>
+
+    <!-- 新建/编辑应用 Modal（680px） -->
+    <NModal v-model:show="editOpen" preset="card" :title="editingAppId ? `编辑应用 · ${editingAppId}` : '新建应用'" style="width: 680px;">
+      <NForm label-placement="top">
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px;">
+          <NFormItem label="应用标识 (app_id)">
+            <NInput v-model:value="appForm.app_id" :disabled="!!editingAppId" placeholder="如 my-tool" class="mono" />
+          </NFormItem>
+          <NFormItem label="应用名称">
+            <NInput v-model:value="appForm.name" placeholder="如 我的工具" />
+          </NFormItem>
+          <NFormItem v-if="editingAppId" label="运行状态">
+            <NSelect v-model:value="appForm.status" :options="statusOptions" />
+          </NFormItem>
+          <NFormItem label="程序指纹校验模式">
+            <NSelect v-model:value="appForm.integrity_mode" :options="integrityOptions" />
+          </NFormItem>
         </div>
 
-        <!-- flex-1 统一 2×2 元数据网格 -->
-        <div class="ui-card-body flex-1 space-y-3">
-          <div class="grid grid-cols-2 gap-2.5">
-            <div class="rounded-[8px] border border-[var(--mx-border-subtle)] bg-[var(--mx-surface-subtle)] p-3">
-              <p class="text-[11px] text-[var(--mx-ink-muted)]">在线 / 卡密</p>
-              <p class="mt-1 font-mono text-[13px] font-semibold">
-                <span class="text-[#15803D] dark:text-[#34D399]">{{ a.online_count ?? 0 }}</span>
-                <span class="mx-1 text-[var(--mx-ink-muted)]">/</span>
-                <span class="text-[var(--mx-ink)]">{{ a.card_count ?? 0 }}</span>
-              </p>
-            </div>
-            <div class="rounded-[8px] border border-[var(--mx-border-subtle)] bg-[var(--mx-surface-subtle)] p-3">
-              <p class="text-[11px] text-[var(--mx-ink-muted)]">版本 / 心跳</p>
-              <p class="mt-1 font-mono text-[13px] font-semibold text-[var(--mx-ink)]">
-                v{{ a.latest_version }} · {{ a.heartbeat_interval }}s
-              </p>
-            </div>
-            <div class="rounded-[8px] border border-[var(--mx-border-subtle)] bg-[var(--mx-surface-subtle)] p-3">
-              <p class="text-[11px] text-[var(--mx-ink-muted)]">自助解绑策略</p>
-              <p class="mt-1 font-mono text-[13px] font-medium text-[var(--mx-ink)]">
-                {{ a.max_unbinds < 0 ? '不限次' : `上限 ${a.max_unbinds} 次` }} · 扣 {{ a.unbind_deduct_hours }}h
-              </p>
-            </div>
-            <div class="rounded-[8px] border border-[var(--mx-border-subtle)] bg-[var(--mx-surface-subtle)] p-3">
-              <p class="text-[11px] text-[var(--mx-ink-muted)]">指纹校验 / 试用</p>
-              <p class="mt-1 text-[13px] font-medium text-[var(--mx-ink)]">
-                <span :class="a.integrity_mode === 'enforce' ? 'text-[#BE123C] dark:text-[#FB7185]' : ''">{{ integrityLabel(a.integrity_mode) }}</span>
-                <span class="mx-1 text-[var(--mx-ink-muted)]">·</span>
-                <span class="font-mono">{{ a.trial_enabled ? `${Math.round(a.trial_seconds / 3600)}h` : '无试用' }}</span>
-              </p>
-            </div>
-          </div>
+        <NFormItem v-if="appForm.status === 'maintenance'" label="维护提示语">
+          <NInput v-model:value="appForm.maintenance_msg" placeholder="系统维护中，预计 30 分钟恢复" />
+        </NFormItem>
+
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px;">
+          <NFormItem label="心跳间隔（秒）">
+            <NInputNumber v-model:value="appForm.heartbeat_interval" :min="5" :max="3600" style="width: 100%;" />
+          </NFormItem>
+          <NFormItem label="最大自助解绑次数（-1 不限）">
+            <NInputNumber v-model:value="appForm.max_unbinds" :min="-1" style="width: 100%;" />
+          </NFormItem>
+          <NFormItem label="超出免费次数每次解绑扣时（小时）">
+            <NInputNumber v-model:value="appForm.unbind_deduct_hours" :min="0" :step="0.5" style="width: 100%;" />
+          </NFormItem>
+          <NFormItem label="免费试用时长（秒，86400 = 24h）">
+            <NInputNumber v-model:value="appForm.trial_seconds" :min="60" style="width: 100%;" />
+          </NFormItem>
         </div>
 
-        <!-- 44px 对齐底栏 + 统一 28px 按钮 -->
-        <div class="ui-card-footer flex-wrap">
-          <div class="flex flex-wrap items-center gap-1.5">
-            <button type="button" class="ui-btn ui-btn-secondary ui-btn-sm" @click="openKeyModal(a)">
-              <KeyRound class="h-3.5 w-3.5" /> 公钥与 SDK
-            </button>
-            <button type="button" class="ui-btn ui-btn-secondary ui-btn-sm" @click="openVersions(a)">
-              <Upload class="h-3.5 w-3.5" /> 版本发布
-            </button>
-            <button v-if="store.canWrite" type="button" class="ui-btn ui-btn-secondary ui-btn-sm" @click="openEdit(a)">
-              <Settings2 class="h-3.5 w-3.5" /> 配置
-            </button>
-            <button v-if="store.canWrite" type="button" class="ui-btn ui-btn-ghost ui-btn-sm" @click="toggleFreeze(a)">
-              <Sun v-if="a.frozen_at" class="h-3.5 w-3.5 text-[#B45309] dark:text-[#FBBF24]" />
-              <Snowflake v-else class="h-3.5 w-3.5 text-[#0369A1] dark:text-[#38BDF8]" />
-              {{ a.frozen_at ? '解冻' : '冻结' }}
-            </button>
+        <div class="soft-panel flex-row" style="gap: 28px; flex-wrap: wrap;">
+          <div class="flex-row">
+            <NSwitch v-model:value="appForm.trial_enabled" size="small" />
+            <span style="font-size: 13px;">开启按设备免费试用</span>
           </div>
-          <button
-            v-if="store.isSuper"
-            type="button"
-            class="ui-btn ui-btn-danger-soft ui-btn-sm ui-btn-icon"
-            title="删除应用"
-            @click="removeApp(a)"
-          >
-            <Trash2 class="h-3.5 w-3.5" />
-          </button>
+          <div class="flex-row">
+            <NSwitch v-model:value="appForm.allow_multi_login" size="small" />
+            <span style="font-size: 13px;">允许同设备多开登录（不互踢）</span>
+          </div>
         </div>
-      </article>
-    </div>
-
-    <!-- 新建/编辑应用弹窗（720px） -->
-    <UiModal :open="editOpen" :title="editingAppId ? `编辑应用 · ${editingAppId}` : '新建应用'" size="lg" @close="editOpen = false">
-      <div class="grid gap-4 sm:grid-cols-2">
-        <div>
-          <label class="ui-label">应用标识 (app_id)</label>
-          <input v-model="appForm.app_id" class="ui-input font-mono" :disabled="!!editingAppId" placeholder="如 my-tool" />
-        </div>
-        <div>
-          <label class="ui-label">应用名称</label>
-          <input v-model="appForm.name" class="ui-input" placeholder="如 我的工具" />
-        </div>
-        <div v-if="editingAppId">
-          <label class="ui-label">运行状态</label>
-          <select v-model="appForm.status" class="ui-input">
-            <option value="enabled">运行中</option>
-            <option value="maintenance">维护中</option>
-            <option value="disabled">已停用</option>
-          </select>
-        </div>
-        <div>
-          <label class="ui-label">程序指纹校验模式</label>
-          <select v-model="appForm.integrity_mode" class="ui-input">
-            <option value="off">关闭</option>
-            <option value="log">仅记录风控日志</option>
-            <option value="enforce">强制拦截未登记哈希</option>
-          </select>
-        </div>
-        <div v-if="appForm.status === 'maintenance'" class="sm:col-span-2">
-          <label class="ui-label">维护提示语</label>
-          <input v-model="appForm.maintenance_msg" class="ui-input" placeholder="系统维护中，预计 30 分钟恢复" />
-        </div>
-        <div>
-          <label class="ui-label">心跳间隔（秒）</label>
-          <input v-model.number="appForm.heartbeat_interval" type="number" min="5" max="3600" class="ui-input font-mono" />
-        </div>
-        <div>
-          <label class="ui-label">最大自助解绑次数（-1 不限）</label>
-          <input v-model.number="appForm.max_unbinds" type="number" min="-1" class="ui-input font-mono" />
-        </div>
-        <div>
-          <label class="ui-label">超出免费次数后每次解绑扣时（小时）</label>
-          <input v-model.number="appForm.unbind_deduct_hours" type="number" step="0.5" min="0" class="ui-input font-mono" />
-        </div>
-        <div>
-          <label class="ui-label">免费试用时长（秒，86400 = 24h）</label>
-          <input v-model.number="appForm.trial_seconds" type="number" min="60" class="ui-input font-mono" />
-        </div>
-        <div class="flex flex-wrap items-center gap-6 rounded-[8px] border border-[var(--mx-border-subtle)] bg-[var(--mx-surface-subtle)] p-3.5 sm:col-span-2">
-          <UiSwitch v-model="appForm.trial_enabled" label="开启按设备免费试用" />
-          <UiSwitch v-model="appForm.allow_multi_login" label="允许同设备多开登录（不互踢）" />
-        </div>
-      </div>
+      </NForm>
       <template #footer>
-        <button type="button" class="ui-btn ui-btn-secondary" @click="editOpen = false">取消</button>
-        <button type="button" class="ui-btn ui-btn-primary" @click="saveApp">保存配置</button>
+        <div class="flex-row" style="justify-content: flex-end;">
+          <NButton secondary @click="editOpen = false">取消</NButton>
+          <NButton type="primary" :loading="saving" @click="saveApp">保存配置</NButton>
+        </div>
       </template>
-    </UiModal>
+    </NModal>
 
-    <!-- SDK 与按应用独立签名密钥轮换弹窗（720px） -->
-    <UiModal
-      :open="!!keyModalApp"
-      :title="`SDK 接入与签名密钥 · ${keyModalApp?.app_id}`"
-      subtitle="按应用独立 ECDSA P-256 密钥对，私钥不出服务端，支持两步无停机轮换"
-      size="lg"
-      @close="keyModalApp = null"
-    >
-      <div v-if="keyModalApp" class="space-y-4">
+    <!-- 公钥与 SDK Modal（680px） -->
+    <NModal v-model:show="keyModalOpen" preset="card" :title="`SDK 接入与签名密钥 · ${keyModalApp?.app_id}`" style="width: 680px;">
+      <div v-if="keyModalApp" class="flex-col" style="gap: 16px;">
         <div>
-          <div class="mb-1.5 flex items-center justify-between">
-            <label class="ui-label !mb-0">当前主公钥 (sign_pub)</label>
-            <UiCopyBtn :text="keyModalApp.sign_pub" label="复制主公钥" toast="已复制主公钥" variant="secondary" size="sm" />
+          <div class="flex-between" style="margin-bottom: 6px;">
+            <span style="font-size: 13px; font-weight: 500;">当前主公钥 (sign_pub)</span>
+            <CopyBtn :text="keyModalApp.sign_pub" button-text="复制主公钥" label="已复制主公钥" size="small" secondary />
           </div>
-          <div class="break-all rounded-[8px] border border-[var(--mx-border)] bg-[var(--mx-surface-subtle)] p-3 font-mono text-xs text-[var(--mx-ink)]">
-            {{ keyModalApp.sign_pub }}
-          </div>
+          <div class="code-box code-box-wrap">{{ keyModalApp.sign_pub }}</div>
         </div>
 
         <div v-if="keyModalApp.sign_pub_next">
-          <div class="mb-1.5 flex items-center justify-between">
-            <label class="ui-label !mb-0 !text-[#B45309] dark:!text-[#FBBF24]">轮换过渡期备用公钥 (sign_pub_backup)</label>
-            <UiCopyBtn :text="keyModalApp.sign_pub_next" label="复制备用公钥" toast="已复制备用公钥" variant="secondary" size="sm" />
+          <div class="flex-between" style="margin-bottom: 6px;">
+            <span class="text-warning" style="font-size: 13px; font-weight: 500;">轮换过渡期备用公钥 (sign_pub_backup)</span>
+            <CopyBtn :text="keyModalApp.sign_pub_next" button-text="复制备用公钥" label="已复制备用公钥" size="small" secondary />
           </div>
-          <div class="break-all rounded-[8px] border border-[#B45309]/30 bg-[#FFFBEB] p-3 font-mono text-xs text-[var(--mx-ink)] dark:border-amber-400/25 dark:bg-amber-500/10">
-            {{ keyModalApp.sign_pub_next }}
-          </div>
+          <NAlert type="warning" :show-icon="false">
+            <span class="mono" style="font-size: 12px; word-break: break-all;">{{ keyModalApp.sign_pub_next }}</span>
+          </NAlert>
         </div>
 
         <div>
-          <div class="mb-1.5 flex items-center justify-between">
-            <label class="ui-label !mb-0">C SDK 快速接入配置（sdk/cpp/main.cpp 顶部）</label>
-            <UiCopyBtn
+          <div class="flex-between" style="margin-bottom: 6px;">
+            <span style="font-size: 13px; font-weight: 500;">C SDK 快速接入配置</span>
+            <CopyBtn
               :text="buildCppSnippet(store.siteUrl || '', keyModalApp.app_id, keyModalApp.sign_pub)"
-              label="复制代码"
-              toast="已复制 C SDK 代码"
-              variant="secondary"
-              size="sm"
+              button-text="复制代码"
+              label="已复制 C SDK 代码"
+              size="small"
+              secondary
             />
           </div>
-          <pre class="overflow-x-auto rounded-[8px] border border-white/10 bg-[#0F1115] p-3.5 font-mono text-[11px] leading-relaxed text-[#E5E7EB]">{{ buildCppSnippet(store.siteUrl || '', keyModalApp.app_id, keyModalApp.sign_pub) }}</pre>
+          <pre class="code-box" style="margin: 0;">{{ buildCppSnippet(store.siteUrl || '', keyModalApp.app_id, keyModalApp.sign_pub) }}</pre>
         </div>
 
-        <div v-if="store.isSuper" class="rounded-[10px] border border-[var(--mx-border)] bg-[var(--mx-surface-subtle)] p-4">
-          <h4 class="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--mx-ink)]">
-            <RefreshCw class="h-3.5 w-3.5 text-[var(--mx-accent)]" /> 两步无停机密钥轮换
-          </h4>
-          <p class="mt-1 text-xs leading-relaxed text-[var(--mx-ink-secondary)]">
+        <div v-if="store.isSuper" class="soft-panel flex-col" style="gap: 10px;">
+          <div class="flex-row" style="font-weight: 600; font-size: 13.5px;">
+            <NIcon :size="15" class="text-primary"><RefreshCw /></NIcon>
+            <span>两步无停机密钥轮换</span>
+          </div>
+          <div class="muted" style="font-size: 12.5px;">
             第 1 步先生成备用密钥并发布同时携带主/备公钥的客户端；待旧客户端升级完毕，第 2 步升格备用密钥为主密钥。
-          </p>
-          <div class="mt-3 flex flex-wrap items-center gap-2">
-            <input
-              v-model="rotatePassword"
-              type="password"
-              class="ui-input max-w-xs"
-              placeholder="输入超级管理员密码确认"
-            />
-            <button type="button" class="ui-btn ui-btn-secondary" @click="generateStandby">
+          </div>
+          <div class="toolbar-group">
+            <NInput v-model:value="rotatePassword" type="password" placeholder="输入超级管理员密码确认" style="width: 220px;" />
+            <NButton secondary @click="generateStandby">
               1. {{ keyModalApp.sign_pub_next ? '重新生成备用密钥' : '生成备用密钥' }}
-            </button>
-            <button v-if="keyModalApp.sign_pub_next" type="button" class="ui-btn ui-btn-primary" @click="promoteStandby">
+            </NButton>
+            <NButton v-if="keyModalApp.sign_pub_next" type="primary" @click="promoteStandby">
               2. 升格为主密钥
-            </button>
+            </NButton>
           </div>
         </div>
       </div>
-    </UiModal>
+    </NModal>
 
-    <!-- 版本发布弹窗（720px） -->
-    <UiModal :open="!!verModalApp" :title="`版本管理 · ${verModalApp?.app_id}`" size="lg" @close="verModalApp = null">
-      <div class="space-y-4">
-        <div v-if="store.canWrite" class="grid gap-3.5 rounded-[10px] border border-[var(--mx-border)] bg-[var(--mx-surface-subtle)] p-4 sm:grid-cols-2">
-          <div>
-            <label class="ui-label">最新版本号</label>
-            <input v-model="verForm.version" class="ui-input font-mono" placeholder="1.1.0" />
-          </div>
-          <div>
-            <label class="ui-label">最低允许版本（低于拒绝登录）</label>
-            <input v-model="verForm.min_version" class="ui-input font-mono" placeholder="留空不限制" />
-          </div>
-          <div class="sm:col-span-2">
-            <label class="ui-label">更新包下载地址 (http/https)</label>
-            <input v-model="verForm.update_url" class="ui-input" placeholder="https://..." />
-          </div>
-          <div>
-            <label class="ui-label">更新包 MD5（可选）</label>
-            <input v-model="verForm.update_md5" class="ui-input font-mono" />
-          </div>
-          <div class="flex items-end pb-1.5">
-            <UiSwitch v-model="verForm.force_update" label="标记为强制更新" />
-          </div>
-          <div class="sm:col-span-2">
-            <label class="ui-label">更新日志</label>
-            <textarea v-model="verForm.update_notes" rows="2" class="ui-input" />
-          </div>
-          <div class="flex justify-end sm:col-span-2">
-            <button type="button" class="ui-btn ui-btn-primary" @click="publishVer">发布并设为当前版本</button>
-          </div>
-        </div>
-
-        <div class="divide-y divide-[var(--mx-border-subtle)] overflow-hidden rounded-[10px] border border-[var(--mx-border)]">
-          <div v-for="v in verList" :key="v.id" class="flex items-center justify-between gap-3 px-4 py-3 text-xs">
-            <div class="min-w-0">
-              <div class="flex items-center gap-2">
-                <span class="font-mono font-semibold text-[var(--mx-ink)]">v{{ v.version }}</span>
-                <span v-if="v.min_version" class="font-mono text-[var(--mx-ink-muted)]">最低 v{{ v.min_version }}</span>
-                <UiBadge v-if="v.force_update" tone="amber">强制更新</UiBadge>
-              </div>
-              <p v-if="v.update_notes" class="mt-1 text-[var(--mx-ink-secondary)]">{{ v.update_notes }}</p>
+    <!-- 版本发布 Modal（680px） -->
+    <NModal v-model:show="verModalOpen" preset="card" :title="`版本管理 · ${verModalApp?.app_id}`" style="width: 680px;">
+      <div class="flex-col" style="gap: 16px;">
+        <div v-if="store.canWrite" class="soft-panel">
+          <NForm label-placement="top">
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px;">
+              <NFormItem label="最新版本号">
+                <NInput v-model:value="verForm.version" placeholder="1.1.0" class="mono" />
+              </NFormItem>
+              <NFormItem label="最低允许版本（低于拒绝登录）">
+                <NInput v-model:value="verForm.min_version" placeholder="留空不限制" class="mono" />
+              </NFormItem>
             </div>
-            <span class="shrink-0 font-mono text-[var(--mx-ink-muted)]">{{ fmtTime(v.created_at) }}</span>
+            <NFormItem label="更新包下载地址 (http/https)">
+              <NInput v-model:value="verForm.update_url" placeholder="https://..." />
+            </NFormItem>
+            <div style="display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: end;">
+              <NFormItem label="更新包 MD5（可选）">
+                <NInput v-model:value="verForm.update_md5" class="mono" />
+              </NFormItem>
+              <div class="flex-row" style="margin-bottom: 24px;">
+                <NSwitch v-model:value="verForm.force_update" size="small" />
+                <span style="font-size: 13px;">强制更新</span>
+              </div>
+            </div>
+            <NFormItem label="更新日志" :show-feedback="false">
+              <NInput v-model:value="verForm.update_notes" type="textarea" :rows="2" />
+            </NFormItem>
+            <div style="display: flex; justify-content: flex-end; margin-top: 12px;">
+              <NButton type="primary" @click="publishVer">发布并设为当前版本</NButton>
+            </div>
+          </NForm>
+        </div>
+
+        <div class="flex-col" style="gap: 8px; max-height: 220px; overflow-y: auto;">
+          <div v-for="v in verList" :key="v.id" class="soft-panel flex-between" style="padding: 10px 14px;">
+            <div>
+              <div class="flex-row">
+                <strong class="mono">v{{ v.version }}</strong>
+                <span v-if="v.min_version" class="mono muted" style="font-size: 12px;">最低 v{{ v.min_version }}</span>
+                <NTag v-if="v.force_update" size="small" :bordered="false" type="warning">强制更新</NTag>
+              </div>
+              <div v-if="v.update_notes" class="text-secondary" style="font-size: 12.5px; margin-top: 4px;">{{ v.update_notes }}</div>
+            </div>
+            <span class="mono muted" style="font-size: 12px; flex-shrink: 0;">{{ fmtTime(v.created_at) }}</span>
           </div>
-          <div v-if="verList.length === 0" class="py-6 text-center text-xs text-[var(--mx-ink-muted)]">暂无历史发布记录</div>
+          <NEmpty v-if="verList.length === 0" size="small" description="暂无历史发布记录" />
         </div>
       </div>
-    </UiModal>
+    </NModal>
   </div>
 </template>

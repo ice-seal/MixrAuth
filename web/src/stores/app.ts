@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
 import { adminApi, agentApi, getToken, setToken } from '@/lib/http';
+import { syncDiscreteTheme } from '@/ui/toast';
 
 export interface AdminUser {
   id: number;
@@ -52,12 +53,23 @@ export interface AppItem {
 
 export const useAppStore = defineStore('app', () => {
   const dark = ref(localStorage.getItem('mixrauth_theme') === 'dark');
+  const siderCollapsed = ref(localStorage.getItem('mixrauth_sider_collapsed') === '1');
   const admin = ref<AdminUser | null>(null);
   const agent = ref<AgentUser | null>(null);
   const apps = ref<AppItem[]>([]);
   const activeAppId = ref<string>(localStorage.getItem('mixrauth_active_app') || '');
   const siteUrl = ref<string>('');
   const brandName = ref<string>(localStorage.getItem('mixrauth_brand') || 'MixrAuth');
+  const refreshTick = ref(0);
+
+  function setSiderCollapsed(val: boolean) {
+    siderCollapsed.value = val;
+    localStorage.setItem('mixrauth_sider_collapsed', val ? '1' : '0');
+  }
+
+  function triggerRefresh() {
+    refreshTick.value += 1;
+  }
 
   function syncTitle(path?: string) {
     const p = path ?? window.location.pathname;
@@ -76,6 +88,7 @@ export const useAppStore = defineStore('app', () => {
     dark.value = isDark;
     document.documentElement.classList.toggle('dark', isDark);
     localStorage.setItem('mixrauth_theme', isDark ? 'dark' : 'light');
+    syncDiscreteTheme(isDark);
   }
   applyTheme(dark.value);
 
@@ -146,6 +159,10 @@ export const useAppStore = defineStore('app', () => {
   return {
     dark,
     toggleTheme,
+    siderCollapsed,
+    setSiderCollapsed,
+    refreshTick,
+    triggerRefresh,
     admin,
     agent,
     apps,

@@ -1,61 +1,57 @@
-import { reactive } from 'vue';
+import { computed, ref } from 'vue';
+import { createDiscreteApi, darkTheme, lightTheme, zhCN, dateZhCN, type ConfigProviderProps } from 'naive-ui';
+import { YINGQING_DARK, YINGQING_LIGHT } from '@/theme/yingqing';
 
-export interface ToastItem {
-  id: number;
-  tone: 'success' | 'error' | 'info';
-  message: string;
+const isDarkRef = ref(localStorage.getItem('mixrauth_theme') === 'dark');
+
+export function syncDiscreteTheme(isDark: boolean) {
+  isDarkRef.value = isDark;
 }
 
-export interface ConfirmState {
-  open: boolean;
-  title: string;
-  message: string;
-  confirmText: string;
-  danger: boolean;
-  resolve: ((ok: boolean) => void) | null;
-}
+const configProviderPropsRef = computed<ConfigProviderProps>(() => ({
+  theme: isDarkRef.value ? darkTheme : lightTheme,
+  themeOverrides: isDarkRef.value ? YINGQING_DARK : YINGQING_LIGHT,
+  locale: zhCN,
+  dateLocale: dateZhCN,
+}));
 
-let nextId = 1;
-export const toastState = reactive<{ items: ToastItem[] }>({ items: [] });
-
-export const confirmState = reactive<ConfirmState>({
-  open: false,
-  title: '',
-  message: '',
-  confirmText: '确认',
-  danger: false,
-  resolve: null,
-});
-
-function push(tone: ToastItem['tone'], message: string, duration = 3200) {
-  const id = nextId++;
-  toastState.items.push({ id, tone, message });
-  setTimeout(() => {
-    const idx = toastState.items.findIndex((i) => i.id === id);
-    if (idx >= 0) toastState.items.splice(idx, 1);
-  }, duration);
-}
+export const { message, dialog, loadingBar } = createDiscreteApi(
+  ['message', 'dialog', 'loadingBar'],
+  { configProviderProps: configProviderPropsRef },
+);
 
 export const notify = {
-  success: (msg: string) => push('success', msg),
-  error: (msg: string) => push('error', msg, 4500),
-  info: (msg: string) => push('info', msg),
+  success: (msg: string) => message.success(msg, { duration: 2600 }),
+  error: (msg: string) => message.error(msg, { duration: 4200 }),
+  info: (msg: string) => message.info(msg, { duration: 2800 }),
+  warning: (msg: string) => message.warning(msg, { duration: 3500 }),
 };
 
-export function confirmAction(opts: { title: string; message: string; confirmText?: string; danger?: boolean }): Promise<boolean> {
+export function confirmAction(opts: {
+  title: string;
+  message: string;
+  confirmText?: string;
+  danger?: boolean;
+}): Promise<boolean> {
   return new Promise((resolve) => {
-    confirmState.title = opts.title;
-    confirmState.message = opts.message;
-    confirmState.confirmText = opts.confirmText ?? '确认';
-    confirmState.danger = Boolean(opts.danger);
-    confirmState.resolve = resolve;
-    confirmState.open = true;
+    let settled = false;
+    const done = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve(ok);
+    };
+    const fn = opts.danger ? dialog.error : dialog.warning;
+    fn({
+      title: opts.title,
+      content: opts.message,
+      positiveText: opts.confirmText ?? '确认',
+      negativeText: '取消',
+      style: { width: '420px' },
+      onPositiveClick: () => done(true),
+      onNegativeClick: () => done(false),
+      onClose: () => done(false),
+      onMaskClick: () => done(false),
+      onEsc: () => done(false),
+    });
   });
-}
-
-export function resolveConfirm(result: boolean): void {
-  const fn = confirmState.resolve;
-  confirmState.open = false;
-  confirmState.resolve = null;
-  fn?.(result);
 }

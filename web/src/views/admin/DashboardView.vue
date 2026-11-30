@@ -1,15 +1,43 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
-import { Activity, KeyRound, Radio, ShieldAlert, Users, RefreshCw, Plus, ArrowRight } from 'lucide-vue-next';
+import { computed, h, onMounted, ref, watch } from 'vue';
+import { useRouter } from 'vue-router';
+import {
+  NCard,
+  NGrid,
+  NGridItem,
+  NButton,
+  NIcon,
+  NTag,
+  NDataTable,
+  NEmpty,
+  NSkeleton,
+  NScrollbar,
+  NTooltip,
+  type DataTableColumns,
+} from 'naive-ui';
+import type { EChartsCoreOption } from 'echarts/core';
+import { Radio, Activity, KeyRound, ShieldCheck, Plus, RefreshCw, ArrowRight } from 'lucide-vue-next';
 import { adminApi } from '@/lib/http';
 import { buildCppSnippet, fmtTime } from '@/lib/format';
 import { useAppStore } from '@/stores/app';
-import UiBadge from '@/ui/UiBadge.vue';
-import UiCopyBtn from '@/ui/UiCopyBtn.vue';
-import UiEmpty from '@/ui/UiEmpty.vue';
+import type { NaiveTagType } from '@/theme/yingqing';
+import EChartBox from '@/components/EChartBox.vue';
+import CopyBtn from '@/components/CopyBtn.vue';
 
+interface AuditRow {
+  id: number;
+  action: string;
+  app_id: string | null;
+  card_key: string | null;
+  ip: string | null;
+  operator_name: string;
+  created_at: number;
+}
+
+const router = useRouter();
 const store = useAppStore();
 const loading = ref(false);
+
 const data = ref<{
   version: string;
   totals: {
@@ -26,15 +54,7 @@ const data = ref<{
     risk_today: number;
   };
   trend: Array<{ date: string; activations: number; logins: number }>;
-  recent_logs: Array<{
-    id: number;
-    action: string;
-    app_id: string | null;
-    card_key: string | null;
-    ip: string | null;
-    operator_name: string;
-    created_at: number;
-  }>;
+  recent_logs: AuditRow[];
 } | null>(null);
 
 async function load() {
@@ -47,25 +67,8 @@ async function load() {
   }
 }
 
-watch(() => store.activeAppId, () => load());
+watch(() => store.activeAppId, load);
 onMounted(load);
-
-const maxTrend = computed(() => {
-  if (!data.value) return 1;
-  return Math.max(1, ...data.value.trend.map((t) => Math.max(t.activations, t.logins)));
-});
-
-const statusSegments = computed(() => {
-  const t = data.value?.totals;
-  if (!t || t.cards === 0) return [];
-  return [
-    { label: '使用中', value: t.active, cls: 'bg-[#2F5FD0] dark:bg-[#4F7DF3]' },
-    { label: '未使用', value: t.unused, cls: 'bg-[#9CA3AF] dark:bg-[#4B5563]' },
-    { label: '已到期', value: t.expired, cls: 'bg-[#D97706] dark:bg-[#FBBF24]' },
-    { label: '已冻结', value: t.frozen, cls: 'bg-[#0284C7] dark:bg-[#38BDF8]' },
-    { label: '已封禁', value: t.banned, cls: 'bg-[#BE123C] dark:bg-[#FB7185]' },
-  ].filter((s) => s.value > 0);
-});
 
 const sdkSnippet = computed(() => {
   const app = store.activeApp;
@@ -73,276 +76,450 @@ const sdkSnippet = computed(() => {
   return buildCppSnippet(store.siteUrl || window.location.origin, app.app_id, app.sign_pub);
 });
 
-function actionTone(action: string): 'emerald' | 'amber' | 'rose' | 'blue' | 'cobalt' | 'zinc' {
-  if (action.includes('ban') || action.includes('risk') || action.includes('report') || action.includes('kick')) return 'rose';
-  if (action.includes('freeze')) return 'blue';
-  if (action.includes('login') || action.includes('activate')) return 'emerald';
-  if (action.includes('create') || action.includes('generate')) return 'cobalt';
-  if (action.includes('unbind')) return 'amber';
-  return 'zinc';
+const trendOption = computed<EChartsCoreOption>(() => {
+  const trend = data.value?.trend ?? [];
+  const isDark = store.dark;
+  const primary = isDark ? '#5BB8C9' : '#2B7A8C';
+  const secondary = isDark ? '#63E2B7' : '#6A9EA9';
+  const axisColor = isDark ? 'rgba(255,255,255,0.38)' : '#8795A1';
+  const splitColor = isDark ? 'rgba(255,255,255,0.06)' : '#EDF2F4';
+  const tipBg = isDark ? '#1E1E24' : '#FFFFFF';
+  const tipBorder = isDark ? 'rgba(255,255,255,0.12)' : '#E5ECEF';
+  const tipText = isDark ? 'rgba(255,255,255,0.9)' : '#1F2933';
+
+  return {
+    tooltip: {
+      trigger: 'axis',
+      backgroundColor: tipBg,
+      borderColor: tipBorder,
+      borderWidth: 1,
+      textStyle: { color: tipText, fontSize: 12 },
+    },
+    legend: {
+      right: 4,
+      top: 0,
+      itemWidth: 10,
+      itemHeight: 6,
+      textStyle: { color: axisColor, fontSize: 12 },
+    },
+    grid: { top: 30, left: 8, right: 12, bottom: 6, containLabel: true },
+    xAxis: {
+      type: 'category',
+      boundaryGap: false,
+      data: trend.map((t) => t.date),
+      axisLine: { lineStyle: { color: splitColor } },
+      axisTick: { show: false },
+      axisLabel: { color: axisColor, fontSize: 11, fontFamily: 'JetBrains Mono Variable, monospace' },
+    },
+    yAxis: {
+      type: 'value',
+      minInterval: 1,
+      splitLine: { lineStyle: { color: splitColor, type: 'dashed' } },
+      axisLabel: { color: axisColor, fontSize: 11, fontFamily: 'JetBrains Mono Variable, monospace' },
+    },
+    series: [
+      {
+        name: '登录次数',
+        type: 'line',
+        smooth: true,
+        symbol: 'circle',
+        symbolSize: 6,
+        showSymbol: false,
+        data: trend.map((t) => t.logins),
+        lineStyle: { width: 2, color: primary },
+        itemStyle: { color: primary },
+        areaStyle: {
+          color: {
+            type: 'linear',
+            x: 0,
+            y: 0,
+            x2: 0,
+            y2: 1,
+            colorStops: [
+              { offset: 0, color: isDark ? 'rgba(91,184,201,0.22)' : 'rgba(43,122,140,0.14)' },
+              { offset: 1, color: isDark ? 'rgba(91,184,201,0.0)' : 'rgba(43,122,140,0.0)' },
+            ],
+          },
+        },
+      },
+      {
+        name: '新增激活',
+        type: 'line',
+        smooth: true,
+        symbol: 'circle',
+        symbolSize: 5,
+        showSymbol: false,
+        data: trend.map((t) => t.activations),
+        lineStyle: { width: 1.75, type: 'dashed', color: secondary },
+        itemStyle: { color: secondary },
+      },
+    ],
+  };
+});
+
+const statusLegend = computed(() => {
+  const t = data.value?.totals;
+  if (!t) return [];
+  const total = Math.max(1, t.cards);
+  const isDark = store.dark;
+  return [
+    { label: '使用中', value: t.active, pct: Math.round((t.active / total) * 100), color: isDark ? '#5BB8C9' : '#2B7A8C' },
+    { label: '未使用', value: t.unused, pct: Math.round((t.unused / total) * 100), color: isDark ? '#3F4B53' : '#CBD7DC' },
+    { label: '已冻结', value: t.frozen, pct: Math.round((t.frozen / total) * 100), color: isDark ? '#F2C97D' : '#D97706' },
+    { label: '封禁 / 到期', value: t.banned + t.expired, pct: Math.round(((t.banned + t.expired) / total) * 100), color: isDark ? '#E88080' : '#D03050' },
+  ];
+});
+
+const donutOption = computed<EChartsCoreOption>(() => {
+  const isDark = store.dark;
+  const t = data.value?.totals;
+  const hasData = (t?.cards ?? 0) > 0;
+  const seriesData = hasData
+    ? statusLegend.value.filter((i) => i.value > 0).map((i) => ({ name: i.label, value: i.value, itemStyle: { color: i.color } }))
+    : [{ name: '暂无卡密', value: 1, itemStyle: { color: isDark ? '#2B2F36' : '#E5ECEF' } }];
+
+  return {
+    tooltip: {
+      show: hasData,
+      trigger: 'item',
+      backgroundColor: isDark ? '#1E1E24' : '#FFFFFF',
+      borderColor: isDark ? 'rgba(255,255,255,0.12)' : '#E5ECEF',
+      borderWidth: 1,
+      textStyle: { color: isDark ? 'rgba(255,255,255,0.9)' : '#1F2933', fontSize: 12 },
+      formatter: '{b}：{c} 张 ({d}%)',
+    },
+    series: [
+      {
+        type: 'pie',
+        radius: ['66%', '84%'],
+        center: ['50%', '50%'],
+        avoidLabelOverlap: false,
+        label: { show: false },
+        labelLine: { show: false },
+        data: seriesData,
+      },
+    ],
+  };
+});
+
+function actionTagType(action: string): NaiveTagType {
+  if (action.includes('ban') || action.includes('risk') || action.includes('report') || action.includes('kick')) return 'error';
+  if (action.includes('freeze') || action.includes('unbind')) return 'warning';
+  if (action.includes('login') || action.includes('activate')) return 'success';
+  if (action.includes('create') || action.includes('generate')) return 'info';
+  return 'default';
 }
+
+const logColumns: DataTableColumns<AuditRow> = [
+  {
+    title: '操作人',
+    key: 'operator_name',
+    width: 96,
+    ellipsis: { tooltip: true },
+    render: (row) => h('span', { style: 'font-weight:500;' }, row.operator_name || '客户端'),
+  },
+  {
+    title: '操作类型',
+    key: 'action',
+    width: 174,
+    render: (row) => h(NTag, { size: 'small', bordered: false, type: actionTagType(row.action) }, () => row.action),
+  },
+  {
+    title: '目标 / 卡密',
+    key: 'card_key',
+    ellipsis: { tooltip: true },
+    render: (row) => h('span', { class: 'mono', style: 'font-size:12.5px;' }, row.card_key || row.app_id || '—'),
+  },
+  {
+    title: '时间',
+    key: 'created_at',
+    width: 146,
+    align: 'right',
+    render: (row) => h('span', { class: 'mono muted', style: 'font-size:12px;' }, fmtTime(row.created_at)),
+  },
+];
 </script>
 
 <template>
-  <div class="space-y-5">
-    <!-- Zone 1: 页头（统一 34px 控件基线） -->
-    <div class="flex min-h-[40px] flex-wrap items-center justify-between gap-3">
+  <NScrollbar style="height: 100%;" content-style="height: 100%; min-height: 760px; display: flex; flex-direction: column; gap: 14px;">
+    <!-- 顶部页头 -->
+    <div class="page-head">
       <div>
-        <h1 class="text-[18px] font-semibold tracking-[-0.02em] text-[var(--mx-ink)]">概览</h1>
-        <p class="mt-0.5 text-xs text-[var(--mx-ink-secondary)]">
-          当前应用：<span class="font-medium text-[var(--mx-ink)]">{{ store.activeApp?.name || '全部应用' }}</span>
-          <span v-if="store.activeApp" class="ml-1 font-mono text-[var(--mx-ink-muted)]">({{ store.activeApp.app_id }})</span>
+        <h1 class="page-head-title">概览</h1>
+        <p class="page-head-sub">
+          当前应用：<strong style="color: var(--yq-ink); font-weight: 500;">{{ store.activeApp?.name || '全部应用' }}</strong>
+          <span v-if="store.activeApp" class="mono" style="margin-left: 6px;">({{ store.activeApp.app_id }})</span>
         </p>
       </div>
-      <div class="flex items-center gap-2">
-        <button type="button" class="ui-btn ui-btn-secondary" :disabled="loading" @click="load">
-          <RefreshCw class="h-3.5 w-3.5" :class="loading ? 'animate-spin' : ''" /> 刷新
-        </button>
-        <RouterLink v-if="store.canWrite" to="/cards" class="ui-btn ui-btn-primary">
-          <Plus class="h-3.5 w-3.5" /> 管理卡密
-        </RouterLink>
+      <div class="toolbar-group">
+        <NButton secondary :loading="loading" @click="load">
+          <template #icon><NIcon :size="15"><RefreshCw /></NIcon></template>
+          刷新
+        </NButton>
+        <NTooltip :disabled="store.canWrite">
+          <template #trigger>
+            <NButton type="primary" :disabled="!store.canWrite" @click="router.push('/cards')">
+              <template #icon><NIcon :size="15"><Plus /></NIcon></template>
+              管理卡密
+            </NButton>
+          </template>
+          当前为只读观察者账号，无写操作权限
+        </NTooltip>
       </div>
     </div>
 
-    <!-- 无应用引导态 -->
-    <div v-if="store.apps.length === 0 && !loading" class="ui-card">
-      <UiEmpty title="尚未创建应用" description="先创建一个应用以生成独立的 ECDSA P-256 验签密钥与默认卡种。">
-        <RouterLink to="/apps" class="ui-btn ui-btn-primary">
-          <Plus class="h-3.5 w-3.5" /> 前往创建应用
-        </RouterLink>
-      </UiEmpty>
-    </div>
+    <!-- 0 应用引导态 -->
+    <NCard v-if="store.apps.length === 0 && !loading" bordered style="flex: 1; display: flex; align-items: center; justify-content: center;">
+      <NEmpty description="尚未创建应用，请先创建应用以生成独立 ECDSA P-256 验签密钥">
+        <template #extra>
+          <NButton type="primary" @click="router.push('/apps')">前往创建第一个应用</NButton>
+        </template>
+      </NEmpty>
+    </NCard>
 
-    <!-- 首次加载等高骨架屏（防止页面塌陷抖动） -->
+    <!-- 首次骨架屏 -->
     <template v-else-if="!data">
-      <div class="ui-kpi-strip grid divide-y divide-[var(--mx-border-subtle)] sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-5 lg:divide-x">
-        <div v-for="i in 5" :key="i" class="ui-kpi-cell">
-          <div class="ui-skeleton h-3.5 w-20" />
-          <div class="ui-skeleton h-7 w-16" />
-          <div class="ui-skeleton h-3 w-28" />
-        </div>
-      </div>
-      <div class="grid items-stretch gap-4 lg:grid-cols-12">
-        <div class="ui-card h-[340px] lg:col-span-8 p-5">
-          <div class="ui-skeleton h-full w-full" />
-        </div>
-        <div class="ui-card h-[340px] lg:col-span-4 p-5">
-          <div class="ui-skeleton h-full w-full" />
-        </div>
-      </div>
+      <NGrid cols="1 s:2 l:4" responsive="screen" :x-gap="14" :y-gap="14">
+        <NGridItem v-for="i in 4" :key="i">
+          <NCard bordered class="kpi-card">
+            <NSkeleton text style="width: 40%;" />
+            <NSkeleton text style="width: 50%; height: 26px;" />
+            <NSkeleton text style="width: 65%;" />
+          </NCard>
+        </NGridItem>
+      </NGrid>
+      <NGrid cols="1 l:24" responsive="screen" :x-gap="14" :y-gap="14">
+        <NGridItem span="1 l:16"><NCard bordered style="height: 316px;"><NSkeleton height="100%" /></NCard></NGridItem>
+        <NGridItem span="1 l:8"><NCard bordered style="height: 316px;"><NSkeleton height="100%" /></NCard></NGridItem>
+      </NGrid>
     </template>
 
     <template v-else>
-      <!-- Zone 2: 统一 104px 5 列发丝分割指标带（严格 3 行结构） -->
-      <div class="ui-kpi-strip grid divide-y divide-[var(--mx-border-subtle)] sm:grid-cols-2 lg:grid-cols-5 lg:divide-x lg:divide-y-0">
-        <div class="ui-kpi-cell">
-          <div class="flex items-center justify-between text-xs text-[var(--mx-ink-secondary)]">
-            <span class="flex items-center gap-1.5">
-              <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-[#15803D] dark:bg-[#34D399]" />
-              当前在线
-            </span>
-            <Radio class="h-4 w-4 text-[#15803D] dark:text-[#34D399]" />
-          </div>
-          <p class="font-mono text-[24px] font-semibold leading-none tracking-[-0.02em] text-[var(--mx-ink)]">
-            {{ data.totals.online }}
-          </p>
-          <p class="truncate text-xs text-[var(--mx-ink-muted)]">SQLite 持久化会话</p>
-        </div>
+      <!-- 1. 严格 6+6+6+6 等高 112px 洁净 KPI 卡 -->
+      <NGrid cols="1 s:2 l:4" responsive="screen" :x-gap="14" :y-gap="14">
+        <NGridItem>
+          <NCard bordered class="kpi-card">
+            <div class="kpi-top">
+              <span>当前在线设备</span>
+              <NIcon :size="16" class="text-primary"><Radio /></NIcon>
+            </div>
+            <div class="kpi-value">{{ data.totals.online }}</div>
+            <div class="kpi-sub">
+              心跳周期 {{ store.activeApp?.heartbeat_interval ?? 30 }}s · SQLite 持久会话
+            </div>
+          </NCard>
+        </NGridItem>
 
-        <div class="ui-kpi-cell">
-          <div class="flex items-center justify-between text-xs text-[var(--mx-ink-secondary)]">
-            <span>今日激活</span>
-            <Activity class="h-4 w-4 text-[var(--mx-ink-muted)]" />
-          </div>
-          <p class="font-mono text-[24px] font-semibold leading-none tracking-[-0.02em] text-[var(--mx-ink)]">
-            {{ data.totals.today_activations }}
-          </p>
-          <p class="truncate text-xs text-[var(--mx-ink-muted)]">有效使用中 {{ data.totals.active }} 张</p>
-        </div>
+        <NGridItem>
+          <NCard bordered class="kpi-card">
+            <div class="kpi-top">
+              <span>今日新增激活</span>
+              <NIcon :size="16" class="muted"><Activity /></NIcon>
+            </div>
+            <div class="kpi-value">{{ data.totals.today_activations }}</div>
+            <div class="kpi-sub">有效使用中 {{ data.totals.active }} 张</div>
+          </NCard>
+        </NGridItem>
 
-        <div class="ui-kpi-cell">
-          <div class="flex items-center justify-between text-xs text-[var(--mx-ink-secondary)]">
-            <span>卡密总数</span>
-            <KeyRound class="h-4 w-4 text-[var(--mx-ink-muted)]" />
-          </div>
-          <p class="font-mono text-[24px] font-semibold leading-none tracking-[-0.02em] text-[var(--mx-ink)]">
-            {{ data.totals.cards }}
-          </p>
-          <p class="truncate text-xs text-[var(--mx-ink-muted)]">未用 {{ data.totals.unused }} · 封禁 {{ data.totals.banned }}</p>
-        </div>
+        <NGridItem>
+          <NCard bordered class="kpi-card">
+            <div class="kpi-top">
+              <span>卡密总库存</span>
+              <NIcon :size="16" class="muted"><KeyRound /></NIcon>
+            </div>
+            <div class="kpi-value">{{ data.totals.cards }}</div>
+            <div class="kpi-sub">未用 {{ data.totals.unused }} · 封禁 {{ data.totals.banned }} · 代理 {{ data.totals.agents }}</div>
+          </NCard>
+        </NGridItem>
 
-        <div class="ui-kpi-cell">
-          <div class="flex items-center justify-between text-xs text-[var(--mx-ink-secondary)]">
-            <span>代理总数</span>
-            <Users class="h-4 w-4 text-[var(--mx-ink-muted)]" />
-          </div>
-          <p class="font-mono text-[24px] font-semibold leading-none tracking-[-0.02em] text-[var(--mx-ink)]">
-            {{ data.totals.agents }}
-          </p>
-          <p class="truncate text-xs text-[var(--mx-ink-muted)]">全平台 {{ data.totals.apps }} 个应用</p>
-        </div>
+        <NGridItem>
+          <NCard bordered class="kpi-card">
+            <div class="kpi-top">
+              <span>今日风控拦截</span>
+              <NIcon :size="16" :class="data.totals.risk_today > 0 ? 'text-danger' : 'muted'"><ShieldCheck /></NIcon>
+            </div>
+            <div class="kpi-value" :class="data.totals.risk_today > 0 ? 'text-danger' : ''">{{ data.totals.risk_today }}</div>
+            <div class="kpi-sub">
+              白名单模式：{{ store.activeApp?.integrity_mode === 'enforce' ? '严格拦截' : store.activeApp?.integrity_mode === 'log' ? '仅记录' : '未开启' }}
+            </div>
+          </NCard>
+        </NGridItem>
+      </NGrid>
 
-        <div class="ui-kpi-cell">
-          <div class="flex items-center justify-between text-xs text-[var(--mx-ink-secondary)]">
-            <span>今日风控</span>
-            <ShieldAlert
-              class="h-4 w-4"
-              :class="data.totals.risk_today > 0 ? 'text-[#BE123C] dark:text-[#FB7185]' : 'text-[var(--mx-ink-muted)]'"
+      <!-- 2. 16:8 影青 ECharts 图表双栏（等高 286px，贴合单屏） -->
+      <NGrid cols="1 l:24" responsive="screen" :x-gap="14" :y-gap="14" style="flex-shrink: 0;">
+        <NGridItem span="1 l:16">
+          <NCard title="近 7 日活跃趋势" bordered class="eq-card" style="height: 286px;">
+            <template #header-extra>
+              <span class="muted" style="font-size: 12px;">按日统计登录与激活</span>
+            </template>
+            <EChartBox :option="trendOption" height="206px" />
+          </NCard>
+        </NGridItem>
+
+        <NGridItem span="1 l:8">
+          <NCard title="卡密状态分布" bordered class="eq-card" style="height: 286px;">
+            <template #header-extra>
+              <span class="mono muted" style="font-size: 12px;">总计 {{ data.totals.cards }}</span>
+            </template>
+            <div class="donut-wrap">
+              <div class="donut-chart-area">
+                <EChartBox :option="donutOption" height="126px" />
+                <div class="donut-center">
+                  <div class="donut-total mono">{{ data.totals.cards }}</div>
+                  <div class="donut-label">卡密总量</div>
+                </div>
+              </div>
+              <div class="donut-legend">
+                <div v-for="item in statusLegend" :key="item.label" class="donut-legend-row">
+                  <span class="flex-row" style="gap: 7px;">
+                    <span class="legend-dot" :style="{ backgroundColor: item.color }" />
+                    <span class="text-secondary">{{ item.label }}</span>
+                  </span>
+                  <span class="mono">
+                    <strong>{{ item.value }}</strong>
+                    <span class="muted" style="margin-left: 4px; font-size: 11px;">({{ item.pct }}%)</span>
+                  </span>
+                </div>
+              </div>
+            </div>
+          </NCard>
+        </NGridItem>
+      </NGrid>
+
+      <!-- 3. 14:10 底部等高三段式卡片（撑满剩余一屏，卡片内部独立滚动） -->
+      <div class="dash-bottom-row">
+        <NCard title="最近操作记录" bordered class="eq-card" style="min-height: 0;">
+          <template #header-extra>
+            <NButton text size="small" type="primary" @click="router.push('/security')">
+              全部日志
+              <template #icon><NIcon :size="13"><ArrowRight /></NIcon></template>
+            </NButton>
+          </template>
+          <div style="flex: 1; min-height: 0; margin: -16px -18px; display: flex; flex-direction: column;">
+            <NDataTable
+              :columns="logColumns"
+              :data="data.recent_logs"
+              :bordered="false"
+              size="small"
+              flex-height
+              style="flex: 1; min-height: 0;"
             />
           </div>
-          <p
-            class="font-mono text-[24px] font-semibold leading-none tracking-[-0.02em]"
-            :class="data.totals.risk_today > 0 ? 'text-[#BE123C] dark:text-[#FB7185]' : 'text-[var(--mx-ink)]'"
-          >
-            {{ data.totals.risk_today }}
-          </p>
-          <p class="truncate text-xs text-[var(--mx-ink-muted)]">调试与黑名单拦截</p>
-        </div>
-      </div>
+          <template #footer>
+            <div class="flex-between" style="font-size: 12px;">
+              <span class="muted">全链路关键操作均写入 SQLite 审计日志</span>
+              <span class="mono muted">v{{ data.version }}</span>
+            </div>
+          </template>
+        </NCard>
 
-      <!-- Zone 3: 等高 8:4 Bento 栅格（48px 顶栏 + flex-1 主体 + 44px 底栏严格像素齐平） -->
-      <div class="grid items-stretch gap-4 lg:grid-cols-12">
-        <!-- 左侧 8 列：7 日趋势 + 状态占比 -->
-        <section class="ui-card flex flex-col lg:col-span-8">
-          <div class="ui-card-header">
-            <div class="min-w-0">
-              <h2 class="ui-card-title">近 7 日活跃趋势</h2>
-            </div>
-            <div class="flex items-center gap-4 text-xs text-[var(--mx-ink-secondary)]">
-              <span class="inline-flex items-center gap-1.5 whitespace-nowrap">
-                <span class="h-2 w-2 rounded-[2px] bg-[var(--mx-accent)]" /> 登录
-              </span>
-              <span class="inline-flex items-center gap-1.5 whitespace-nowrap">
-                <span class="h-2 w-2 rounded-[2px] bg-[#15803D] dark:bg-[#34D399]" /> 新增激活
-              </span>
-            </div>
-          </div>
-
-          <div class="ui-card-body flex flex-1 flex-col justify-between gap-5">
-            <div class="grid h-44 grid-cols-7 items-end gap-2 pt-2">
-              <div v-for="d in data.trend" :key="d.date" class="flex h-full flex-col items-center justify-end gap-2">
-                <div class="flex h-36 w-full items-end justify-center gap-1.5">
-                  <div
-                    class="w-3 rounded-t-[3px] bg-[var(--mx-accent)] transition-all duration-300"
-                    :style="{ height: `${Math.max(4, Math.round((d.logins / maxTrend) * 100))}%` }"
-                    :title="`${d.date} 登录 ${d.logins}`"
-                  />
-                  <div
-                    class="w-3 rounded-t-[3px] bg-[#15803D] transition-all duration-300 dark:bg-[#34D399]"
-                    :style="{ height: `${Math.max(4, Math.round((d.activations / maxTrend) * 100))}%` }"
-                    :title="`${d.date} 激活 ${d.activations}`"
-                  />
-                </div>
-                <span class="font-mono text-[11px] text-[var(--mx-ink-muted)]">{{ d.date }}</span>
-              </div>
-            </div>
-
-            <div v-if="statusSegments.length > 0" class="space-y-2">
-              <div class="flex h-1.5 overflow-hidden rounded-full bg-[var(--mx-rail)]">
-                <div
-                  v-for="s in statusSegments"
-                  :key="s.label"
-                  :class="s.cls"
-                  :style="{ width: `${(s.value / data.totals.cards) * 100}%` }"
-                />
-              </div>
-            </div>
-          </div>
-
-          <div class="ui-card-footer flex-wrap text-xs text-[var(--mx-ink-secondary)]">
-            <div v-if="statusSegments.length > 0" class="flex flex-wrap items-center gap-x-4 gap-y-1">
-              <span v-for="s in statusSegments" :key="s.label" class="inline-flex items-center gap-1.5 whitespace-nowrap">
-                <span class="h-1.5 w-1.5 rounded-full" :class="s.cls" />
-                <span>{{ s.label }}</span>
-                <strong class="font-mono font-medium text-[var(--mx-ink)]">{{ s.value }}</strong>
-              </span>
-            </div>
-            <span v-else class="text-[var(--mx-ink-muted)]">暂无卡密分布数据</span>
-            <span class="font-mono text-[11px] text-[var(--mx-ink-muted)]">总计 {{ data.totals.cards }} 张</span>
-          </div>
-        </section>
-
-        <!-- 右侧 4 列：C SDK 快速对接 -->
-        <section class="ui-card flex flex-col lg:col-span-4">
-          <div class="ui-card-header">
-            <div class="min-w-0">
-              <h2 class="ui-card-title truncate">C SDK 快速对接</h2>
-            </div>
-            <UiCopyBtn
+        <NCard title="C++ SDK 极简接入" bordered class="eq-card" style="min-height: 0;">
+          <template #header-extra>
+            <CopyBtn
               v-if="sdkSnippet"
               :text="sdkSnippet"
-              label="复制代码"
-              toast="已复制 C SDK 配置代码"
-              variant="secondary"
-              size="sm"
+              button-text="复制代码"
+              label="已复制 C SDK 配置代码"
+              size="small"
+              secondary
             />
+          </template>
+          <div style="flex: 1; min-height: 0; display: flex; flex-direction: column;">
+            <pre v-if="sdkSnippet" class="code-box" style="margin: 0; flex: 1; overflow: auto;">{{ sdkSnippet }}</pre>
+            <NEmpty v-else size="small" description="选择应用后自动生成对接配置" />
           </div>
-
-          <div class="ui-card-body flex flex-1 flex-col justify-between">
-            <pre
-              v-if="sdkSnippet"
-              class="flex-1 overflow-x-auto rounded-[8px] border border-white/10 bg-[#0F1115] p-3.5 font-mono text-[11px] leading-[1.65] text-[#E5E7EB]"
-            >{{ sdkSnippet }}</pre>
-            <div v-else class="flex flex-1 items-center justify-center text-xs text-[var(--mx-ink-muted)]">
-              选择应用后自动生成对接代码
+          <template #footer>
+            <div class="flex-between">
+              <CopyBtn
+                v-if="store.activeApp"
+                :text="store.activeApp.sign_pub"
+                button-text="复制验签公钥"
+                label="已复制 ECDSA P-256 公钥"
+                size="small"
+                secondary
+              />
+              <span v-else class="muted" style="font-size: 12px;">ECDSA P-256</span>
+              <NButton text size="small" type="primary" @click="router.push('/cloud')">
+                云端配置
+                <template #icon><NIcon :size="13"><ArrowRight /></NIcon></template>
+              </NButton>
             </div>
-          </div>
-
-          <div class="ui-card-footer text-xs">
-            <UiCopyBtn
-              v-if="store.activeApp"
-              :text="store.activeApp.sign_pub"
-              label="复制验签公钥"
-              toast="已复制应用 ECDSA P-256 公钥"
-              variant="secondary"
-              size="sm"
-            />
-            <span v-else class="font-mono text-[11px] text-[var(--mx-ink-muted)]">{{ store.brandName }} v{{ data.version }}</span>
-            <RouterLink to="/cloud" class="inline-flex items-center gap-1 font-medium text-[var(--mx-accent)] hover:underline whitespace-nowrap">
-              云端配置 <ArrowRight class="h-3.5 w-3.5" />
-            </RouterLink>
-          </div>
-        </section>
+          </template>
+        </NCard>
       </div>
-
-      <!-- Zone 4: 最近审计记录（40/46px 标准数据表） -->
-      <section class="ui-card overflow-hidden">
-        <div class="ui-card-header">
-          <h2 class="ui-card-title">最近审计记录</h2>
-          <RouterLink to="/security" class="inline-flex items-center gap-1 text-xs font-medium text-[var(--mx-accent)] hover:underline">
-            查看全部日志 <ArrowRight class="h-3.5 w-3.5" />
-          </RouterLink>
-        </div>
-
-        <UiEmpty v-if="data.recent_logs.length === 0" title="暂无活动记录" />
-        <div v-else class="overflow-x-auto">
-          <table class="ui-table">
-            <thead>
-              <tr>
-                <th>操作类型</th>
-                <th>关联应用</th>
-                <th>卡密 / 目标</th>
-                <th>操作者 / 来源 IP</th>
-                <th class="text-right">时间</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="l in data.recent_logs" :key="l.id">
-                <td class="whitespace-nowrap">
-                  <UiBadge :tone="actionTone(l.action)">{{ l.action }}</UiBadge>
-                </td>
-                <td class="whitespace-nowrap font-mono text-xs text-[var(--mx-ink-secondary)]">{{ l.app_id || '全局' }}</td>
-                <td class="whitespace-nowrap font-mono text-xs">{{ l.card_key || '—' }}</td>
-                <td class="whitespace-nowrap text-xs text-[var(--mx-ink-secondary)]">
-                  <span>{{ l.operator_name || '客户端' }}</span>
-                  <span v-if="l.ip" class="ml-2 font-mono text-[var(--mx-ink-muted)]">{{ l.ip }}</span>
-                </td>
-                <td class="whitespace-nowrap text-right font-mono text-xs text-[var(--mx-ink-muted)]">{{ fmtTime(l.created_at) }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
     </template>
-  </div>
+  </NScrollbar>
 </template>
+
+<style scoped>
+.donut-wrap {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.donut-chart-area {
+  position: relative;
+  height: 126px;
+}
+
+.dash-bottom-row {
+  flex: 1;
+  min-height: 220px;
+  display: grid;
+  grid-template-columns: 14fr 10fr;
+  gap: 14px;
+}
+
+@media (max-width: 1024px) {
+  .dash-bottom-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+.donut-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.donut-total {
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--yq-ink);
+  line-height: 1.1;
+}
+
+.donut-label {
+  font-size: 11.5px;
+  color: var(--yq-ink-3);
+  margin-top: 2px;
+}
+
+.donut-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12.5px;
+}
+
+.donut-legend-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.legend-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+</style>
