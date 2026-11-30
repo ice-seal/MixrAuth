@@ -55,7 +55,7 @@ async function finishInstall() {
     markSystemInstalled();
     result.value = { demo: res.demo };
     step.value = 2;
-    notify.success('MixrAuth 安装完成');
+    notify.success(`${store.brandName} 安装完成`);
   } catch (e: any) {
     notify.error(e.message || '安装失败');
   } finally {
@@ -77,8 +77,8 @@ async function enterDashboard() {
         <div class="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-zinc-900 text-white shadow-sm dark:bg-zinc-100 dark:text-zinc-900">
           <Shield class="h-5 w-5" />
         </div>
-        <h1 class="mt-3 text-xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">MixrAuth 首次安装</h1>
-        <p class="mt-1 text-sm text-zinc-500">MixrNet 云端软件授权平台 · 初始化管理员账号即可开始使用</p>
+        <h1 class="mt-3 text-xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">{{ store.brandName }} 首次安装</h1>
+        <p class="mt-1 text-sm text-zinc-500">云端软件授权平台 · 初始化管理员账号即可开始使用</p>
       </div>
 
       <!-- 极简 2 步指示 -->

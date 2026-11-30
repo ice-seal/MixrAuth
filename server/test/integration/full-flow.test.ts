@@ -104,17 +104,22 @@ describe('MixrAuth 全链路集成测试', () => {
 
   it('2. 系统设置直写 SQLite 实时生效 + 单库快照热备', async () => {
     const s0 = await app.inject({ method: 'GET', url: '/admin/api/settings', headers: { authorization: `Bearer ${adminToken}` } });
+    assert.equal(s0.json().data.brand_name, 'MixrAuth');
     assert.equal(s0.json().data.site_url, 'https://auth.mixrnet.com');
 
     const s1 = await app.inject({
       method: 'PUT',
       url: '/admin/api/settings',
       headers: { authorization: `Bearer ${adminToken}` },
-      payload: { login_captcha: 'off', log_retention_days: 45 },
+      payload: { brand_name: 'NovaAuth', login_captcha: 'off', log_retention_days: 45 },
     });
     assert.equal(s1.statusCode, 200);
+    assert.equal(s1.json().data.brand_name, 'NovaAuth');
     assert.equal(s1.json().data.login_captcha, 'off');
     assert.equal(s1.json().data.log_retention_days, 45);
+
+    const pubStatus = await app.inject({ method: 'GET', url: '/install/api/status' });
+    assert.equal(pubStatus.json().data.brand_name, 'NovaAuth');
 
     const cap = await app.inject({ method: 'GET', url: '/admin/api/captcha' });
     assert.equal(cap.json().data.mode, 'off');

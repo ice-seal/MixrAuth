@@ -10,6 +10,7 @@ const saving = ref(false);
 const backingUp = ref(false);
 
 const form = reactive({
+  brand_name: 'MixrAuth',
   site_url: '',
   login_captcha: 'auto' as 'off' | 'auto' | 'always',
   log_retention_days: 30,
@@ -21,14 +22,17 @@ const pwd = reactive({ old_password: '', new_password: '', confirm: '' });
 onMounted(async () => {
   const s = await adminApi.get<typeof form>('/settings');
   Object.assign(form, s);
+  store.setBrandName(s.brand_name);
 });
 
 async function saveSettings() {
+  if (!form.brand_name.trim()) return notify.error('品牌名称不能为空');
   saving.value = true;
   try {
     const next = await adminApi.put<typeof form>('/settings', form);
     Object.assign(form, next);
     store.siteUrl = next.site_url;
+    store.setBrandName(next.brand_name);
     notify.success('设置已保存并实时生效（无需重启服务）');
   } catch (e: any) {
     notify.error(e.message);
@@ -72,10 +76,23 @@ async function changePassword() {
     <!-- 基础系统设置 -->
     <form class="ui-card space-y-4 p-5" @submit.prevent="saveSettings">
       <h2 class="text-sm font-semibold">常规配置</h2>
-      <div>
-        <label class="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-400">站点访问域名</label>
-        <input v-model="form.site_url" class="ui-input" placeholder="如 https://auth.mixrnet.com（用于自动生成 SDK 接入地址）" :disabled="!store.isSuper" />
-        <p class="mt-1 text-[11px] text-zinc-400">反向代理与 Cloudflare 真实 IP 识别已内置自动生效，只需在此填写对外访问域名即可。</p>
+      <div class="grid gap-4 sm:grid-cols-2">
+        <div>
+          <label class="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-400">品牌名称</label>
+          <input
+            v-model="form.brand_name"
+            class="ui-input"
+            maxlength="40"
+            placeholder="如 MixrAuth"
+            :disabled="!store.isSuper"
+          />
+          <p class="mt-1 text-[11px] text-zinc-400">显示在管理后台、代理端、登录页与浏览器标签标题。</p>
+        </div>
+        <div>
+          <label class="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-400">站点访问域名</label>
+          <input v-model="form.site_url" class="ui-input" placeholder="如 https://auth.mixrnet.com" :disabled="!store.isSuper" />
+          <p class="mt-1 text-[11px] text-zinc-400">用于自动生成 SDK 接入地址；反代与 Cloudflare IP 识别已内置。</p>
+        </div>
       </div>
 
       <div>

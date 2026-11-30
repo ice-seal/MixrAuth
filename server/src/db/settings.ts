@@ -8,6 +8,7 @@ import { normalizeSiteUrl } from '../errors.js';
 export type CaptchaMode = 'off' | 'auto' | 'always';
 
 export interface SystemSettings {
+  brand_name: string;
   site_url: string;
   login_captcha: CaptchaMode;
   log_retention_days: number;
@@ -15,6 +16,7 @@ export interface SystemSettings {
 }
 
 const DEFAULTS: SystemSettings = {
+  brand_name: 'MixrAuth',
   site_url: '',
   login_captcha: 'auto',
   log_retention_days: 30,
@@ -39,7 +41,9 @@ export function getSystemSettings(): SystemSettings {
   const login_captcha: CaptchaMode = cap === 'off' || cap === 'always' || cap === 'auto' ? cap : DEFAULTS.login_captcha;
   const days = Number(m.get('log_retention_days'));
   const opDays = Number(m.get('log_retention_op_days'));
+  const brand = (m.get('brand_name') ?? '').trim();
   cache = {
+    brand_name: brand || DEFAULTS.brand_name,
     site_url: m.get('site_url') ?? DEFAULTS.site_url,
     login_captcha,
     log_retention_days: Number.isFinite(days) && days >= 0 ? Math.floor(days) : DEFAULTS.log_retention_days,
@@ -59,6 +63,7 @@ export function updateSystemSettings(patch: Partial<SystemSettings>): SystemSett
       now,
     );
   };
+  if (patch.brand_name !== undefined) upsert('brand_name', patch.brand_name.trim() || DEFAULTS.brand_name);
   if (patch.site_url !== undefined) upsert('site_url', normalizeSiteUrl(patch.site_url));
   if (patch.login_captcha !== undefined) upsert('login_captcha', patch.login_captcha);
   if (patch.log_retention_days !== undefined) upsert('log_retention_days', String(Math.max(0, Math.floor(patch.log_retention_days))));

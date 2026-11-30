@@ -77,10 +77,12 @@ const router = createRouter({
 });
 
 router.beforeEach(async (to) => {
+  const store = useAppStore();
   if (!installChecked) {
     try {
-      const st = await installApi.get<{ installed: boolean }>('/status');
+      const st = await installApi.get<{ installed: boolean; brand_name?: string }>('/status');
       isSystemInstalled = st.installed;
+      if (st.brand_name) store.setBrandName(st.brand_name);
       installChecked = true;
     } catch {
       isSystemInstalled = true;
@@ -93,7 +95,6 @@ router.beforeEach(async (to) => {
   }
   if (to.path === '/install') return '/login';
 
-  const store = useAppStore();
   if (to.meta.realm === 'admin') {
     if (!getToken('admin')) return '/login';
     if (!store.admin) {
@@ -108,6 +109,10 @@ router.beforeEach(async (to) => {
     }
   }
   return true;
+});
+
+router.afterEach((to) => {
+  useAppStore().syncTitle(to.path);
 });
 
 export default router;

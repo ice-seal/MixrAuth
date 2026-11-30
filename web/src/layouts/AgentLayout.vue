@@ -48,11 +48,11 @@ function logout() {
       :class="mobileNavOpen ? 'translate-x-0' : '-translate-x-full'"
     >
       <div class="flex h-14 items-center justify-between border-b border-zinc-100 px-4 dark:border-zinc-900">
-        <div class="flex items-center gap-2.5">
-          <div class="flex h-7 w-7 items-center justify-center rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900">
+        <div class="flex min-w-0 items-center gap-2.5">
+          <div class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900">
             <Shield class="h-4 w-4" />
           </div>
-          <span class="text-sm font-semibold">MixrAuth 代理端</span>
+          <span class="truncate text-sm font-semibold">{{ store.brandName }} 代理端</span>
         </div>
         <button class="rounded-lg p-1 text-zinc-400 lg:hidden" @click="mobileNavOpen = false">
           <X class="h-4 w-4" />

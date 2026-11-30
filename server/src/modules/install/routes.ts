@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { config } from '../../config.js';
 import { run, transaction } from '../../db/index.js';
 import { isInstalled } from '../../db/schema.js';
-import { updateSystemSettings } from '../../db/settings.js';
+import { getSystemSettings, updateSystemSettings } from '../../db/settings.js';
 import { addLog } from '../../core/audit.js';
 import { hashPassword, signJwt } from '../../crypto/index.js';
 import { ApiError, E } from '../../errors.js';
@@ -46,6 +46,7 @@ export function registerInstallRoutes(app: FastifyInstance): void {
     return ok(reply, {
       installed: isInstalled(),
       version: config.version,
+      brand_name: getSystemSettings().brand_name,
     });
   });
 

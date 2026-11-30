@@ -197,7 +197,7 @@ const sdkSnippet = computed(() => {
           >{{ sdkSnippet }}</pre>
         </div>
         <div class="mt-4 flex items-center justify-between border-t border-zinc-100 pt-3 text-xs text-zinc-500 dark:border-zinc-800/80">
-          <span>MixrAuth v{{ data.version }} · by MixrNet</span>
+          <span>{{ store.brandName }} v{{ data.version }}</span>
           <RouterLink to="/apps" class="font-medium text-zinc-900 hover:underline dark:text-zinc-200">管理应用与密钥轮换 →</RouterLink>
         </div>
       </div>

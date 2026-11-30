@@ -41,6 +41,7 @@ const blacklistSchema = z.object({
 });
 
 const settingsSchema = z.object({
+  brand_name: z.string().trim().min(1, '品牌名不能为空').max(40, '品牌名最多 40 个字符').optional(),
   site_url: z.string().max(256).optional(),
   login_captcha: z.enum(['off', 'auto', 'always']).optional(),
   log_retention_days: z.number().int().min(0).max(3650).optional(),

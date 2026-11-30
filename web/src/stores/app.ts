@@ -57,6 +57,20 @@ export const useAppStore = defineStore('app', () => {
   const apps = ref<AppItem[]>([]);
   const activeAppId = ref<string>(localStorage.getItem('mixrauth_active_app') || '');
   const siteUrl = ref<string>('');
+  const brandName = ref<string>(localStorage.getItem('mixrauth_brand') || 'MixrAuth');
+
+  function syncTitle(path?: string) {
+    const p = path ?? window.location.pathname;
+    document.title = p.startsWith('/agent') ? `${brandName.value} · 代理端` : brandName.value;
+  }
+
+  function setBrandName(name?: string) {
+    const clean = (name || '').trim() || 'MixrAuth';
+    brandName.value = clean;
+    localStorage.setItem('mixrauth_brand', clean);
+    syncTitle();
+  }
+  syncTitle();
 
   function applyTheme(isDark: boolean) {
     dark.value = isDark;
@@ -99,8 +113,9 @@ export const useAppStore = defineStore('app', () => {
 
   async function loadSiteUrl() {
     try {
-      const s = await adminApi.get<{ site_url: string }>('/settings');
+      const s = await adminApi.get<{ site_url: string; brand_name?: string }>('/settings');
       siteUrl.value = s.site_url || '';
+      if (s.brand_name) setBrandName(s.brand_name);
     } catch {
       /* ignore */
     }
@@ -137,6 +152,9 @@ export const useAppStore = defineStore('app', () => {
     activeAppId,
     activeApp,
     siteUrl,
+    brandName,
+    setBrandName,
+    syncTitle,
     canWrite,
     isSuper,
     setActiveApp,

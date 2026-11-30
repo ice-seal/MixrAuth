@@ -59,8 +59,8 @@ onMounted(() => loadCaptcha(false));
         <div class="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900">
           <Shield class="h-5 w-5" />
         </div>
-        <h1 class="mt-3 text-xl font-semibold tracking-tight">MixrAuth 管理后台</h1>
-        <p class="mt-1 text-xs text-zinc-500">MixrNet 软件授权与云端验证控制台</p>
+        <h1 class="mt-3 text-xl font-semibold tracking-tight">{{ store.brandName }} 管理后台</h1>
+        <p class="mt-1 text-xs text-zinc-500">软件授权与云端验证控制台</p>
       </div>
 
       <form class="ui-card space-y-4 p-6" @submit.prevent="submit">

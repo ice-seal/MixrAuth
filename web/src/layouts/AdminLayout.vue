@@ -67,14 +67,11 @@ function logout() {
     >
       <!-- 品牌头 -->
       <div class="flex h-14 items-center justify-between border-b border-zinc-100 px-4 dark:border-zinc-900">
-        <div class="flex items-center gap-2.5">
-          <div class="flex h-7 w-7 items-center justify-center rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900">
+        <div class="flex min-w-0 items-center gap-2.5">
+          <div class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900">
             <Shield class="h-4 w-4" />
           </div>
-          <div class="flex items-baseline gap-1.5">
-            <span class="text-sm font-semibold tracking-tight">MixrAuth</span>
-            <span class="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">MixrNet</span>
-          </div>
+          <span class="truncate text-sm font-semibold tracking-tight">{{ store.brandName }}</span>
         </div>
         <button class="rounded-lg p-1 text-zinc-400 lg:hidden" @click="mobileNavOpen = false">
           <X class="h-4 w-4" />
