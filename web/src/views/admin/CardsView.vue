@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue';
-import { Plus, Upload, Download, Copy, Search, Eye, Trash2, Unlink, Lock } from 'lucide-vue-next';
+import { Plus, Upload, Download, Copy, Search, Eye, Trash2, Unlink, Lock, Ban, ShieldCheck, Snowflake, Sun, Clock, Coins } from 'lucide-vue-next';
 import { adminApi } from '@/lib/http';
 import { CARD_STATUS_META, copyText, fmtDuration, fmtTime } from '@/lib/format';
 import { useAppStore } from '@/stores/app';
@@ -121,12 +121,12 @@ async function doImport() {
   }
 }
 
-// 批量操作
-async function runBatch(action: string, extra: Record<string, unknown> = {}) {
-  if (selected.value.length === 0) return;
+// 通用单卡 / 批量操作
+async function execCardAction(ids: number[], action: string, extra: Record<string, unknown> = {}, refreshDetailId?: number) {
+  if (ids.length === 0) return;
   if (action === 'delete') {
     const ok = await confirmAction({
-      title: `删除 ${selected.value.length} 张卡密`,
+      title: ids.length > 1 ? `删除 ${ids.length} 张卡密` : '删除此卡密',
       message: '删除后不可恢复，在线设备也将被踢下线。',
       confirmText: '确认删除',
       danger: true,
@@ -135,28 +135,89 @@ async function runBatch(action: string, extra: Record<string, unknown> = {}) {
   }
   try {
     const res = await adminApi.post<{ affected: number }>('/cards/batch', {
-      ids: selected.value,
+      ids,
       action,
       ...extra,
     });
-    notify.success(`批量操作完成，影响 ${res.affected} 张卡密`);
+    const labelMap: Record<string, string> = {
+      ban: '已封禁',
+      unban: '已解封',
+      freeze: '已冻结',
+      unfreeze: '已解冻',
+      unbind_all: '已解绑设备',
+      add_time: '补时/扣时完成',
+      add_points: '增减点数完成',
+      delete: '已删除',
+    };
+    const label = labelMap[action] || '操作完成';
+    notify.success(ids.length > 1 ? `${label}，影响 ${res.affected} 张卡密` : label);
+    if (action === 'delete' && refreshDetailId && detail.value?.id === refreshDetailId) {
+      detail.value = null;
+    } else if (refreshDetailId && detail.value?.id === refreshDetailId) {
+      await openDetail(refreshDetailId);
+    }
     await load();
   } catch (e: any) {
     notify.error(e.message);
   }
 }
 
-// 补时/加点小弹窗
+async function runBatch(action: string, extra: Record<string, unknown> = {}) {
+  await execCardAction(selected.value, action, extra);
+}
+
+// 封禁弹窗（单卡 & 批量通用）
+const banTargetIds = ref<number[]>([]);
+const banTargetDetailId = ref<number | undefined>(undefined);
+const banForm = reactive({ hours: 0, reason: '', freeze: false });
+
+function openBanModal(ids: number[], detailId?: number) {
+  banTargetIds.value = [...ids];
+  banTargetDetailId.value = detailId;
+  banForm.hours = 0;
+  banForm.reason = '';
+  banForm.freeze = false;
+}
+
+async function submitBan() {
+  const ids = banTargetIds.value;
+  const detailId = banTargetDetailId.value;
+  banTargetIds.value = [];
+  await execCardAction(
+    ids,
+    'ban',
+    {
+      ban_hours: banForm.hours > 0 ? banForm.hours : 0,
+      ban_reason: banForm.reason.trim(),
+      ban_freeze: banForm.freeze,
+    },
+    detailId,
+  );
+}
+
+// 补时/加点小弹窗（单卡 & 批量通用）
 const adjustOpen = ref<'time' | 'points' | null>(null);
+const adjustTargetIds = ref<number[]>([]);
+const adjustTargetDetailId = ref<number | undefined>(undefined);
 const adjustVal = ref(24);
 
+function openAdjust(mode: 'time' | 'points', ids: number[], detailId?: number) {
+  adjustTargetIds.value = [...ids];
+  adjustTargetDetailId.value = detailId;
+  adjustVal.value = mode === 'time' ? 24 : 50;
+  adjustOpen.value = mode;
+}
+
 async function submitAdjust() {
-  if (adjustOpen.value === 'time') {
-    await runBatch('add_time', { delta_seconds: Math.round(adjustVal.value * 3600) });
-  } else if (adjustOpen.value === 'points') {
-    await runBatch('add_points', { delta_points: Math.round(adjustVal.value) });
-  }
+  const mode = adjustOpen.value;
+  const ids = adjustTargetIds.value;
+  const detailId = adjustTargetDetailId.value;
   adjustOpen.value = null;
+  if (mode === 'time') {
+    await execCardAction(ids, 'add_time', { delta_seconds: Math.round(adjustVal.value * 3600) }, detailId);
+  } else if (mode === 'points') {
+    await execCardAction(ids, 'add_points', { delta_points: Math.round(adjustVal.value) }, detailId);
+  }
 }
 
 // 卡密详情弹窗（含绑定设备解绑/换绑 + 云端 KV）
@@ -274,12 +335,12 @@ async function exportCards(format: 'csv' | 'txt') {
     >
       <span class="font-medium">已选 {{ selected.length }} 张</span>
       <span class="h-3.5 w-px bg-white/20" />
-      <button class="rounded px-2 py-1 hover:bg-white/10 cursor-pointer" @click="adjustVal = 24; adjustOpen = 'time'">补时</button>
-      <button class="rounded px-2 py-1 hover:bg-white/10 cursor-pointer" @click="adjustVal = 50; adjustOpen = 'points'">加点</button>
+      <button class="rounded px-2 py-1 hover:bg-white/10 cursor-pointer" @click="openAdjust('time', selected)">补时</button>
+      <button class="rounded px-2 py-1 hover:bg-white/10 cursor-pointer" @click="openAdjust('points', selected)">加点</button>
       <button class="rounded px-2 py-1 hover:bg-white/10 cursor-pointer" @click="runBatch('unbind_all')">解绑设备</button>
       <button class="rounded px-2 py-1 hover:bg-white/10 cursor-pointer" @click="runBatch('freeze')">冻结</button>
       <button class="rounded px-2 py-1 hover:bg-white/10 cursor-pointer" @click="runBatch('unfreeze')">解冻</button>
-      <button class="rounded px-2 py-1 hover:bg-white/10 cursor-pointer" @click="runBatch('ban', { ban_reason: '后台批量封禁' })">封禁</button>
+      <button class="rounded px-2 py-1 hover:bg-white/10 cursor-pointer" @click="openBanModal(selected)">封禁</button>
       <button class="rounded px-2 py-1 hover:bg-white/10 cursor-pointer" @click="runBatch('unban')">解封</button>
       <button class="ml-auto rounded px-2 py-1 text-rose-300 hover:bg-rose-500/20 cursor-pointer" @click="runBatch('delete')">删除</button>
     </div>
@@ -335,10 +396,40 @@ async function exportCards(format: 'csv' | 'txt') {
                 <span v-if="c.owner_name" class="mr-1 rounded bg-zinc-100 px-1 py-0.5 text-[10px] dark:bg-zinc-800">{{ c.owner_name }}</span>
                 {{ c.note || '—' }}
               </td>
-              <td class="px-3 py-2.5 text-right">
-                <button class="ui-btn ui-btn-ghost !px-2 !py-1 text-xs" @click="openDetail(c.id)">
-                  <Eye class="h-3.5 w-3.5" /> 详情
-                </button>
+              <td class="px-3 py-2.5 text-right whitespace-nowrap">
+                <div class="inline-flex items-center justify-end gap-0.5">
+                  <button
+                    v-if="store.canWrite && c.display_status !== 'banned'"
+                    class="ui-btn ui-btn-ghost !px-2 !py-1 text-xs"
+                    :title="c.frozen_by ? '解冻并自动补回冻结期间时长' : '冻结此卡密（暂停计时）'"
+                    @click="execCardAction([c.id], c.frozen_by ? 'unfreeze' : 'freeze')"
+                  >
+                    <Sun v-if="c.frozen_by" class="h-3.5 w-3.5 text-amber-500" />
+                    <Snowflake v-else class="h-3.5 w-3.5 text-sky-500" />
+                    {{ c.frozen_by ? '解冻' : '冻结' }}
+                  </button>
+                  <button
+                    v-if="store.canWrite"
+                    class="ui-btn ui-btn-ghost !px-2 !py-1 text-xs"
+                    :class="c.status === 'banned' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'"
+                    @click="c.status === 'banned' ? execCardAction([c.id], 'unban') : openBanModal([c.id])"
+                  >
+                    <ShieldCheck v-if="c.status === 'banned'" class="h-3.5 w-3.5" />
+                    <Ban v-else class="h-3.5 w-3.5" />
+                    {{ c.status === 'banned' ? '解封' : '封禁' }}
+                  </button>
+                  <button class="ui-btn ui-btn-ghost !px-2 !py-1 text-xs" @click="openDetail(c.id)">
+                    <Eye class="h-3.5 w-3.5" /> 详情
+                  </button>
+                  <button
+                    v-if="store.canWrite"
+                    class="ui-btn ui-btn-ghost !px-1.5 !py-1 text-xs text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400"
+                    title="删除卡密"
+                    @click="execCardAction([c.id], 'delete')"
+                  >
+                    <Trash2 class="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </td>
             </tr>
           </tbody>
@@ -413,7 +504,12 @@ async function exportCards(format: 'csv' | 'txt') {
     </UiModal>
 
     <!-- 补时/加点弹窗 -->
-    <UiModal :open="!!adjustOpen" :title="adjustOpen === 'time' ? '批量补时/扣时' : '批量增减点数'" size="sm" @close="adjustOpen = null">
+    <UiModal
+      :open="!!adjustOpen"
+      :title="adjustOpen === 'time' ? (adjustTargetIds.length > 1 ? '批量补时/扣时' : '补时/扣时') : (adjustTargetIds.length > 1 ? '批量增减点数' : '增减点数')"
+      size="sm"
+      @close="adjustOpen = null"
+    >
       <div>
         <label class="mb-1 block text-xs text-zinc-500">
           {{ adjustOpen === 'time' ? '变更小时数（正数加时，负数扣时）' : '变更点数（正数增加，负数扣减）' }}
@@ -426,6 +522,33 @@ async function exportCards(format: 'csv' | 'txt') {
       </template>
     </UiModal>
 
+    <!-- 封禁弹窗 -->
+    <UiModal
+      :open="banTargetIds.length > 0"
+      :title="banTargetIds.length > 1 ? `封禁 ${banTargetIds.length} 张卡密` : '封禁卡密'"
+      size="sm"
+      @close="banTargetIds = []"
+    >
+      <div class="space-y-3">
+        <div>
+          <label class="mb-1 block text-xs text-zinc-500">封禁时长（小时，填 0 为永久封禁）</label>
+          <input v-model.number="banForm.hours" type="number" min="0" max="87600" class="ui-input font-mono" />
+        </div>
+        <div>
+          <label class="mb-1 block text-xs text-zinc-500">封禁原因（可选，将返回给客户端）</label>
+          <input v-model="banForm.reason" class="ui-input text-xs" placeholder="如：违规共享卡密" />
+        </div>
+        <label class="flex cursor-pointer items-center gap-2 text-xs text-zinc-600 dark:text-zinc-400">
+          <input v-model="banForm.freeze" type="checkbox" class="accent-zinc-900 dark:accent-zinc-100" />
+          封禁期间暂停倒计时（解封后自动补回时长）
+        </label>
+      </div>
+      <template #footer>
+        <button class="ui-btn ui-btn-secondary" @click="banTargetIds = []">取消</button>
+        <button class="ui-btn ui-btn-danger" @click="submitBan">确认封禁</button>
+      </template>
+    </UiModal>
+
     <!-- 卡密详情弹窗 -->
     <UiModal :open="!!detail" :title="`卡密详情 · ${detail?.card_key}`" size="lg" @close="detail = null">
       <div v-if="detail" class="space-y-5 text-xs">
@@ -434,6 +557,45 @@ async function exportCards(format: 'csv' | 'txt') {
           <div><p class="text-zinc-400">状态</p><p class="mt-0.5"><UiBadge :tone="CARD_STATUS_META[detail.display_status]?.tone">{{ CARD_STATUS_META[detail.display_status]?.label }}</UiBadge></p></div>
           <div><p class="text-zinc-400">到期时间</p><p class="mt-0.5 font-mono">{{ fmtTime(detail.expire_at) }}</p></div>
           <div><p class="text-zinc-400">解绑情况</p><p class="mt-0.5 font-mono">{{ detail.unbind_count }}/{{ detail.max_unbinds < 0 ? '∞' : detail.max_unbinds }} (免费余{{ detail.free_unbinds_left }})</p></div>
+        </div>
+
+        <div v-if="detail.ban_reason" class="rounded-lg border border-rose-200 bg-rose-50/70 px-3.5 py-2 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-300">
+          封禁原因：{{ detail.ban_reason }}
+          <span v-if="detail.ban_until" class="ml-2 font-mono">（截止 {{ fmtTime(detail.ban_until) }}）</span>
+        </div>
+
+        <!-- 快捷单卡操作 -->
+        <div v-if="store.canWrite" class="flex flex-wrap items-center gap-2">
+          <button class="ui-btn ui-btn-secondary !px-2.5 !py-1.5 text-xs" @click="openAdjust('time', [detail.id], detail.id)">
+            <Clock class="h-3.5 w-3.5" /> 补时/扣时
+          </button>
+          <button class="ui-btn ui-btn-secondary !px-2.5 !py-1.5 text-xs" @click="openAdjust('points', [detail.id], detail.id)">
+            <Coins class="h-3.5 w-3.5" /> 增减点数
+          </button>
+          <button
+            v-if="detail.status !== 'banned'"
+            class="ui-btn ui-btn-secondary !px-2.5 !py-1.5 text-xs"
+            @click="execCardAction([detail.id], detail.frozen_by ? 'unfreeze' : 'freeze', {}, detail.id)"
+          >
+            <Sun v-if="detail.frozen_by" class="h-3.5 w-3.5 text-amber-500" />
+            <Snowflake v-else class="h-3.5 w-3.5 text-sky-500" />
+            {{ detail.frozen_by ? '解冻' : '冻结' }}
+          </button>
+          <button
+            class="ui-btn ui-btn-secondary !px-2.5 !py-1.5 text-xs"
+            :class="detail.status === 'banned' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'"
+            @click="detail.status === 'banned' ? execCardAction([detail.id], 'unban', {}, detail.id) : openBanModal([detail.id], detail.id)"
+          >
+            <ShieldCheck v-if="detail.status === 'banned'" class="h-3.5 w-3.5" />
+            <Ban v-else class="h-3.5 w-3.5" />
+            {{ detail.status === 'banned' ? '解封' : '封禁' }}
+          </button>
+          <button
+            class="ui-btn ui-btn-ghost !ml-auto !px-2.5 !py-1.5 text-xs text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
+            @click="execCardAction([detail.id], 'delete', {}, detail.id)"
+          >
+            <Trash2 class="h-3.5 w-3.5" /> 删除卡密
+          </button>
         </div>
 
         <!-- 绑定设备 -->
