@@ -19,6 +19,7 @@ import {
 } from '../../core/audit.js';
 import { compareVersion, denyCode } from '../../core/card-state.js';
 import { one, run } from '../../db/index.js';
+import { getSystemSettings } from '../../db/settings.js';
 import type { AppRow, CardRow, SessionRow, TrialRow } from '../../db/types.js';
 import { signResponse } from '../../crypto/index.js';
 import { ApiError, E, EMSG } from '../../errors.js';
@@ -101,6 +102,11 @@ function requireActiveCardForSession(app: AppRow, session: SessionRow): CardRow 
 }
 
 // ---------- Zod 参数校验 ----------
+
+const initBody = z.object({
+  version: z.string().trim().max(32).optional(),
+  hwid: z.string().trim().max(128).optional(),
+});
 
 const loginBody = z.object({
   card_key: z.string().trim().min(1, '请输入卡密').max(128),
@@ -216,6 +222,41 @@ export function registerClientRoutes(fastify: FastifyInstance): void {
       }
     });
   }
+
+  // 0. 无状态应用初始化（按 X-App-Id 拉取该应用的公共策略、心跳间隔、解绑扣时、试用开关、更新与公告）
+  signedPost('/api/v1/init', { auth: false }, ({ req, app }) => {
+    const b = parseOr400(initBody, req.body ?? {});
+    if (b.hwid && isBlacklisted(app.app_id, 'hwid', b.hwid)) {
+      throw new ApiError(E.BLACKLISTED);
+    }
+    const hasUpdate = !!b.version && !!app.latest_version && compareVersion(b.version, app.latest_version) < 0;
+    return {
+      brand_name: getSystemSettings().brand_name,
+      app_id: app.app_id,
+      app_name: app.name,
+      status: app.status,
+      maintenance_msg: app.maintenance_msg,
+      frozen: app.frozen_at !== null,
+      heartbeat_interval: app.heartbeat_interval,
+      allow_multi_login: Boolean(app.allow_multi_login),
+      max_unbinds: app.max_unbinds,
+      unbind_deduct_hours: app.unbind_deduct_hours,
+      trial_enabled: Boolean(app.trial_enabled),
+      trial_seconds: app.trial_seconds,
+      integrity_mode: app.integrity_mode,
+      update: {
+        latest_version: app.latest_version,
+        min_version: app.min_version,
+        force_update: Boolean(app.force_update),
+        update_url: app.update_url,
+        update_notes: app.update_notes,
+        update_md5: app.update_md5,
+        has_update: hasUpdate,
+      },
+      announcements: getActiveAnnouncements(app.app_id),
+      server_time: Date.now(),
+    };
+  });
 
   // 1. 卡密登录/激活
   signedPost('/api/v1/login', { auth: false }, ({ req, app, ip }) => {

@@ -133,8 +133,22 @@ describe('MixrAuth 全链路集成测试', () => {
     assert.equal(bk.rawPayload.subarray(0, 16).toString('utf8'), 'SQLite format 3\0');
   });
 
-  it('3. 客户端签名协议全流程：查询、登录、心跳热更新、云函数、扣点、云数据、资源流式下载', async () => {
+  it('3. 客户端签名协议全流程：初始化、查询、登录、心跳热更新、云函数、扣点、云数据、资源流式下载', async () => {
     const hwid = 'HWID-TEST-MACHINE-001';
+
+    // 无状态应用初始化：按 X-App-Id 一次拉取品牌名、心跳间隔、解绑扣时、试用开关、版本更新与公告
+    const init = await v2Call('/api/v1/init', 'demo', demoPub, { version: '1.0.0', hwid });
+    assert.equal(init.code, E.OK);
+    assert.equal(init.data.brand_name, 'NovaAuth');
+    assert.equal(init.data.app_id, 'demo');
+    assert.equal(init.data.status, 'enabled');
+    assert.equal(init.data.frozen, false);
+    assert.equal(init.data.heartbeat_interval, 30);
+    assert.equal(init.data.max_unbinds, 10);
+    assert.equal(init.data.unbind_deduct_hours, 2);
+    assert.equal(init.data.trial_enabled, true);
+    assert.equal(init.data.update.latest_version, '1.0.0');
+    assert.ok(Array.isArray(init.data.announcements) && init.data.announcements.length >= 1);
 
     // 查询：预估解绑扣时与免费解绑次数
     const q0 = await v2Call('/api/v1/query', 'demo', demoPub, { card_key: demoCard, hwid });

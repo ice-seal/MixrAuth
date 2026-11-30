@@ -141,6 +141,26 @@ struct Announcement {
   std::string type;  // info | warning | popup
 };
 
+/** 服务端按应用下发的初始化配置（由 client.init(...) 一次拉齐） */
+struct AppInfo {
+  std::string brand_name;
+  std::string app_id;
+  std::string app_name;
+  std::string status;           // enabled | maintenance | disabled
+  std::string maintenance_msg;
+  bool frozen = false;
+  int heartbeat_interval = 30;
+  bool allow_multi_login = false;
+  int max_unbinds = -1;         // -1 表示不限
+  double unbind_deduct_hours = 0.0;
+  bool trial_enabled = false;
+  int64_t trial_seconds = 0;
+  std::string integrity_mode;   // off | log | enforce
+  UpdateInfo update;
+  std::vector<Announcement> announcements;
+  int64_t server_time = 0;
+};
+
 struct SessionInfo {
   std::string token;
   std::string card_key;
@@ -242,11 +262,20 @@ std::string checkAll();
 /** MixrAuth 客户端（线程安全，内置后台心跳线程管理） */
 class Client {
  public:
+  Client();
   explicit Client(Config cfg);
   ~Client();
 
   Client(const Client&) = delete;
   Client& operator=(const Client&) = delete;
+
+  // 无状态初始化：传入服务端地址、应用标识、公钥与版本号，一次拉取该应用的心跳间隔、解绑扣时、试用策略、更新与公告
+  Result<AppInfo> init(
+      const std::string& server_url,
+      const std::string& app_id,
+      const std::string& sign_pub,
+      const std::string& version = "1.0.0");
+  Result<AppInfo> init(Config cfg);
 
   // 认证与会话
   Result<SessionInfo> login(const std::string& card_key);
@@ -286,6 +315,8 @@ class Client {
   void stopHeartbeat();
 
   // 状态访问
+  bool isInitialized() const;
+  AppInfo appInfo() const;
   bool isLoggedIn() const;
   SessionInfo session() const;
   std::string hwid() const;

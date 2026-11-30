@@ -732,6 +732,27 @@ SessionInfo parseSessionInfo(const Json& d) {
   return s;
 }
 
+AppInfo parseAppInfo(const Json& d) {
+  AppInfo info;
+  info.brand_name = d.at("brand_name").str("MixrAuth");
+  info.app_id = d.at("app_id").str("");
+  info.app_name = d.at("app_name").str("");
+  info.status = d.at("status").str("enabled");
+  info.maintenance_msg = d.at("maintenance_msg").str("");
+  info.frozen = d.at("frozen").boolean(false);
+  info.heartbeat_interval = static_cast<int>(d.at("heartbeat_interval").i64(30));
+  info.allow_multi_login = d.at("allow_multi_login").boolean(false);
+  info.max_unbinds = static_cast<int>(d.at("max_unbinds").i64(-1));
+  info.unbind_deduct_hours = d.at("unbind_deduct_hours").dbl(0.0);
+  info.trial_enabled = d.at("trial_enabled").boolean(false);
+  info.trial_seconds = d.at("trial_seconds").i64(0);
+  info.integrity_mode = d.at("integrity_mode").str("off");
+  if (d.at("update").isObject()) info.update = parseUpdateInfo(d.at("update"));
+  info.announcements = parseAnnouncements(d.at("announcements"));
+  info.server_time = d.at("server_time").i64(0);
+  return info;
+}
+
 std::string toLowerAscii(std::string s) {
   for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
   return s;
@@ -835,11 +856,12 @@ std::string checkAll() {
 // ======================== Client 实现 ========================
 
 struct Client::Impl {
+  mutable std::mutex mu;
   Config cfg;
   std::string hwid;
   std::string self_hash;
-
-  mutable std::mutex mu;
+  AppInfo app_info;
+  bool initialized = false;
   SessionInfo session;
   bool logged_in = false;
 
@@ -848,12 +870,25 @@ struct Client::Impl {
   std::thread hb_thread;
   std::atomic<bool> hb_stop{true};
 
-  explicit Impl(Config c) : cfg(std::move(c)) {
-    hwid = cfg.hwid.empty() ? GetHWID() : cfg.hwid;
-    if (cfg.send_binary_hash) self_hash = SelfSha256();
-  }
+  Impl() { hwid = GetHWID(); }
+
+  explicit Impl(Config c) { applyConfig(std::move(c)); }
 
   ~Impl() { stopHeartbeat(); }
+
+  void applyConfig(Config c) {
+    stopHeartbeat();
+    std::string nextHwid = c.hwid.empty() ? GetHWID() : c.hwid;
+    std::string nextHash = c.send_binary_hash ? SelfSha256() : std::string();
+    std::lock_guard<std::mutex> lk(mu);
+    cfg = std::move(c);
+    hwid = std::move(nextHwid);
+    self_hash = std::move(nextHash);
+    app_info = {};
+    initialized = false;
+    session = {};
+    logged_in = false;
+  }
 
   void stopHeartbeat() {
     hb_stop.store(true);
@@ -861,29 +896,38 @@ struct Client::Impl {
     if (hb_thread.joinable()) hb_thread.join();
   }
 
-  /** 核心 v2 请求：发 JSON + X-App-Id + X-Nonce，强校验 X-Sig ECDSA P-256 签名与回显 Nonce */
+  /** 核心签名请求：发 JSON + X-App-Id + X-Nonce，强校验 X-Sig ECDSA P-256 签名与回显 Nonce */
   Result<Json> postSigned(const std::string& endpoint, const Json& body, bool withAuth) {
     Result<Json> res;
+    Config c;
     std::string token;
-    if (withAuth) {
+    {
       std::lock_guard<std::mutex> lk(mu);
-      if (!logged_in || session.token.empty()) {
-        res.code = NOT_LOGGED_IN;
-        res.msg = "请先登录";
-        return res;
+      c = cfg;
+      if (withAuth) {
+        if (!logged_in || session.token.empty()) {
+          res.code = NOT_LOGGED_IN;
+          res.msg = "请先登录";
+          return res;
+        }
+        token = session.token;
       }
-      token = session.token;
+    }
+    if (c.server_url.empty() || c.app_id.empty()) {
+      res.code = BAD_REQUEST;
+      res.msg = "请先调用 client.init(...) 初始化 SDK";
+      return res;
     }
 
     const std::string nonce = randomNonceHex(12);
     std::vector<std::wstring> headers;
-    headers.push_back(L"X-App-Id: " + utf8ToWide(cfg.app_id));
+    headers.push_back(L"X-App-Id: " + utf8ToWide(c.app_id));
     headers.push_back(L"X-Nonce: " + utf8ToWide(nonce));
     if (!token.empty()) headers.push_back(L"Authorization: Bearer " + utf8ToWide(token));
 
     HttpResponse http;
     std::string netErr;
-    if (!httpPostJson(joinUrl(cfg.server_url, endpoint), body.dump(), headers, cfg.timeout_ms, http, netErr)) {
+    if (!httpPostJson(joinUrl(c.server_url, endpoint), body.dump(), headers, c.timeout_ms, http, netErr)) {
       res.code = ERR_NETWORK;
       res.msg = netErr;
       return res;
@@ -897,10 +941,10 @@ struct Client::Impl {
     }
 
     // 校验按应用独立 ECDSA P-256 响应签名（主公钥优先，其次备用轮换公钥）
-    if (!cfg.sign_pub.empty()) {
-      bool sigOk = verifySignature(cfg.sign_pub, cfg.app_id, endpoint, nonce, http.body, http.x_sig);
-      if (!sigOk && !cfg.sign_pub_backup.empty()) {
-        sigOk = verifySignature(cfg.sign_pub_backup, cfg.app_id, endpoint, nonce, http.body, http.x_sig);
+    if (!c.sign_pub.empty()) {
+      bool sigOk = verifySignature(c.sign_pub, c.app_id, endpoint, nonce, http.body, http.x_sig);
+      if (!sigOk && !c.sign_pub_backup.empty()) {
+        sigOk = verifySignature(c.sign_pub_backup, c.app_id, endpoint, nonce, http.body, http.x_sig);
       }
       if (!sigOk) {
         res.code = ERR_SIGNATURE;
@@ -923,15 +967,55 @@ struct Client::Impl {
   }
 };
 
+Client::Client() : impl_(std::make_unique<Impl>()) {}
 Client::Client(Config cfg) : impl_(std::make_unique<Impl>(std::move(cfg))) {}
 Client::~Client() = default;
+
+Result<AppInfo> Client::init(
+    const std::string& server_url,
+    const std::string& app_id,
+    const std::string& sign_pub,
+    const std::string& version) {
+  Config cfg;
+  cfg.server_url = server_url;
+  cfg.app_id = app_id;
+  cfg.sign_pub = sign_pub;
+  cfg.version = version.empty() ? "1.0.0" : version;
+  return init(std::move(cfg));
+}
+
+Result<AppInfo> Client::init(Config cfg) {
+  impl_->applyConfig(std::move(cfg));
+  Json body = Json::object();
+  {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    body["version"] = impl_->cfg.version;
+    body["hwid"] = impl_->hwid;
+  }
+  auto raw = impl_->postSigned("/api/v1/init", body, false);
+  Result<AppInfo> out{raw.code, raw.msg, {}};
+  if (!raw) return out;
+  out.data = parseAppInfo(raw.data);
+  {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    impl_->app_info = out.data;
+    impl_->initialized = true;
+    if (out.data.heartbeat_interval > 0) {
+      impl_->session.heartbeat_interval = out.data.heartbeat_interval;
+    }
+  }
+  return out;
+}
 
 Result<SessionInfo> Client::login(const std::string& card_key) {
   Json body = Json::object();
   body["card_key"] = card_key;
-  body["hwid"] = impl_->hwid;
-  body["version"] = impl_->cfg.version;
-  if (!impl_->self_hash.empty()) body["binary_hash"] = impl_->self_hash;
+  {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    body["hwid"] = impl_->hwid;
+    body["version"] = impl_->cfg.version;
+    if (!impl_->self_hash.empty()) body["binary_hash"] = impl_->self_hash;
+  }
 
   auto raw = impl_->postSigned("/api/v1/login", body, false);
   Result<SessionInfo> out{raw.code, raw.msg, {}};
@@ -947,9 +1031,12 @@ Result<SessionInfo> Client::login(const std::string& card_key) {
 
 Result<SessionInfo> Client::trial() {
   Json body = Json::object();
-  body["hwid"] = impl_->hwid;
-  body["version"] = impl_->cfg.version;
-  if (!impl_->self_hash.empty()) body["binary_hash"] = impl_->self_hash;
+  {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    body["hwid"] = impl_->hwid;
+    body["version"] = impl_->cfg.version;
+    if (!impl_->self_hash.empty()) body["binary_hash"] = impl_->self_hash;
+  }
 
   auto raw = impl_->postSigned("/api/v1/trial", body, false);
   Result<SessionInfo> out{raw.code, raw.msg, {}};
@@ -990,6 +1077,7 @@ Result<SessionInfo> Client::heartbeat() {
   const int64_t nextIv = raw.data.at("heartbeat_interval").i64(0);
   if (nextIv > 0) {
     impl_->session.heartbeat_interval = static_cast<int>(nextIv);
+    impl_->app_info.heartbeat_interval = static_cast<int>(nextIv);
   }
   impl_->session.vars_version = raw.data.at("vars_version").i64(impl_->session.vars_version);
   impl_->session.server_time = raw.data.at("server_time").i64(0);
@@ -1015,7 +1103,10 @@ Result<bool> Client::logout() {
 Result<CardInfo> Client::query(const std::string& card_key) {
   Json body = Json::object();
   body["card_key"] = card_key;
-  body["hwid"] = impl_->hwid;
+  {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    body["hwid"] = impl_->hwid;
+  }
   auto raw = impl_->postSigned("/api/v1/query", body, false);
   Result<CardInfo> out{raw.code, raw.msg, {}};
   if (!raw) return out;
@@ -1045,7 +1136,10 @@ Result<CardInfo> Client::query(const std::string& card_key) {
 Result<UnbindInfo> Client::unbind(const std::string& card_key) {
   Json body = Json::object();
   body["card_key"] = card_key;
-  body["hwid"] = impl_->hwid;
+  {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    body["hwid"] = impl_->hwid;
+  }
   auto raw = impl_->postSigned("/api/v1/unbind", body, false);
   Result<UnbindInfo> out{raw.code, raw.msg, {}};
   if (!raw) return out;
@@ -1062,7 +1156,10 @@ Result<UnbindInfo> Client::unbind(const std::string& card_key) {
 
 Result<UpdateInfo> Client::checkUpdate() {
   Json body = Json::object();
-  body["version"] = impl_->cfg.version;
+  {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    body["version"] = impl_->cfg.version;
+  }
   auto raw = impl_->postSigned("/api/v1/check-update", body, false);
   Result<UpdateInfo> out{raw.code, raw.msg, {}};
   if (raw) out.data = parseUpdateInfo(raw.data);
@@ -1184,7 +1281,12 @@ Result<std::string> Client::downloadResource(const std::string& name, const std:
   body["name"] = name;
   auto tok = impl_->postSigned("/api/v1/resource-token", body, true);
   if (!tok) return Result<std::string>{tok.code, tok.msg, ""};
-  const std::string url = joinUrl(impl_->cfg.server_url, tok.data.at("url").str(""));
+  std::string baseUrl;
+  {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    baseUrl = impl_->cfg.server_url;
+  }
+  const std::string url = joinUrl(baseUrl, tok.data.at("url").str(""));
   const std::string md5 = tok.data.at("md5").str("");
   return downloadFile(url, save_path, md5, std::move(on_progress));
 }
@@ -1194,7 +1296,12 @@ Result<bool> Client::downloadResourceToMemory(const std::string& name, std::vect
   body["name"] = name;
   auto tok = impl_->postSigned("/api/v1/resource-token", body, true);
   if (!tok) return Result<bool>{tok.code, tok.msg, false};
-  const std::string url = joinUrl(impl_->cfg.server_url, tok.data.at("url").str(""));
+  std::string baseUrl;
+  {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    baseUrl = impl_->cfg.server_url;
+  }
+  const std::string url = joinUrl(baseUrl, tok.data.at("url").str(""));
   const std::string md5 = tok.data.at("md5").str("");
   return downloadToMemory(url, out_bytes, md5, std::move(on_progress));
 }
@@ -1208,9 +1315,14 @@ Result<std::string> Client::downloadFile(
   std::ofstream ofs(wpath, std::ios::binary | std::ios::trunc);
   if (!ofs) return Result<std::string>{ERR_IO, "无法创建目标文件: " + save_path, ""};
 
+  int timeoutMs = 15000;
+  {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    timeoutMs = impl_->cfg.timeout_ms;
+  }
   std::string serverMd5, err;
   bool ok = httpDownloadStream(
-      url, impl_->cfg.timeout_ms,
+      url, timeoutMs,
       [&](const uint8_t* p, size_t n) {
         ofs.write(reinterpret_cast<const char*>(p), static_cast<std::streamsize>(n));
         return ofs.good();
@@ -1238,9 +1350,14 @@ Result<bool> Client::downloadToMemory(
     const std::string& expected_md5,
     ProgressCallback on_progress) {
   out_bytes.clear();
+  int timeoutMs = 15000;
+  {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    timeoutMs = impl_->cfg.timeout_ms;
+  }
   std::string serverMd5, err;
   bool ok = httpDownloadStream(
-      url, impl_->cfg.timeout_ms,
+      url, timeoutMs,
       [&](const uint8_t* p, size_t n) {
         out_bytes.insert(out_bytes.end(), p, p + n);
         return true;
@@ -1298,6 +1415,16 @@ void Client::startHeartbeat(InvalidCallback on_invalid, int interval_sec, Heartb
 
 void Client::stopHeartbeat() { impl_->stopHeartbeat(); }
 
+bool Client::isInitialized() const {
+  std::lock_guard<std::mutex> lk(impl_->mu);
+  return impl_->initialized;
+}
+
+AppInfo Client::appInfo() const {
+  std::lock_guard<std::mutex> lk(impl_->mu);
+  return impl_->app_info;
+}
+
 bool Client::isLoggedIn() const {
   std::lock_guard<std::mutex> lk(impl_->mu);
   return impl_->logged_in;
@@ -1308,6 +1435,9 @@ SessionInfo Client::session() const {
   return impl_->session;
 }
 
-std::string Client::hwid() const { return impl_->hwid; }
+std::string Client::hwid() const {
+  std::lock_guard<std::mutex> lk(impl_->mu);
+  return impl_->hwid;
+}
 
 }  // namespace mixrauth

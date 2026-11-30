@@ -62,9 +62,10 @@ MIXRAUTH-V1|<app_id>|<endpoint>|<nonce>|<raw_response_body>
 
 | 路径 | 需 Token | 请求体 | 说明 |
 | --- | :---: | --- | --- |
+| `POST /api/v1/init` | 否 | `{ version?, hwid? }` | 按 `X-App-Id` 无状态初始化，一次返回品牌名、应用状态/维护提示、心跳间隔、最大解绑次数、解绑扣时、试用策略、版本更新与有效公告 |
 | `POST /api/v1/login` | 否 | `{ card_key, hwid, version?, binary_hash? }` | 卡密登录/激活，返回 `token`、卡密信息、变量、公告与更新信息 |
 | `POST /api/v1/trial` | 否 | `{ hwid, version?, binary_hash? }` | 按设备开启/续用免费试用 |
-| `POST /api/v1/heartbeat` | 是 | `{ vars_version? }` | 会话保活；若 `vars_version` 落后自动附带最新 `vars` |
+| `POST /api/v1/heartbeat` | 是 | `{ vars_version? }` | 会话保活，实时下发最新 `heartbeat_interval`；若 `vars_version` 落后自动附带最新 `vars` |
 | `POST /api/v1/logout` | 是 | `{}` | 注销当前持久化会话 |
 | `POST /api/v1/query` | 否 | `{ card_key, hwid? }` | 查卡，含 `free_unbinds_left` 与 `unbind_deduct_hours`（解绑扣时预告） |
 | `POST /api/v1/unbind` | 否 | `{ card_key, hwid }` | 自助解绑，返回 `free_unbind` 与 `deduct_hours`（本次实扣小时数） |

@@ -29,10 +29,10 @@ int main(int argc, char** argv) {
   cfg.version = "1.0.0";
   cfg.hwid    = "CPP-E2E-HWID-001";
 
-  mixrauth::Client client(cfg);
+  mixrauth::Client client;
 
   if (mode == "bad_sig") {
-    auto r = client.announcements();
+    auto r = client.init(cfg);
     if (r.code != mixrauth::ERR_SIGNATURE) {
       return fail("bad_sig_expect_ERR_SIGNATURE", r.code, r.msg);
     }
@@ -41,13 +41,28 @@ int main(int argc, char** argv) {
   }
 
   if (mode == "ping") {
-    auto r = client.announcements();
-    if (!r) return fail("ping_announcements", r.code, r.msg);
+    auto r = client.init(cfg);
+    if (!r) return fail("ping_init", r.code, r.msg);
     std::cout << "PING_OK\n";
     return 0;
   }
 
-  // 1. checkUpdate & announcements
+  // 1. init（传入应用配置并一次拉齐心跳间隔、解绑扣时、试用开关、更新与公告）
+  auto initRes = client.init(cfg);
+  if (!initRes || initRes.data.app_id != cfg.app_id || initRes.data.heartbeat_interval <= 0) {
+    return fail("init", initRes.code, initRes.msg);
+  }
+  if (std::fabs(initRes.data.unbind_deduct_hours - 2.0) > 1e-6 || !initRes.data.trial_enabled) {
+    return fail("init_fields", initRes.code, "unexpected unbind_deduct_hours or trial_enabled");
+  }
+  if (initRes.data.update.latest_version != "1.0.0" || initRes.data.announcements.empty()) {
+    return fail("init_update_or_ann", initRes.code, "unexpected update or announcements");
+  }
+  if (!client.isInitialized() || client.appInfo().app_id != cfg.app_id) {
+    return fail("client_appInfo", 0, "appInfo not cached");
+  }
+
+  // 同时测试独立 checkUpdate & announcements 仍兼容
   auto upd = client.checkUpdate();
   if (!upd || upd.data.latest_version != "1.0.0") return fail("checkUpdate", upd.code, upd.msg);
 

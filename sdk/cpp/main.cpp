@@ -66,30 +66,31 @@ int main() {
   SetConsoleCtrlHandler(onConsoleCtrl, TRUE);
 #endif
 
-  // 1. 初始化客户端（按应用独立 ECDSA P-256 验签，零握手）
-  mixrauth::Config cfg;
-  cfg.server_url = kServerUrl;
-  cfg.app_id     = kAppId;
-  cfg.sign_pub   = kSignPub;
-  cfg.version    = "1.0.0";
-
-  mixrauth::Client client(cfg);
+  // 1. 初始化 SDK：直接传入服务端地址、应用标识、公钥和当前版本号，一次拉取该应用全部公共策略
+  title("1. 初始化应用配置（心跳间隔 / 解绑扣时 / 试用 / 更新 / 公告）");
+  mixrauth::Client client;
   std::cout << "本机硬件指纹 (HWID): " << client.hwid() << "\n";
 
-  // 2. 公开接口：检查版本更新与公告
-  title("1. 检查更新 & 客户端公告");
-  if (auto u = client.checkUpdate()) {
-    std::cout << "最新版本: " << u.data.latest_version
-              << " | 需要更新: " << (u.data.has_update ? "是" : "否") << "\n";
-  } else {
-    std::cout << "检查更新失败 [" << u.code << "]: " << u.msg << "\n";
+  auto init = client.init(kServerUrl, kAppId, kSignPub, "1.0.0");
+  if (!init) {
+    std::cout << "初始化失败 [" << init.code << "]: " << init.msg << "\n";
     return 1;
   }
-  if (auto ann = client.announcements()) {
-    std::cout << "有效公告条数: " << ann.data.size() << "\n";
-    for (const auto& a : ann.data) {
-      std::cout << "  - [" << a.type << "] " << a.title << "\n";
-    }
+  const auto& info = init.data;
+  std::cout << "品牌 / 应用: " << info.brand_name << " / " << info.app_name << " (" << info.app_id << ")"
+            << " | 状态: " << info.status << (info.frozen ? " [已冻结]" : "") << "\n";
+  if (info.status == "maintenance" && !info.maintenance_msg.empty()) {
+    std::cout << "维护提示: " << info.maintenance_msg << "\n";
+  }
+  std::cout << "心跳间隔: " << info.heartbeat_interval << "s"
+            << " | 最大解绑: " << (info.max_unbinds < 0 ? "不限" : std::to_string(info.max_unbinds))
+            << " | 解绑扣时: " << info.unbind_deduct_hours << " 小时"
+            << " | 免费试用: " << (info.trial_enabled ? (std::to_string(info.trial_seconds / 3600) + "h") : "关闭") << "\n";
+  std::cout << "最新版本: " << info.update.latest_version
+            << " | 需要更新: " << (info.update.has_update ? "是" : "否")
+            << " | 有效公告: " << info.announcements.size() << " 条\n";
+  for (const auto& a : info.announcements) {
+    std::cout << "  - [" << a.type << "] " << a.title << "\n";
   }
 
   // 3. 查卡：登录/解绑前可先知道状态、免费解绑剩余次数以及下次解绑将扣多少小时
