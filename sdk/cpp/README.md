@@ -1,29 +1,39 @@
-# MixrAuth C++17 SDK
+# MixrAuth 客户端 SDK（C 风格写法，`.cpp` 工程直用）
 
-面向 Windows 桌面程序的零依赖授权客户端 SDK（by **MixrNet**）：
+面向 Windows 桌面程序的零依赖授权客户端 SDK（文件为 `mixrauth.h` / `mixrauth.cpp`，内部完全采用**通俗易懂的纯 C 语言风格函数与结构体**，无类、无模板、无复杂 C++ 语法，C 与 C++ 项目均可直接接入）：
 
-- **零第三方库**：仅依赖 Windows 系统库 `winhttp.lib`、`bcrypt.lib`、`advapi32.lib`。
-- **头文件干净**：`mixrauth.h` 不引入 `<windows.h>`，直接包含无宏污染。
+- **零第三方库**：仅依赖 Windows 系统库 `winhttp.lib`、`bcrypt.lib`。
+- **纯 C 风格函数式 API**：无需创建类对象，直接按 `mixrauth_xxx(...)` 函数调用，线程安全。
+- **机器码完全自主掌控**：SDK 不做任何隐式硬件采集，由开发者按自身业务策略获取 `hwid` 后显式传入 `mixrauth_init(...)`。
+- **头文件干净**：`mixrauth.h` 不引入 `<windows.h>`，直接包含无宏污染，且带 `extern "C"` 保护。
 - **极简无状态安全协议**：标准 HTTPS/HTTP JSON + 按应用独立 **ECDSA P-256 响应防伪验签**（Windows CNG 原生 `BCryptVerifySignature`）+ 每请求随机 Nonce 防重放。
-- **开箱可跑**：安装服务端后自动预置 `demo` 演示应用、卡密、云函数和示例资源，修改 [main.cpp](main.cpp) 顶部 4 行常量即可运行全流程。
 
 ## 快速开始
 
 1. 复制 `mixrauth.h` 和 `mixrauth.cpp` 到你的项目。
-2. 打开 `main.cpp`，修改顶部 4 行常量（可在后台「应用管理」或安装完成页一键复制）：
+2. 打开 [main.cpp](main.cpp)，修改顶部 5 行配置（地址/应用标识/公钥/卡密可在后台一键复制；`kMyHwid` 替换为你自己采集的机器码）：
 
-```cpp
+```c
 static const char* kServerUrl = "https://auth.mixrnet.com";
 static const char* kAppId     = "demo";
 static const char* kSignPub   = "应用专属 ECDSA P-256 Base64 公钥";
 static const char* kCardKey   = "DEMO-XXXX-XXXX-XXXX-XXXX";
+static const char* kMyHwid    = "DEV-PC-0001"; /* 替换为你自己采集的机器码 */
 ```
 
-```cpp
-// 纯函数式调用，无需管理客户端对象生命周期（第 5 参数 hwid 可省略，省略时在 init 内自动采集本机指纹）
-auto init = mixrauth::init(kServerUrl, kAppId, kSignPub, "1.0.0");
-auto lg   = mixrauth::login(kCardKey);
-mixrauth::startHeartbeat([](int code, const std::string& msg) { /* 会话失效处理 */ });
+```c
+MixrAppInfo info;
+MixrSession sess;
+
+if (mixrauth_init(kServerUrl, kAppId, kSignPub, "1.0.0", kMyHwid, &info) != MIXRAUTH_OK) {
+    printf("初始化失败: %s\n", mixrauth_last_msg());
+    return 1;
+}
+if (mixrauth_login(kCardKey, &sess) != MIXRAUTH_OK) {
+    printf("登录失败: %s\n", mixrauth_last_msg());
+    return 1;
+}
+mixrauth_start_heartbeat(on_invalid, 0, on_beat, NULL);
 ```
 
 3. 构建方式：
@@ -34,19 +44,20 @@ mixrauth::startHeartbeat([](int code, const std::string& msg) { /* 会话失效�
      cmake --build build --config Release
      ```
 
-## 常用能力一览
+## 常用函数一览
 
-| 能力 | 方法 |
+| 能力 | 函数 |
 | --- | --- |
-| 初始化拉取应用公共配置 | `mixrauth::init(serverUrl, appId, signPub, "1.0.0", hwid)`（`hwid` 可省略自动采集，也支持 `mixrauth::init(cfg)`） |
-| 卡密登录 / 免费试用 | `mixrauth::login(cardKey)` / `mixrauth::trial()` |
-| 后台自动心跳 & 踢下线/每跳回调 | `mixrauth::startHeartbeat(onInvalid, 0, onBeat)` |
-| 查询卡密 & 预估下次解绑扣时 | `auto q = mixrauth::query(cardKey); q.data.nextUnbindDeductHours();` |
-| 自助解绑 & 获取实扣小时数 | `auto u = mixrauth::unbind(cardKey); u.data.deduct_hours;` |
-| 远程变量热读取 | `mixrauth::var("api_url")`（心跳自动热更新） |
-| 服务端云函数调用 | `mixrauth::call("add_fn", params)` |
-| 卡密云端 KV 存取 | `mixrauth::setCardData(k, v)` / `mixrauth::getCardData()` |
-| 资源文件加载到磁盘或内存 | `mixrauth::downloadResource(...)` / `mixrauth::downloadResourceToMemory(...)` |
-| 反调试检测与风险上报 | `mixrauth::guard::checkAll()` / `mixrauth::report("warn", ...)` |
-| 本地时间/剩余时长格式化 | `lg.data.remainingText()` / `lg.data.expireText()` / `mixrauth::formatDuration(sec)` |
-| 密钥无停机轮换 | 通过 `mixrauth::init(cfg)` 同时配置 `cfg.sign_pub` 与 `cfg.sign_pub_backup` |
+| 初始化拉取应用公共配置 | `mixrauth_init(url, app_id, sign_pub, "1.0.0", hwid, &info)`（高级项用 `mixrauth_init_ex(&cfg, &info)`） |
+| 卡密登录 / 免费试用 / 退出 | `mixrauth_login(card, &sess)` / `mixrauth_trial(&sess)` / `mixrauth_logout()` |
+| 后台定时心跳（跟随服务端间隔自动热更新） | `mixrauth_start_heartbeat(on_invalid, 0, on_beat, userdata)` / `mixrauth_stop_heartbeat()` |
+| 查询卡密 & 解绑扣时预告 | `mixrauth_query(card, &info)`（`info.next_unbind_deduct_hours`） |
+| 自助解绑 & 获取实扣小时数 | `mixrauth_unbind(card, &u)`（`u.deduct_hours`、`mixrauth_last_msg()`） |
+| 远程变量热读取 | `mixrauth_var("api_url", buf, sizeof(buf), "")` / `mixrauth_var_count()` / `mixrauth_var_at(...)` |
+| 服务端云函数调用 | `mixrauth_call("add_fn", "{\"a\":1,\"b\":2}", out_json, sizeof(out_json))` |
+| 卡密云端 KV 存取 | `mixrauth_card_data_set(k, v)` / `mixrauth_card_data_get(k, buf, sz)` / `mixrauth_card_data_del(k)` |
+| 资源文件加载到磁盘或内存 | `mixrauth_download_resource(...)` / `mixrauth_download_resource_mem(...)` + `mixrauth_free(ptr)` |
+| 反调试检测与风险上报 | `mixrauth_guard_check()` / `mixrauth_report("warn", reason, detail, 0)` |
+| 本地时间/剩余时长格式化 | `mixrauth_format_duration(sec, buf, sz)` / `mixrauth_format_time(ms, buf, sz)` |
+| 最近一次结果提示与状态码 | `mixrauth_last_msg()` / `mixrauth_last_code()` |
+| 密钥无停机轮换 | 通过 `mixrauth_init_ex(&cfg, &info)` 同时设置 `cfg.sign_pub` 与 `cfg.sign_pub_backup` |

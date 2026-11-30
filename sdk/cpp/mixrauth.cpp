@@ -1,11 +1,10 @@
 /**
- * MixrAuth C++17 客户端 SDK 实现（纯 Windows 系统库：WinHTTP + CNG BCrypt + AdvAPI32）
+ * MixrAuth 客户端 SDK 实现（纯 C 风格写法，.cpp 编译，仅依赖 Windows 系统库：WinHTTP + CNG BCrypt）
+ * - 零第三方库依赖、零 STL/类模板负担，不自动采集机器码（由调用方显式传入 hwid）；
+ * - 线程安全，内置 Win32 后台心跳线程与每线程独立错误上下文。
  */
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
 #endif
 
 #include "mixrauth.h"
@@ -13,1493 +12,2531 @@
 #include <windows.h>
 #include <winhttp.h>
 #include <bcrypt.h>
-#include <intrin.h>
+#include <process.h>
 
-#include <algorithm>
-#include <atomic>
-#include <cctype>
-#include <cmath>
-#include <condition_variable>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <ctime>
-#include <fstream>
-#include <iomanip>
-#include <mutex>
-#include <sstream>
-#include <thread>
+#include <ctype.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
 
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "bcrypt.lib")
-#pragma comment(lib, "advapi32.lib")
 
-namespace mixrauth {
+/* ==================== 线程本地状态与基础字符串工具 ==================== */
 
-// ======================== Json 实现 ========================
+static __declspec(thread) int  tls_last_code = MIXRAUTH_OK;
+static __declspec(thread) char tls_last_msg[512] = "";
 
-int64_t Json::i64(int64_t def) const {
-  if (type_ == Type::Int) return i_;
-  if (type_ == Type::Double) return static_cast<int64_t>(d_);
-  return def;
-}
-
-double Json::dbl(double def) const {
-  if (type_ == Type::Double) return d_;
-  if (type_ == Type::Int) return static_cast<double>(i_);
-  return def;
-}
-
-const std::string& Json::str() const {
-  static const std::string kEmpty;
-  return type_ == Type::String ? s_ : kEmpty;
-}
-
-const Json& Json::at(const std::string& key) const {
-  static const Json kNull;
-  if (type_ != Type::Object) return kNull;
-  auto it = o_.find(key);
-  return it == o_.end() ? kNull : it->second;
-}
-
-Json& Json::operator[](const std::string& key) {
-  if (type_ != Type::Object) {
-    type_ = Type::Object;
-    o_.clear();
+static void copy_str(char* dst, size_t dst_size, const char* src) {
+  size_t n;
+  if (!dst || dst_size == 0) return;
+  if (!src) {
+    dst[0] = '\0';
+    return;
   }
-  return o_[key];
+  n = strlen(src);
+  if (n >= dst_size) n = dst_size - 1;
+  if (n > 0) memcpy(dst, src, n);
+  dst[n] = '\0';
 }
 
-void Json::push_back(Json v) {
-  if (type_ != Type::Array) {
-    type_ = Type::Array;
-    a_.clear();
+static int set_last(int code, const char* msg) {
+  tls_last_code = code;
+  copy_str(tls_last_msg, sizeof(tls_last_msg), msg ? msg : "");
+  return code;
+}
+
+static char* dup_str_n(const char* s, size_t len) {
+  char* p = (char*)malloc(len + 1);
+  if (!p) return NULL;
+  if (len > 0 && s) memcpy(p, s, len);
+  p[len] = '\0';
+  return p;
+}
+
+static char* dup_str(const char* s) {
+  return dup_str_n(s ? s : "", s ? strlen(s) : 0);
+}
+
+static void to_lower_ascii(char* s) {
+  if (!s) return;
+  while (*s) {
+    *s = (char)tolower((unsigned char)*s);
+    ++s;
   }
-  a_.push_back(std::move(v));
 }
 
-namespace {
+/* ==================== 动态字节缓冲区 ==================== */
 
-void appendEscaped(std::string& out, const std::string& s) {
-  out.push_back('"');
-  for (unsigned char c : s) {
-    switch (c) {
-      case '"':  out += "\\\""; break;
-      case '\\': out += "\\\\"; break;
-      case '\b': out += "\\b"; break;
-      case '\f': out += "\\f"; break;
-      case '\n': out += "\\n"; break;
-      case '\r': out += "\\r"; break;
-      case '\t': out += "\\t"; break;
-      default:
-        if (c < 0x20) {
-          char buf[8];
-          std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned int>(c));
-          out += buf;
-        } else {
-          out.push_back(static_cast<char>(c));
-        }
-    }
-  }
-  out.push_back('"');
+typedef struct DynBuf {
+  char*  data;
+  size_t len;
+  size_t cap;
+} DynBuf;
+
+static void db_init(DynBuf* b) {
+  b->data = NULL;
+  b->len = 0;
+  b->cap = 0;
 }
 
-void dumpJson(std::string& out, const Json& v) {
-  switch (v.type()) {
-    case Json::Type::Null: out += "null"; break;
-    case Json::Type::Bool: out += (v.boolean() ? "true" : "false"); break;
-    case Json::Type::Int: out += std::to_string(v.i64()); break;
-    case Json::Type::Double: {
-      double d = v.dbl();
-      if (!std::isfinite(d)) {
-        out += "null";
-      } else {
-        std::ostringstream oss;
-        oss << std::setprecision(15) << d;
-        out += oss.str();
-      }
+static void db_free(DynBuf* b) {
+  free(b->data);
+  b->data = NULL;
+  b->len = 0;
+  b->cap = 0;
+}
+
+static int db_reserve(DynBuf* b, size_t extra) {
+  size_t need;
+  size_t next;
+  char*  p;
+  if (extra > ((size_t)-1) - b->len - 1) return 0;
+  need = b->len + extra + 1;
+  if (need <= b->cap) return 1;
+  next = b->cap ? b->cap : 256;
+  while (next < need) {
+    if (next > ((size_t)-1) / 2) {
+      next = need;
       break;
     }
-    case Json::Type::String: appendEscaped(out, v.str()); break;
-    case Json::Type::Array: {
-      out.push_back('[');
-      bool first = true;
-      for (const auto& item : v.arr()) {
-        if (!first) out.push_back(',');
-        first = false;
-        dumpJson(out, item);
-      }
-      out.push_back(']');
-      break;
-    }
-    case Json::Type::Object: {
-      out.push_back('{');
-      bool first = true;
-      for (const auto& kv : v.obj()) {
-        if (!first) out.push_back(',');
-        first = false;
-        appendEscaped(out, kv.first);
-        out.push_back(':');
-        dumpJson(out, kv.second);
-      }
-      out.push_back('}');
-      break;
-    }
+    next *= 2;
   }
+  p = (char*)realloc(b->data, next);
+  if (!p) return 0;
+  b->data = p;
+  b->cap = next;
+  return 1;
 }
 
-struct JsonParser {
-  const std::string& src;
-  size_t pos = 0;
-
-  void skipWs() {
-    while (pos < src.size() && (src[pos] == ' ' || src[pos] == '\t' || src[pos] == '\r' || src[pos] == '\n')) ++pos;
-  }
-
-  bool parseVal(Json& out, int depth = 0) {
-    if (depth > 64) return false;
-    skipWs();
-    if (pos >= src.size()) return false;
-    char c = src[pos];
-    if (c == 'n') return expect("null", out, Json(nullptr));
-    if (c == 't') return expect("true", out, Json(true));
-    if (c == 'f') return expect("false", out, Json(false));
-    if (c == '"') {
-      std::string s;
-      if (!parseStr(s)) return false;
-      out = Json(std::move(s));
-      return true;
-    }
-    if (c == '[') return parseArr(out, depth + 1);
-    if (c == '{') return parseObj(out, depth + 1);
-    if (c == '-' || (c >= '0' && c <= '9')) return parseNum(out);
-    return false;
-  }
-
-  bool expect(const char* lit, Json& out, Json val) {
-    size_t n = std::strlen(lit);
-    if (src.compare(pos, n, lit) != 0) return false;
-    pos += n;
-    out = std::move(val);
-    return true;
-  }
-
-  static void encodeUtf8(std::string& out, uint32_t cp) {
-    if (cp <= 0x7F) {
-      out.push_back(static_cast<char>(cp));
-    } else if (cp <= 0x7FF) {
-      out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-      out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-    } else if (cp <= 0xFFFF) {
-      out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-      out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-      out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-    } else {
-      out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
-      out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
-      out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-      out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-    }
-  }
-
-  bool parseHex4(uint32_t& v) {
-    if (pos + 4 > src.size()) return false;
-    v = 0;
-    for (int i = 0; i < 4; ++i) {
-      char ch = src[pos++];
-      v <<= 4;
-      if (ch >= '0' && ch <= '9') v |= static_cast<uint32_t>(ch - '0');
-      else if (ch >= 'a' && ch <= 'f') v |= static_cast<uint32_t>(ch - 'a' + 10);
-      else if (ch >= 'A' && ch <= 'F') v |= static_cast<uint32_t>(ch - 'A' + 10);
-      else return false;
-    }
-    return true;
-  }
-
-  bool parseStr(std::string& out) {
-    if (pos >= src.size() || src[pos++] != '"') return false;
-    out.clear();
-    while (pos < src.size()) {
-      char c = src[pos++];
-      if (c == '"') return true;
-      if (c == '\\') {
-        if (pos >= src.size()) return false;
-        char e = src[pos++];
-        switch (e) {
-          case '"': out.push_back('"'); break;
-          case '\\': out.push_back('\\'); break;
-          case '/': out.push_back('/'); break;
-          case 'b': out.push_back('\b'); break;
-          case 'f': out.push_back('\f'); break;
-          case 'n': out.push_back('\n'); break;
-          case 'r': out.push_back('\r'); break;
-          case 't': out.push_back('\t'); break;
-          case 'u': {
-            uint32_t cp = 0;
-            if (!parseHex4(cp)) return false;
-            if (cp >= 0xD800 && cp <= 0xDBFF && pos + 2 <= src.size() && src[pos] == '\\' && src[pos + 1] == 'u') {
-              pos += 2;
-              uint32_t low = 0;
-              if (!parseHex4(low)) return false;
-              if (low >= 0xDC00 && low <= 0xDFFF) cp = 0x10000 + (((cp - 0xD800) << 10) | (low - 0xDC00));
-            }
-            encodeUtf8(out, cp);
-            break;
-          }
-          default: return false;
-        }
-      } else {
-        out.push_back(c);
-      }
-    }
-    return false;
-  }
-
-  bool parseNum(Json& out) {
-    size_t start = pos;
-    if (src[pos] == '-') ++pos;
-    if (pos >= src.size() || !std::isdigit(static_cast<unsigned char>(src[pos]))) return false;
-    while (pos < src.size() && std::isdigit(static_cast<unsigned char>(src[pos]))) ++pos;
-    bool isFloat = false;
-    if (pos < src.size() && src[pos] == '.') {
-      isFloat = true;
-      ++pos;
-      if (pos >= src.size() || !std::isdigit(static_cast<unsigned char>(src[pos]))) return false;
-      while (pos < src.size() && std::isdigit(static_cast<unsigned char>(src[pos]))) ++pos;
-    }
-    if (pos < src.size() && (src[pos] == 'e' || src[pos] == 'E')) {
-      isFloat = true;
-      ++pos;
-      if (pos < src.size() && (src[pos] == '+' || src[pos] == '-')) ++pos;
-      if (pos >= src.size() || !std::isdigit(static_cast<unsigned char>(src[pos]))) return false;
-      while (pos < src.size() && std::isdigit(static_cast<unsigned char>(src[pos]))) ++pos;
-    }
-    std::string sub = src.substr(start, pos - start);
-    try {
-      if (isFloat) out = Json(std::stod(sub));
-      else out = Json(static_cast<int64_t>(std::stoll(sub)));
-      return true;
-    } catch (...) {
-      return false;
-    }
-  }
-
-  bool parseArr(Json& out, int depth) {
-    ++pos;
-    Json::Array arr;
-    skipWs();
-    if (pos < src.size() && src[pos] == ']') {
-      ++pos;
-      out = Json(std::move(arr));
-      return true;
-    }
-    while (pos < src.size()) {
-      Json elem;
-      if (!parseVal(elem, depth)) return false;
-      arr.push_back(std::move(elem));
-      skipWs();
-      if (pos < src.size() && src[pos] == ',') { ++pos; continue; }
-      if (pos < src.size() && src[pos] == ']') { ++pos; out = Json(std::move(arr)); return true; }
-      return false;
-    }
-    return false;
-  }
-
-  bool parseObj(Json& out, int depth) {
-    ++pos;
-    Json::Object obj;
-    skipWs();
-    if (pos < src.size() && src[pos] == '}') {
-      ++pos;
-      out = Json(std::move(obj));
-      return true;
-    }
-    while (pos < src.size()) {
-      skipWs();
-      std::string key;
-      if (!parseStr(key)) return false;
-      skipWs();
-      if (pos >= src.size() || src[pos++] != ':') return false;
-      Json val;
-      if (!parseVal(val, depth)) return false;
-      obj[std::move(key)] = std::move(val);
-      skipWs();
-      if (pos < src.size() && src[pos] == ',') { ++pos; continue; }
-      if (pos < src.size() && src[pos] == '}') { ++pos; out = Json(std::move(obj)); return true; }
-      return false;
-    }
-    return false;
-  }
-};
-
-// ======================== 编码 / 哈希 / CNG P-256 验签 ========================
-
-std::wstring utf8ToWide(const std::string& s) {
-  if (s.empty()) return {};
-  int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-  if (n <= 0) return {};
-  std::wstring out(static_cast<size_t>(n), L'\0');
-  MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), &out[0], n);
-  return out;
+static int db_append_mem(DynBuf* b, const void* src, size_t n) {
+  if (!db_reserve(b, n)) return 0;
+  if (n > 0 && src) memcpy(b->data + b->len, src, n);
+  b->len += n;
+  b->data[b->len] = '\0';
+  return 1;
 }
 
-std::string wideToUtf8(const std::wstring& w) {
-  if (w.empty()) return {};
-  int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
-  if (n <= 0) return {};
-  std::string out(static_cast<size_t>(n), '\0');
-  WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), &out[0], n, nullptr, nullptr);
-  return out;
+static int db_append_str(DynBuf* b, const char* s) {
+  return s ? db_append_mem(b, s, strlen(s)) : 1;
 }
 
-std::string toHex(const uint8_t* data, size_t len) {
-  static const char kHex[] = "0123456789abcdef";
-  std::string out;
-  out.reserve(len * 2);
-  for (size_t i = 0; i < len; ++i) {
-    out.push_back(kHex[(data[i] >> 4) & 0xF]);
-    out.push_back(kHex[data[i] & 0xF]);
+static int db_append_ch(DynBuf* b, char c) {
+  if (!db_reserve(b, 1)) return 0;
+  b->data[b->len++] = c;
+  b->data[b->len] = '\0';
+  return 1;
+}
+
+static int db_append_i64(DynBuf* b, int64_t v) {
+  char tmp[32];
+  int  n = snprintf(tmp, sizeof(tmp), "%lld", (long long)v);
+  return n > 0 ? db_append_mem(b, tmp, (size_t)n) : 0;
+}
+
+/* ==================== UTF-8 / UTF-16 与编码工具 ==================== */
+
+static wchar_t* utf8_to_wide(const char* s) {
+  int      n;
+  wchar_t* w;
+  if (!s || !s[0]) {
+    w = (wchar_t*)calloc(1, sizeof(wchar_t));
+    return w;
   }
-  return out;
+  n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
+  if (n <= 0) return NULL;
+  w = (wchar_t*)malloc((size_t)n * sizeof(wchar_t));
+  if (!w) return NULL;
+  MultiByteToWideChar(CP_UTF8, 0, s, -1, w, n);
+  return w;
 }
 
-bool base64Decode(const std::string& in, std::vector<uint8_t>& out) {
-  static const int8_t kDec[256] = {
-      -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-      -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,62,-1,-1,-1,63,52,53,54,55,56,57,58,59,60,61,-1,-1,-1,-2,-1,-1,
-      -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,-1,-1,-1,-1,-1,
-      -1,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,-1,-1,-1,-1,-1,
-      -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-      -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-      -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-      -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  };
-  out.clear();
-  uint32_t val = 0;
-  int valb = -8;
-  for (unsigned char c : in) {
-    if (c == '\r' || c == '\n' || c == ' ' || c == '\t') continue;
-    int8_t d = kDec[c];
-    if (d == -2) break;  // '='
-    if (d < 0) return false;
-    val = (val << 6) + static_cast<uint32_t>(d);
+static char* wide_to_utf8(const wchar_t* w) {
+  int   n;
+  char* s;
+  if (!w || !w[0]) return dup_str("");
+  n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+  if (n <= 0) return NULL;
+  s = (char*)malloc((size_t)n);
+  if (!s) return NULL;
+  WideCharToMultiByte(CP_UTF8, 0, w, -1, s, n, NULL, NULL);
+  return s;
+}
+
+static int b64_val(unsigned char c) {
+  if (c >= 'A' && c <= 'Z') return (int)(c - 'A');
+  if (c >= 'a' && c <= 'z') return (int)(c - 'a') + 26;
+  if (c >= '0' && c <= '9') return (int)(c - '0') + 52;
+  if (c == '+' || c == '-') return 62;
+  if (c == '/' || c == '_') return 63;
+  return -1;
+}
+
+static int b64_decode(const char* s, uint8_t* out, size_t out_cap, size_t* out_len) {
+  int    val = 0;
+  int    valb = -8;
+  size_t len = 0;
+  if (!s || !out || !out_len) return 0;
+  while (*s) {
+    unsigned char c = (unsigned char)*s++;
+    int           d;
+    if (isspace(c) || c == '=') continue;
+    d = b64_val(c);
+    if (d < 0) return 0;
+    val = (val << 6) + d;
     valb += 6;
     if (valb >= 0) {
-      out.push_back(static_cast<uint8_t>((val >> valb) & 0xFF));
+      if (len >= out_cap) return 0;
+      out[len++] = (uint8_t)((val >> valb) & 0xFF);
       valb -= 8;
     }
   }
-  return true;
+  *out_len = len;
+  return 1;
 }
 
-bool cngHash(LPCWSTR algId, const uint8_t* data, size_t len, std::vector<uint8_t>& digest) {
-  BCRYPT_ALG_HANDLE hAlg = nullptr;
-  BCRYPT_HASH_HANDLE hHash = nullptr;
-  DWORD hashLen = 0, cbRes = 0;
-  bool ok = false;
-  if (BCryptOpenAlgorithmProvider(&hAlg, algId, nullptr, 0) == 0 &&
-      BCryptGetProperty(hAlg, BCRYPT_HASH_LENGTH, reinterpret_cast<PUCHAR>(&hashLen), sizeof(hashLen), &cbRes, 0) == 0 &&
-      BCryptCreateHash(hAlg, &hHash, nullptr, 0, nullptr, 0, 0) == 0) {
-    if (len == 0 || BCryptHashData(hHash, const_cast<PUCHAR>(data), static_cast<ULONG>(len), 0) == 0) {
-      digest.resize(hashLen);
-      if (BCryptFinishHash(hHash, digest.data(), hashLen, 0) == 0) ok = true;
+static void bytes_to_hex(const uint8_t* data, size_t len, char* out_hex) {
+  static const char kHex[] = "0123456789abcdef";
+  size_t            i;
+  for (i = 0; i < len; ++i) {
+    out_hex[i * 2] = kHex[(data[i] >> 4) & 0x0F];
+    out_hex[i * 2 + 1] = kHex[data[i] & 0x0F];
+  }
+  out_hex[len * 2] = '\0';
+}
+
+/* ==================== 轻量内置 C JSON 解析与序列化 ==================== */
+
+typedef enum JsonType {
+  JSON_NULL = 0,
+  JSON_BOOL,
+  JSON_INT,
+  JSON_DOUBLE,
+  JSON_STRING,
+  JSON_ARRAY,
+  JSON_OBJECT
+} JsonType;
+
+typedef struct JsonVal  JsonVal;
+typedef struct JsonPair JsonPair;
+
+struct JsonPair {
+  char*    key;
+  JsonVal* val;
+};
+
+struct JsonVal {
+  JsonType type;
+  int      b;
+  int64_t  i;
+  double   d;
+  char*    s;
+  JsonVal** arr;
+  size_t    arr_len;
+  JsonPair* obj;
+  size_t    obj_len;
+};
+
+static JsonVal* json_new(JsonType t) {
+  JsonVal* v = (JsonVal*)calloc(1, sizeof(JsonVal));
+  if (v) v->type = t;
+  return v;
+}
+
+static void json_free(JsonVal* v) {
+  size_t i;
+  if (!v) return;
+  if (v->type == JSON_STRING) {
+    free(v->s);
+  } else if (v->type == JSON_ARRAY) {
+    for (i = 0; i < v->arr_len; ++i) json_free(v->arr[i]);
+    free(v->arr);
+  } else if (v->type == JSON_OBJECT) {
+    for (i = 0; i < v->obj_len; ++i) {
+      free(v->obj[i].key);
+      json_free(v->obj[i].val);
+    }
+    free(v->obj);
+  }
+  free(v);
+}
+
+typedef struct JsonParser {
+  const char* src;
+  size_t      len;
+  size_t      pos;
+  int         depth;
+} JsonParser;
+
+static void jp_skip_ws(JsonParser* p) {
+  while (p->pos < p->len) {
+    unsigned char c = (unsigned char)p->src[p->pos];
+    if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+      p->pos++;
+    } else {
+      break;
     }
   }
-  if (hHash) BCryptDestroyHash(hHash);
-  if (hAlg) BCryptCloseAlgorithmProvider(hAlg, 0);
+}
+
+static int jp_parse_hex4(JsonParser* p, unsigned int* out) {
+  unsigned int v = 0;
+  int          i;
+  if (p->pos + 4 > p->len) return 0;
+  for (i = 0; i < 4; ++i) {
+    char c = p->src[p->pos++];
+    v <<= 4;
+    if (c >= '0' && c <= '9') v |= (unsigned int)(c - '0');
+    else if (c >= 'a' && c <= 'f') v |= (unsigned int)(c - 'a' + 10);
+    else if (c >= 'A' && c <= 'F') v |= (unsigned int)(c - 'A' + 10);
+    else return 0;
+  }
+  *out = v;
+  return 1;
+}
+
+static int db_append_utf8_cp(DynBuf* b, unsigned int cp) {
+  if (cp <= 0x7Fu) {
+    return db_append_ch(b, (char)cp);
+  } else if (cp <= 0x7FFu) {
+    return db_append_ch(b, (char)(0xC0u | (cp >> 6))) &&
+           db_append_ch(b, (char)(0x80u | (cp & 0x3Fu)));
+  } else if (cp <= 0xFFFFu) {
+    return db_append_ch(b, (char)(0xE0u | (cp >> 12))) &&
+           db_append_ch(b, (char)(0x80u | ((cp >> 6) & 0x3Fu))) &&
+           db_append_ch(b, (char)(0x80u | (cp & 0x3Fu)));
+  } else if (cp <= 0x10FFFFu) {
+    return db_append_ch(b, (char)(0xF0u | (cp >> 18))) &&
+           db_append_ch(b, (char)(0x80u | ((cp >> 12) & 0x3Fu))) &&
+           db_append_ch(b, (char)(0x80u | ((cp >> 6) & 0x3Fu))) &&
+           db_append_ch(b, (char)(0x80u | (cp & 0x3Fu)));
+  }
+  return 0;
+}
+
+static char* jp_parse_string_raw(JsonParser* p) {
+  DynBuf b;
+  if (p->pos >= p->len || p->src[p->pos] != '"') return NULL;
+  p->pos++;
+  db_init(&b);
+  if (!db_reserve(&b, 16)) return NULL;
+  b.data[0] = '\0';
+
+  while (p->pos < p->len) {
+    char c = p->src[p->pos++];
+    if (c == '"') {
+      return b.data;
+    }
+    if (c == '\\') {
+      char e;
+      if (p->pos >= p->len) {
+        db_free(&b);
+        return NULL;
+      }
+      e = p->src[p->pos++];
+      switch (e) {
+        case '"':  if (!db_append_ch(&b, '"'))  { db_free(&b); return NULL; } break;
+        case '\\': if (!db_append_ch(&b, '\\')) { db_free(&b); return NULL; } break;
+        case '/':  if (!db_append_ch(&b, '/'))  { db_free(&b); return NULL; } break;
+        case 'b':  if (!db_append_ch(&b, '\b')) { db_free(&b); return NULL; } break;
+        case 'f':  if (!db_append_ch(&b, '\f')) { db_free(&b); return NULL; } break;
+        case 'n':  if (!db_append_ch(&b, '\n')) { db_free(&b); return NULL; } break;
+        case 'r':  if (!db_append_ch(&b, '\r')) { db_free(&b); return NULL; } break;
+        case 't':  if (!db_append_ch(&b, '\t')) { db_free(&b); return NULL; } break;
+        case 'u': {
+          unsigned int cp = 0;
+          if (!jp_parse_hex4(p, &cp)) { db_free(&b); return NULL; }
+          if (cp >= 0xD800u && cp <= 0xDBFFu && p->pos + 6 <= p->len &&
+              p->src[p->pos] == '\\' && p->src[p->pos + 1] == 'u') {
+            unsigned int lo = 0;
+            p->pos += 2;
+            if (!jp_parse_hex4(p, &lo) || lo < 0xDC00u || lo > 0xDFFFu) {
+              db_free(&b);
+              return NULL;
+            }
+            cp = 0x10000u + (((cp - 0xD800u) << 10) | (lo - 0xDC00u));
+          }
+          if (!db_append_utf8_cp(&b, cp)) { db_free(&b); return NULL; }
+          break;
+        }
+        default:
+          db_free(&b);
+          return NULL;
+      }
+    } else if ((unsigned char)c < 0x20u) {
+      db_free(&b);
+      return NULL;
+    } else {
+      if (!db_append_ch(&b, c)) { db_free(&b); return NULL; }
+    }
+  }
+  db_free(&b);
+  return NULL;
+}
+
+static JsonVal* jp_parse_val(JsonParser* p);
+
+static JsonVal* jp_parse_array(JsonParser* p) {
+  JsonVal* v;
+  size_t   cap = 0;
+  p->pos++; /* '[' */
+  v = json_new(JSON_ARRAY);
+  if (!v) return NULL;
+  jp_skip_ws(p);
+  if (p->pos < p->len && p->src[p->pos] == ']') {
+    p->pos++;
+    return v;
+  }
+  for (;;) {
+    JsonVal*  item;
+    JsonVal** next;
+    jp_skip_ws(p);
+    item = jp_parse_val(p);
+    if (!item) { json_free(v); return NULL; }
+    if (v->arr_len >= cap) {
+      size_t ncap = cap ? cap * 2 : 8;
+      next = (JsonVal**)realloc(v->arr, ncap * sizeof(JsonVal*));
+      if (!next) { json_free(item); json_free(v); return NULL; }
+      v->arr = next;
+      cap = ncap;
+    }
+    v->arr[v->arr_len++] = item;
+    jp_skip_ws(p);
+    if (p->pos < p->len && p->src[p->pos] == ',') {
+      p->pos++;
+      continue;
+    }
+    if (p->pos < p->len && p->src[p->pos] == ']') {
+      p->pos++;
+      return v;
+    }
+    json_free(v);
+    return NULL;
+  }
+}
+
+static JsonVal* jp_parse_object(JsonParser* p) {
+  JsonVal* v;
+  size_t   cap = 0;
+  p->pos++; /* '{' */
+  v = json_new(JSON_OBJECT);
+  if (!v) return NULL;
+  jp_skip_ws(p);
+  if (p->pos < p->len && p->src[p->pos] == '}') {
+    p->pos++;
+    return v;
+  }
+  for (;;) {
+    char*     key;
+    JsonVal*  val;
+    JsonPair* next;
+    jp_skip_ws(p);
+    key = jp_parse_string_raw(p);
+    if (!key) { json_free(v); return NULL; }
+    jp_skip_ws(p);
+    if (p->pos >= p->len || p->src[p->pos] != ':') {
+      free(key);
+      json_free(v);
+      return NULL;
+    }
+    p->pos++;
+    jp_skip_ws(p);
+    val = jp_parse_val(p);
+    if (!val) {
+      free(key);
+      json_free(v);
+      return NULL;
+    }
+    if (v->obj_len >= cap) {
+      size_t ncap = cap ? cap * 2 : 8;
+      next = (JsonPair*)realloc(v->obj, ncap * sizeof(JsonPair));
+      if (!next) { free(key); json_free(val); json_free(v); return NULL; }
+      v->obj = next;
+      cap = ncap;
+    }
+    v->obj[v->obj_len].key = key;
+    v->obj[v->obj_len].val = val;
+    v->obj_len++;
+    jp_skip_ws(p);
+    if (p->pos < p->len && p->src[p->pos] == ',') {
+      p->pos++;
+      continue;
+    }
+    if (p->pos < p->len && p->src[p->pos] == '}') {
+      p->pos++;
+      return v;
+    }
+    json_free(v);
+    return NULL;
+  }
+}
+
+static JsonVal* jp_parse_number(JsonParser* p) {
+  size_t   start = p->pos;
+  int      is_float = 0;
+  char     buf[64];
+  size_t   n;
+  char*    end = NULL;
+  JsonVal* v;
+
+  if (p->pos < p->len && p->src[p->pos] == '-') p->pos++;
+  if (p->pos >= p->len || !isdigit((unsigned char)p->src[p->pos])) return NULL;
+  while (p->pos < p->len && isdigit((unsigned char)p->src[p->pos])) p->pos++;
+  if (p->pos < p->len && p->src[p->pos] == '.') {
+    is_float = 1;
+    p->pos++;
+    if (p->pos >= p->len || !isdigit((unsigned char)p->src[p->pos])) return NULL;
+    while (p->pos < p->len && isdigit((unsigned char)p->src[p->pos])) p->pos++;
+  }
+  if (p->pos < p->len && (p->src[p->pos] == 'e' || p->src[p->pos] == 'E')) {
+    is_float = 1;
+    p->pos++;
+    if (p->pos < p->len && (p->src[p->pos] == '+' || p->src[p->pos] == '-')) p->pos++;
+    if (p->pos >= p->len || !isdigit((unsigned char)p->src[p->pos])) return NULL;
+    while (p->pos < p->len && isdigit((unsigned char)p->src[p->pos])) p->pos++;
+  }
+  n = p->pos - start;
+  if (n == 0 || n >= sizeof(buf)) return NULL;
+  memcpy(buf, p->src + start, n);
+  buf[n] = '\0';
+
+  if (is_float) {
+    double d = strtod(buf, &end);
+    if (!end || *end != '\0') return NULL;
+    v = json_new(JSON_DOUBLE);
+    if (v) v->d = d;
+    return v;
+  } else {
+    long long i = strtoll(buf, &end, 10);
+    if (!end || *end != '\0') return NULL;
+    v = json_new(JSON_INT);
+    if (v) v->i = (int64_t)i;
+    return v;
+  }
+}
+
+static JsonVal* jp_parse_val(JsonParser* p) {
+  char     c;
+  JsonVal* v;
+  jp_skip_ws(p);
+  if (p->pos >= p->len || p->depth > 64) return NULL;
+  c = p->src[p->pos];
+  if (c == 'n' && p->pos + 4 <= p->len && memcmp(p->src + p->pos, "null", 4) == 0) {
+    p->pos += 4;
+    return json_new(JSON_NULL);
+  }
+  if (c == 't' && p->pos + 4 <= p->len && memcmp(p->src + p->pos, "true", 4) == 0) {
+    p->pos += 4;
+    v = json_new(JSON_BOOL);
+    if (v) v->b = 1;
+    return v;
+  }
+  if (c == 'f' && p->pos + 5 <= p->len && memcmp(p->src + p->pos, "false", 5) == 0) {
+    p->pos += 5;
+    v = json_new(JSON_BOOL);
+    if (v) v->b = 0;
+    return v;
+  }
+  if (c == '"') {
+    char* s = jp_parse_string_raw(p);
+    if (!s) return NULL;
+    v = json_new(JSON_STRING);
+    if (!v) { free(s); return NULL; }
+    v->s = s;
+    return v;
+  }
+  if (c == '[') {
+    p->depth++;
+    v = jp_parse_array(p);
+    p->depth--;
+    return v;
+  }
+  if (c == '{') {
+    p->depth++;
+    v = jp_parse_object(p);
+    p->depth--;
+    return v;
+  }
+  if (c == '-' || isdigit((unsigned char)c)) {
+    return jp_parse_number(p);
+  }
+  return NULL;
+}
+
+static JsonVal* json_parse(const char* text, size_t len) {
+  JsonParser p;
+  JsonVal*   v;
+  if (!text) return NULL;
+  p.src = text;
+  p.len = len;
+  p.pos = 0;
+  p.depth = 0;
+  v = jp_parse_val(&p);
+  if (!v) return NULL;
+  jp_skip_ws(&p);
+  if (p.pos != p.len) {
+    json_free(v);
+    return NULL;
+  }
+  return v;
+}
+
+static const JsonVal* json_get(const JsonVal* obj, const char* key) {
+  size_t i;
+  if (!obj || obj->type != JSON_OBJECT || !key) return NULL;
+  for (i = 0; i < obj->obj_len; ++i) {
+    if (strcmp(obj->obj[i].key, key) == 0) return obj->obj[i].val;
+  }
+  return NULL;
+}
+
+static const char* json_str(const JsonVal* v, const char* def) {
+  return (v && v->type == JSON_STRING && v->s) ? v->s : def;
+}
+
+static int64_t json_i64(const JsonVal* v, int64_t def) {
+  if (!v) return def;
+  if (v->type == JSON_INT) return v->i;
+  if (v->type == JSON_DOUBLE) return (int64_t)v->d;
+  return def;
+}
+
+static double json_dbl(const JsonVal* v, double def) {
+  if (!v) return def;
+  if (v->type == JSON_DOUBLE) return v->d;
+  if (v->type == JSON_INT) return (double)v->i;
+  return def;
+}
+
+static int json_bool(const JsonVal* v, int def) {
+  if (!v) return def;
+  if (v->type == JSON_BOOL) return v->b ? 1 : 0;
+  if (v->type == JSON_INT) return v->i != 0 ? 1 : 0;
+  return def;
+}
+
+static int json_is_null(const JsonVal* v) {
+  return (!v || v->type == JSON_NULL) ? 1 : 0;
+}
+
+static int json_append_escaped(DynBuf* b, const char* s) {
+  if (!db_append_ch(b, '"')) return 0;
+  if (s) {
+    while (*s) {
+      unsigned char c = (unsigned char)*s++;
+      switch (c) {
+        case '"':  if (!db_append_str(b, "\\\"")) return 0; break;
+        case '\\': if (!db_append_str(b, "\\\\")) return 0; break;
+        case '\b': if (!db_append_str(b, "\\b"))  return 0; break;
+        case '\f': if (!db_append_str(b, "\\f"))  return 0; break;
+        case '\n': if (!db_append_str(b, "\\n"))  return 0; break;
+        case '\r': if (!db_append_str(b, "\\r"))  return 0; break;
+        case '\t': if (!db_append_str(b, "\\t"))  return 0; break;
+        default:
+          if (c < 0x20u) {
+            char tmp[8];
+            snprintf(tmp, sizeof(tmp), "\\u%04x", (unsigned int)c);
+            if (!db_append_str(b, tmp)) return 0;
+          } else {
+            if (!db_append_ch(b, (char)c)) return 0;
+          }
+          break;
+      }
+    }
+  }
+  return db_append_ch(b, '"');
+}
+
+static int json_dump_into(DynBuf* b, const JsonVal* v) {
+  size_t i;
+  if (!v || v->type == JSON_NULL) return db_append_str(b, "null");
+  switch (v->type) {
+    case JSON_BOOL:
+      return db_append_str(b, v->b ? "true" : "false");
+    case JSON_INT:
+      return db_append_i64(b, v->i);
+    case JSON_DOUBLE: {
+      char tmp[64];
+      int  n = snprintf(tmp, sizeof(tmp), "%.15g", v->d);
+      return n > 0 ? db_append_mem(b, tmp, (size_t)n) : 0;
+    }
+    case JSON_STRING:
+      return json_append_escaped(b, v->s);
+    case JSON_ARRAY:
+      if (!db_append_ch(b, '[')) return 0;
+      for (i = 0; i < v->arr_len; ++i) {
+        if (i > 0 && !db_append_ch(b, ',')) return 0;
+        if (!json_dump_into(b, v->arr[i])) return 0;
+      }
+      return db_append_ch(b, ']');
+    case JSON_OBJECT:
+      if (!db_append_ch(b, '{')) return 0;
+      for (i = 0; i < v->obj_len; ++i) {
+        if (i > 0 && !db_append_ch(b, ',')) return 0;
+        if (!json_append_escaped(b, v->obj[i].key)) return 0;
+        if (!db_append_ch(b, ':')) return 0;
+        if (!json_dump_into(b, v->obj[i].val)) return 0;
+      }
+      return db_append_ch(b, '}');
+    default:
+      return db_append_str(b, "null");
+  }
+}
+
+/* JSON 对象构造小帮手 */
+static int jb_field_str(DynBuf* b, int* first, const char* key, const char* val) {
+  if (!(*first)) {
+    if (!db_append_ch(b, ',')) return 0;
+  }
+  *first = 0;
+  return json_append_escaped(b, key) && db_append_ch(b, ':') && json_append_escaped(b, val ? val : "");
+}
+
+static int jb_field_i64(DynBuf* b, int* first, const char* key, int64_t val) {
+  if (!(*first)) {
+    if (!db_append_ch(b, ',')) return 0;
+  }
+  *first = 0;
+  return json_append_escaped(b, key) && db_append_ch(b, ':') && db_append_i64(b, val);
+}
+
+static int jb_field_bool(DynBuf* b, int* first, const char* key, int val) {
+  if (!(*first)) {
+    if (!db_append_ch(b, ',')) return 0;
+  }
+  *first = 0;
+  return json_append_escaped(b, key) && db_append_ch(b, ':') && db_append_str(b, val ? "true" : "false");
+}
+
+static int jb_field_raw(DynBuf* b, int* first, const char* key, const char* raw_json) {
+  if (!(*first)) {
+    if (!db_append_ch(b, ',')) return 0;
+  }
+  *first = 0;
+  return json_append_escaped(b, key) && db_append_ch(b, ':') && db_append_str(b, raw_json);
+}
+
+/* ==================== Windows CNG：哈希 / 随机数 / ECDSA P-256 验签 ==================== */
+
+static int cng_hash(LPCWSTR alg_id, const uint8_t* data, size_t len, uint8_t* out_digest, DWORD out_cap, DWORD* out_len) {
+  BCRYPT_ALG_HANDLE  h_alg = NULL;
+  BCRYPT_HASH_HANDLE h_hash = NULL;
+  DWORD              hash_len = 0;
+  DWORD              cb_res = 0;
+  int                ok = 0;
+
+  if (BCryptOpenAlgorithmProvider(&h_alg, alg_id, NULL, 0) == 0 &&
+      BCryptGetProperty(h_alg, BCRYPT_HASH_LENGTH, (PUCHAR)&hash_len, sizeof(hash_len), &cb_res, 0) == 0 &&
+      hash_len <= out_cap &&
+      BCryptCreateHash(h_alg, &h_hash, NULL, 0, NULL, 0, 0) == 0) {
+    const uint8_t* ptr = data;
+    size_t         rem = len;
+    int            fed = 1;
+    while (rem > 0) {
+      ULONG chunk = rem > (size_t)0x40000000u ? 0x40000000u : (ULONG)rem;
+      if (BCryptHashData(h_hash, (PUCHAR)ptr, chunk, 0) != 0) {
+        fed = 0;
+        break;
+      }
+      ptr += chunk;
+      rem -= chunk;
+    }
+    if (fed && BCryptFinishHash(h_hash, out_digest, hash_len, 0) == 0) {
+      *out_len = hash_len;
+      ok = 1;
+    }
+  }
+  if (h_hash) BCryptDestroyHash(h_hash);
+  if (h_alg) BCryptCloseAlgorithmProvider(h_alg, 0);
   return ok;
 }
 
-bool cngHashFile(LPCWSTR algId, const std::string& path, std::string& outHex) {
-  std::wstring wpath = utf8ToWide(path);
-  HANDLE hFile = CreateFileW(wpath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (hFile == INVALID_HANDLE_VALUE) return false;
+static int cng_hash_file(LPCWSTR alg_id, const char* path, char* out_hex, size_t out_hex_cap) {
+  wchar_t*           wpath = utf8_to_wide(path);
+  HANDLE             hf = INVALID_HANDLE_VALUE;
+  BCRYPT_ALG_HANDLE  h_alg = NULL;
+  BCRYPT_HASH_HANDLE h_hash = NULL;
+  DWORD              hash_len = 0;
+  DWORD              cb_res = 0;
+  uint8_t            digest[64];
+  uint8_t            buf[32768];
+  int                ok = 0;
 
-  BCRYPT_ALG_HANDLE hAlg = nullptr;
-  BCRYPT_HASH_HANDLE hHash = nullptr;
-  DWORD hashLen = 0, cbRes = 0;
-  bool ok = false;
-  if (BCryptOpenAlgorithmProvider(&hAlg, algId, nullptr, 0) == 0 &&
-      BCryptGetProperty(hAlg, BCRYPT_HASH_LENGTH, reinterpret_cast<PUCHAR>(&hashLen), sizeof(hashLen), &cbRes, 0) == 0 &&
-      BCryptCreateHash(hAlg, &hHash, nullptr, 0, nullptr, 0, 0) == 0) {
-    std::vector<uint8_t> buf(65536);
-    DWORD read = 0;
-    ok = true;
-    while (ReadFile(hFile, buf.data(), static_cast<DWORD>(buf.size()), &read, nullptr) && read > 0) {
-      if (BCryptHashData(hHash, buf.data(), read, 0) != 0) {
-        ok = false;
+  if (!wpath) return 0;
+  hf = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+  free(wpath);
+  if (hf == INVALID_HANDLE_VALUE) return 0;
+
+  if (BCryptOpenAlgorithmProvider(&h_alg, alg_id, NULL, 0) == 0 &&
+      BCryptGetProperty(h_alg, BCRYPT_HASH_LENGTH, (PUCHAR)&hash_len, sizeof(hash_len), &cb_res, 0) == 0 &&
+      hash_len <= sizeof(digest) &&
+      (size_t)(hash_len * 2 + 1) <= out_hex_cap &&
+      BCryptCreateHash(h_alg, &h_hash, NULL, 0, NULL, 0, 0) == 0) {
+    DWORD got = 0;
+    int   read_ok = 1;
+    while (ReadFile(hf, buf, (DWORD)sizeof(buf), &got, NULL)) {
+      if (got == 0) break;
+      if (BCryptHashData(h_hash, buf, got, 0) != 0) {
+        read_ok = 0;
         break;
       }
     }
-    if (ok) {
-      std::vector<uint8_t> digest(hashLen);
-      ok = (BCryptFinishHash(hHash, digest.data(), hashLen, 0) == 0);
-      if (ok) outHex = toHex(digest.data(), digest.size());
+    if (read_ok && BCryptFinishHash(h_hash, digest, hash_len, 0) == 0) {
+      bytes_to_hex(digest, hash_len, out_hex);
+      ok = 1;
     }
   }
-  if (hHash) BCryptDestroyHash(hHash);
-  if (hAlg) BCryptCloseAlgorithmProvider(hAlg, 0);
-  CloseHandle(hFile);
+
+  if (h_hash) BCryptDestroyHash(h_hash);
+  if (h_alg) BCryptCloseAlgorithmProvider(h_alg, 0);
+  CloseHandle(hf);
   return ok;
 }
 
-std::string randomNonceHex(size_t bytes = 12) {
-  std::vector<uint8_t> buf(bytes);
-  if (BCryptGenRandom(nullptr, buf.data(), static_cast<ULONG>(buf.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
-    for (size_t i = 0; i < bytes; ++i) buf[i] = static_cast<uint8_t>(GetTickCount64() ^ (i * 131));
+static void random_nonce_hex(char out_hex[25]) {
+  uint8_t buf[12];
+  if (BCryptGenRandom(NULL, buf, (ULONG)sizeof(buf), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+    DWORD i;
+    DWORD seed = GetTickCount() ^ GetCurrentProcessId();
+    for (i = 0; i < 12; ++i) {
+      seed = seed * 1664525u + 1013904223u;
+      buf[i] = (uint8_t)(seed >> 24);
+    }
   }
-  return toHex(buf.data(), buf.size());
+  bytes_to_hex(buf, sizeof(buf), out_hex);
 }
 
-/** 验证 MixrAuth 响应签名（Windows CNG 原生 ECDSA P-256 + SHA-256 + IEEE P1363 64B） */
-bool verifySignature(
-    const std::string& pubB64,
-    const std::string& appId,
-    const std::string& endpoint,
-    const std::string& nonce,
-    const std::string& rawBody,
-    const std::string& sigB64) {
-  if (pubB64.empty() || sigB64.empty()) return false;
-  std::vector<uint8_t> pub65, sig64;
-  if (!base64Decode(pubB64, pub65) || pub65.size() != 65 || pub65[0] != 0x04) return false;
-  if (!base64Decode(sigB64, sig64) || sig64.size() != 64) return false;
+/** 校验服务端响应头 X-Sig（ECDSA P-256 SHA-256 IEEE P1363 64 字节原始签名） */
+static int verify_signature(
+    const char* pub_b64,
+    const char* app_id,
+    const char* endpoint,
+    const char* nonce,
+    const char* raw_body,
+    size_t      raw_body_len,
+    const char* sig_b64) {
+  uint8_t           pub[72];
+  size_t            pub_len = 0;
+  uint8_t           sig[72];
+  size_t            sig_len = 0;
+  DynBuf            msg;
+  uint8_t           digest[32];
+  DWORD             digest_len = 0;
+  uint8_t           blob[sizeof(BCRYPT_ECCKEY_BLOB) + 64];
+  BCRYPT_ECCKEY_BLOB* hdr;
+  BCRYPT_ALG_HANDLE h_alg = NULL;
+  BCRYPT_KEY_HANDLE h_key = NULL;
+  int               ok = 0;
 
-  std::string payload;
-  payload.reserve(16 + appId.size() + endpoint.size() + nonce.size() + rawBody.size());
-  payload += "MIXRAUTH-V1|";
-  payload += appId;
-  payload.push_back('|');
-  payload += endpoint;
-  payload.push_back('|');
-  payload += nonce;
-  payload.push_back('|');
-  payload += rawBody;
+  if (!pub_b64 || !pub_b64[0] || !sig_b64 || !sig_b64[0]) return 0;
+  if (!b64_decode(pub_b64, pub, sizeof(pub), &pub_len) || pub_len != 65 || pub[0] != 0x04) return 0;
+  if (!b64_decode(sig_b64, sig, sizeof(sig), &sig_len) || sig_len != 64) return 0;
 
-  std::vector<uint8_t> digest;
-  if (!cngHash(BCRYPT_SHA256_ALGORITHM, reinterpret_cast<const uint8_t*>(payload.data()), payload.size(), digest) || digest.size() != 32) {
-    return false;
+  db_init(&msg);
+  if (!db_append_str(&msg, "MIXRAUTH-V1|") ||
+      !db_append_str(&msg, app_id) ||
+      !db_append_ch(&msg, '|') ||
+      !db_append_str(&msg, endpoint) ||
+      !db_append_ch(&msg, '|') ||
+      !db_append_str(&msg, nonce) ||
+      !db_append_ch(&msg, '|') ||
+      !db_append_mem(&msg, raw_body, raw_body_len)) {
+    db_free(&msg);
+    return 0;
   }
 
-  std::vector<uint8_t> blob(sizeof(BCRYPT_ECCKEY_BLOB) + 64);
-  auto* hdr = reinterpret_cast<BCRYPT_ECCKEY_BLOB*>(blob.data());
+  if (!cng_hash(BCRYPT_SHA256_ALGORITHM, (const uint8_t*)msg.data, msg.len, digest, sizeof(digest), &digest_len) ||
+      digest_len != 32) {
+    db_free(&msg);
+    return 0;
+  }
+  db_free(&msg);
+
+  hdr = (BCRYPT_ECCKEY_BLOB*)blob;
   hdr->dwMagic = BCRYPT_ECDSA_PUBLIC_P256_MAGIC;
   hdr->cbKey = 32;
-  std::memcpy(blob.data() + sizeof(BCRYPT_ECCKEY_BLOB), pub65.data() + 1, 64);
+  memcpy(blob + sizeof(BCRYPT_ECCKEY_BLOB), pub + 1, 64);
 
-  BCRYPT_ALG_HANDLE hAlg = nullptr;
-  BCRYPT_KEY_HANDLE hKey = nullptr;
-  bool verified = false;
-  if (BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_ECDSA_P256_ALGORITHM, nullptr, 0) == 0 &&
-      BCryptImportKeyPair(hAlg, nullptr, BCRYPT_ECCPUBLIC_BLOB, &hKey, blob.data(), static_cast<ULONG>(blob.size()), 0) == 0) {
-    NTSTATUS st = BCryptVerifySignature(
-        hKey, nullptr, digest.data(), static_cast<ULONG>(digest.size()),
-        sig64.data(), static_cast<ULONG>(sig64.size()), 0);
-    verified = (st == 0);
+  if (BCryptOpenAlgorithmProvider(&h_alg, BCRYPT_ECDSA_P256_ALGORITHM, NULL, 0) == 0 &&
+      BCryptImportKeyPair(h_alg, NULL, BCRYPT_ECCPUBLIC_BLOB, &h_key, blob, (ULONG)sizeof(blob), 0) == 0) {
+    if (BCryptVerifySignature(h_key, NULL, digest, 32, sig, 64, 0) == 0) {
+      ok = 1;
+    }
   }
-  if (hKey) BCryptDestroyKey(hKey);
-  if (hAlg) BCryptCloseAlgorithmProvider(hAlg, 0);
-  return verified;
+  if (h_key) BCryptDestroyKey(h_key);
+  if (h_alg) BCryptCloseAlgorithmProvider(h_alg, 0);
+  return ok;
 }
 
-// ======================== WinHTTP 封装 ========================
+/* ==================== WinHTTP（兼容 IPv4 / IPv6 与流式下载） ==================== */
 
-struct ParsedUrl {
-  bool https = false;
-  std::wstring host;
-  INTERNET_PORT port = 80;
-  std::wstring path;
-};
+typedef struct ParsedUrl {
+  int           https;
+  wchar_t       host[256];
+  INTERNET_PORT port;
+  wchar_t       path[1024];
+} ParsedUrl;
 
-bool parseUrl(const std::string& url, ParsedUrl& out) {
-  std::wstring wurl = utf8ToWide(url);
-  if (wurl.empty()) return false;
-  URL_COMPONENTS uc{};
+static int parse_url(const char* url, ParsedUrl* out) {
+  wchar_t*       wurl;
+  URL_COMPONENTS uc;
+  if (!url || !url[0] || !out) return 0;
+  memset(out, 0, sizeof(*out));
+  wurl = utf8_to_wide(url);
+  if (!wurl) return 0;
+
+  memset(&uc, 0, sizeof(uc));
   uc.dwStructSize = sizeof(uc);
-  uc.dwHostNameLength = static_cast<DWORD>(-1);
-  uc.dwUrlPathLength = static_cast<DWORD>(-1);
-  uc.dwExtraInfoLength = static_cast<DWORD>(-1);
-  if (!WinHttpCrackUrl(wurl.c_str(), static_cast<DWORD>(wurl.size()), 0, &uc)) return false;
-  if (uc.nScheme != INTERNET_SCHEME_HTTP && uc.nScheme != INTERNET_SCHEME_HTTPS) return false;
-  out.https = (uc.nScheme == INTERNET_SCHEME_HTTPS);
-  out.host.assign(uc.lpszHostName, uc.dwHostNameLength);
-  out.port = uc.nPort;
-  out.path.assign(uc.lpszUrlPath, uc.dwUrlPathLength);
-  if (uc.dwExtraInfoLength > 0) out.path.append(uc.lpszExtraInfo, uc.dwExtraInfoLength);
-  if (out.path.empty()) out.path = L"/";
-  return !out.host.empty();
-}
+  uc.lpszHostName = out->host;
+  uc.dwHostNameLength = (DWORD)(sizeof(out->host) / sizeof(out->host[0]));
+  uc.lpszUrlPath = out->path;
+  uc.dwUrlPathLength = (DWORD)(sizeof(out->path) / sizeof(out->path[0]));
 
-std::string joinUrl(const std::string& base, const std::string& path) {
-  if (path.rfind("http://", 0) == 0 || path.rfind("https://", 0) == 0) return path;
-  std::string b = base;
-  while (!b.empty() && b.back() == '/') b.pop_back();
-  if (path.empty()) return b;
-  if (path.front() == '/') return b + path;
-  return b + "/" + path;
-}
-
-struct HttpResponse {
-  int status = 0;
-  std::string body;
-  std::string x_sig;
-  std::string x_md5;
-};
-
-std::string queryHeaderUtf8(HINTERNET hReq, const std::wstring& name) {
-  DWORD size = 0;
-  WinHttpQueryHeaders(hReq, WINHTTP_QUERY_CUSTOM, name.c_str(), WINHTTP_NO_OUTPUT_BUFFER, &size, WINHTTP_NO_HEADER_INDEX);
-  if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || size == 0) return {};
-  std::wstring buf(size / sizeof(wchar_t), L'\0');
-  if (!WinHttpQueryHeaders(hReq, WINHTTP_QUERY_CUSTOM, name.c_str(), &buf[0], &size, WINHTTP_NO_HEADER_INDEX)) return {};
-  while (!buf.empty() && buf.back() == L'\0') buf.pop_back();
-  return wideToUtf8(buf);
-}
-
-bool httpPostJson(
-    const std::string& fullUrl,
-    const std::string& body,
-    const std::vector<std::wstring>& headers,
-    int timeoutMs,
-    HttpResponse& resp,
-    std::string& errOut) {
-  ParsedUrl u;
-  if (!parseUrl(fullUrl, u)) {
-    errOut = "无效的服务端 URL: " + fullUrl;
-    return false;
+  if (!WinHttpCrackUrl(wurl, 0, 0, &uc)) {
+    free(wurl);
+    return 0;
   }
-  HINTERNET hSess = WinHttpOpen(L"MixrAuth-SDK/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-  if (!hSess) {
-    errOut = "WinHttpOpen 失败";
-    return false;
+  free(wurl);
+  if (uc.nScheme != INTERNET_SCHEME_HTTP && uc.nScheme != INTERNET_SCHEME_HTTPS) return 0;
+  out->https = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? 1 : 0;
+  out->port = uc.nPort;
+  if (out->path[0] == L'\0') {
+    out->path[0] = L'/';
+    out->path[1] = L'\0';
   }
-  WinHttpSetTimeouts(hSess, timeoutMs, timeoutMs, timeoutMs, timeoutMs);
+  return 1;
+}
 
-  HINTERNET hConn = WinHttpConnect(hSess, u.host.c_str(), u.port, 0);
-  HINTERNET hReq = nullptr;
-  bool ok = false;
-  if (hConn) {
-    DWORD flags = u.https ? WINHTTP_FLAG_SECURE : 0;
-    hReq = WinHttpOpenRequest(hConn, L"POST", u.path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
-    if (hReq) {
-      std::wstring allHeaders = L"Content-Type: application/json; charset=utf-8\r\n";
-      for (const auto& h : headers) {
-        allHeaders += h;
-        allHeaders += L"\r\n";
-      }
-      if (WinHttpSendRequest(
-              hReq, allHeaders.c_str(), static_cast<DWORD>(allHeaders.size()),
-              const_cast<char*>(body.data()), static_cast<DWORD>(body.size()),
-              static_cast<DWORD>(body.size()), 0) &&
-          WinHttpReceiveResponse(hReq, nullptr)) {
-        DWORD status = 0, sz = sizeof(status);
-        WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &sz, WINHTTP_NO_HEADER_INDEX);
-        resp.status = static_cast<int>(status);
-        resp.x_sig = queryHeaderUtf8(hReq, L"X-Sig");
-        resp.body.clear();
-        DWORD avail = 0;
-        while (WinHttpQueryDataAvailable(hReq, &avail) && avail > 0) {
-          size_t oldSz = resp.body.size();
-          resp.body.resize(oldSz + avail);
-          DWORD read = 0;
-          if (!WinHttpReadData(hReq, &resp.body[oldSz], avail, &read)) break;
-          resp.body.resize(oldSz + read);
-        }
-        ok = true;
-      } else {
-        errOut = "网络请求失败 (WinHTTP error " + std::to_string(GetLastError()) + ")";
-      }
-    } else {
-      errOut = "WinHttpOpenRequest 失败";
+static int join_url(const char* base, const char* path, char* out, size_t out_cap) {
+  size_t blen;
+  size_t plen;
+  if (!base || !path || !out || out_cap == 0) return 0;
+  blen = strlen(base);
+  while (blen > 0 && base[blen - 1] == '/') blen--;
+  if (path[0] == '/') path++;
+  plen = strlen(path);
+  if (blen + 1 + plen + 1 > out_cap) return 0;
+  memcpy(out, base, blen);
+  out[blen] = '/';
+  memcpy(out + blen + 1, path, plen + 1);
+  return 1;
+}
+
+static void query_http_header_utf8(HINTERNET h_req, LPCWSTR name, char* out, size_t out_cap) {
+  DWORD    sz = 0;
+  wchar_t* wbuf;
+  char*    u8;
+  out[0] = '\0';
+  WinHttpQueryHeaders(h_req, WINHTTP_QUERY_CUSTOM, name, WINHTTP_NO_OUTPUT_BUFFER, &sz, WINHTTP_NO_HEADER_INDEX);
+  if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || sz == 0) return;
+  wbuf = (wchar_t*)calloc(sz / sizeof(wchar_t) + 2, sizeof(wchar_t));
+  if (!wbuf) return;
+  if (WinHttpQueryHeaders(h_req, WINHTTP_QUERY_CUSTOM, name, wbuf, &sz, WINHTTP_NO_HEADER_INDEX)) {
+    u8 = wide_to_utf8(wbuf);
+    if (u8) {
+      copy_str(out, out_cap, u8);
+      free(u8);
     }
-  } else {
-    errOut = "WinHttpConnect 失败";
+  }
+  free(wbuf);
+}
+
+static int http_post_json(
+    const char* url,
+    const char* body,
+    size_t      body_len,
+    const char* app_id,
+    const char* nonce,
+    const char* token,
+    int         timeout_ms,
+    int*        out_status,
+    DynBuf*     out_body,
+    char        out_sig[160],
+    char        out_err[256]) {
+  ParsedUrl u;
+  HINTERNET h_sess = NULL;
+  HINTERNET h_conn = NULL;
+  HINTERNET h_req = NULL;
+  DynBuf    hdr_u8;
+  wchar_t*  hdr_w = NULL;
+  DWORD     flags;
+  DWORD     status = 0;
+  DWORD     st_sz = sizeof(status);
+  int       ok = 0;
+
+  *out_status = 0;
+  out_sig[0] = '\0';
+  out_err[0] = '\0';
+
+  if (!parse_url(url, &u)) {
+    copy_str(out_err, 256, "无效的服务端地址");
+    return 0;
   }
 
-  if (hReq) WinHttpCloseHandle(hReq);
-  if (hConn) WinHttpCloseHandle(hConn);
-  WinHttpCloseHandle(hSess);
+  h_sess = WinHttpOpen(L"MixrAuth-C-SDK/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+  if (!h_sess) {
+    copy_str(out_err, 256, "WinHttpOpen 失败");
+    return 0;
+  }
+  WinHttpSetTimeouts(h_sess, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
+
+  h_conn = WinHttpConnect(h_sess, u.host, u.port, 0);
+  if (!h_conn) {
+    copy_str(out_err, 256, "连接服务端失败");
+    goto cleanup;
+  }
+
+  flags = u.https ? WINHTTP_FLAG_SECURE : 0;
+  h_req = WinHttpOpenRequest(h_conn, L"POST", u.path, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+  if (!h_req) {
+    copy_str(out_err, 256, "创建 HTTP 请求失败");
+    goto cleanup;
+  }
+
+  db_init(&hdr_u8);
+  if (!db_append_str(&hdr_u8, "Content-Type: application/json\r\nX-App-Id: ") ||
+      !db_append_str(&hdr_u8, app_id) ||
+      !db_append_str(&hdr_u8, "\r\nX-Nonce: ") ||
+      !db_append_str(&hdr_u8, nonce) ||
+      !db_append_str(&hdr_u8, "\r\n")) {
+    db_free(&hdr_u8);
+    copy_str(out_err, 256, "内存不足");
+    goto cleanup;
+  }
+  if (token && token[0]) {
+    if (!db_append_str(&hdr_u8, "Authorization: Bearer ") ||
+        !db_append_str(&hdr_u8, token) ||
+        !db_append_str(&hdr_u8, "\r\n")) {
+      db_free(&hdr_u8);
+      copy_str(out_err, 256, "内存不足");
+      goto cleanup;
+    }
+  }
+  hdr_w = utf8_to_wide(hdr_u8.data);
+  db_free(&hdr_u8);
+  if (!hdr_w) {
+    copy_str(out_err, 256, "编码请求头失败");
+    goto cleanup;
+  }
+
+  if (!WinHttpSendRequest(
+          h_req,
+          hdr_w,
+          (DWORD)-1,
+          body_len > 0 ? (LPVOID)body : WINHTTP_NO_REQUEST_DATA,
+          (DWORD)body_len,
+          (DWORD)body_len,
+          0) ||
+      !WinHttpReceiveResponse(h_req, NULL)) {
+    snprintf(out_err, 256, "网络请求失败 (WinHTTP error %lu)", (unsigned long)GetLastError());
+    goto cleanup;
+  }
+
+  if (WinHttpQueryHeaders(h_req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &st_sz, WINHTTP_NO_HEADER_INDEX)) {
+    *out_status = (int)status;
+  }
+  query_http_header_utf8(h_req, L"X-Sig", out_sig, 160);
+
+  for (;;) {
+    DWORD avail = 0;
+    DWORD got = 0;
+    if (!WinHttpQueryDataAvailable(h_req, &avail)) {
+      copy_str(out_err, 256, "读取响应失败");
+      goto cleanup;
+    }
+    if (avail == 0) break;
+    if (!db_reserve(out_body, avail)) {
+      copy_str(out_err, 256, "响应体内存不足");
+      goto cleanup;
+    }
+    if (!WinHttpReadData(h_req, out_body->data + out_body->len, avail, &got)) {
+      copy_str(out_err, 256, "读取响应体失败");
+      goto cleanup;
+    }
+    out_body->len += got;
+    out_body->data[out_body->len] = '\0';
+  }
+  ok = 1;
+
+cleanup:
+  free(hdr_w);
+  if (h_req) WinHttpCloseHandle(h_req);
+  if (h_conn) WinHttpCloseHandle(h_conn);
+  if (h_sess) WinHttpCloseHandle(h_sess);
   return ok;
 }
 
-bool httpDownloadStream(
-    const std::string& fullUrl,
-    int timeoutMs,
-    const std::function<bool(const uint8_t*, size_t)>& sink,
-    ProgressCallback onProgress,
-    std::string& serverMd5Out,
-    std::string& errOut) {
+typedef int (*ChunkSink)(const uint8_t* data, size_t len, void* sink_ctx);
+
+static int http_download_stream(
+    const char*          url,
+    int                  timeout_ms,
+    ChunkSink            sink,
+    void*                sink_ctx,
+    MixrProgressCallback on_progress,
+    void*                userdata,
+    char                 out_md5[64],
+    char                 out_err[256]) {
   ParsedUrl u;
-  if (!parseUrl(fullUrl, u)) {
-    errOut = "无效的下载 URL";
-    return false;
-  }
-  HINTERNET hSess = WinHttpOpen(L"MixrAuth-SDK/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-  if (!hSess) {
-    errOut = "WinHttpOpen 失败";
-    return false;
-  }
-  WinHttpSetTimeouts(hSess, timeoutMs, timeoutMs, timeoutMs, timeoutMs);
-  HINTERNET hConn = WinHttpConnect(hSess, u.host.c_str(), u.port, 0);
-  HINTERNET hReq = nullptr;
-  bool ok = false;
-  if (hConn) {
-    DWORD flags = u.https ? WINHTTP_FLAG_SECURE : 0;
-    hReq = WinHttpOpenRequest(hConn, L"GET", u.path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
-    if (hReq && WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
-        WinHttpReceiveResponse(hReq, nullptr)) {
-      DWORD status = 0, sz = sizeof(status);
-      WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &sz, WINHTTP_NO_HEADER_INDEX);
-      if (status != 200) {
-        errOut = "下载失败，HTTP 状态码 " + std::to_string(status);
-      } else {
-        std::string clStr = queryHeaderUtf8(hReq, L"Content-Length");
-        int64_t total = clStr.empty() ? -1 : std::atoll(clStr.c_str());
-        serverMd5Out = queryHeaderUtf8(hReq, L"X-Content-MD5");
-        int64_t downloaded = 0;
-        std::vector<uint8_t> buf(32768);
-        ok = true;
-        for (;;) {
-          DWORD avail = 0;
-          if (!WinHttpQueryDataAvailable(hReq, &avail)) { ok = false; errOut = "读取下载流失败"; break; }
-          if (avail == 0) break;
-          DWORD toRead = (std::min)(avail, static_cast<DWORD>(buf.size()));
-          DWORD read = 0;
-          if (!WinHttpReadData(hReq, buf.data(), toRead, &read) || read == 0) { ok = false; errOut = "读取响应数据失败"; break; }
-          if (!sink(buf.data(), read)) { ok = false; errOut = "写入目标失败"; break; }
-          downloaded += read;
-          if (onProgress) onProgress(downloaded, total);
-        }
-      }
-    } else {
-      errOut = "下载请求失败 (WinHTTP error " + std::to_string(GetLastError()) + ")";
-    }
-  } else {
-    errOut = "连接下载服务器失败";
+  HINTERNET h_sess = NULL;
+  HINTERNET h_conn = NULL;
+  HINTERNET h_req = NULL;
+  DWORD     flags;
+  DWORD     status = 0;
+  DWORD     st_sz = sizeof(status);
+  wchar_t   cl_buf[64];
+  DWORD     cl_sz = sizeof(cl_buf);
+  int64_t   total = -1;
+  int64_t   downloaded = 0;
+  uint8_t   buf[32768];
+  int       ok = 0;
+
+  out_md5[0] = '\0';
+  out_err[0] = '\0';
+
+  if (!parse_url(url, &u)) {
+    copy_str(out_err, 256, "无效的下载地址");
+    return 0;
   }
 
-  if (hReq) WinHttpCloseHandle(hReq);
-  if (hConn) WinHttpCloseHandle(hConn);
-  WinHttpCloseHandle(hSess);
+  h_sess = WinHttpOpen(L"MixrAuth-C-SDK/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+  if (!h_sess) {
+    copy_str(out_err, 256, "WinHttpOpen 失败");
+    return 0;
+  }
+  WinHttpSetTimeouts(h_sess, timeout_ms, timeout_ms, timeout_ms, timeout_ms * 4);
+
+  h_conn = WinHttpConnect(h_sess, u.host, u.port, 0);
+  if (!h_conn) {
+    copy_str(out_err, 256, "连接下载服务器失败");
+    goto cleanup;
+  }
+
+  flags = u.https ? WINHTTP_FLAG_SECURE : 0;
+  h_req = WinHttpOpenRequest(h_conn, L"GET", u.path, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+  if (!h_req) {
+    copy_str(out_err, 256, "创建下载请求失败");
+    goto cleanup;
+  }
+
+  if (!WinHttpSendRequest(h_req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+      !WinHttpReceiveResponse(h_req, NULL)) {
+    snprintf(out_err, 256, "下载请求失败 (WinHTTP error %lu)", (unsigned long)GetLastError());
+    goto cleanup;
+  }
+
+  WinHttpQueryHeaders(h_req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &st_sz, WINHTTP_NO_HEADER_INDEX);
+  if (status < 200 || status >= 300) {
+    snprintf(out_err, 256, "下载失败 (HTTP %lu)", (unsigned long)status);
+    goto cleanup;
+  }
+
+  cl_buf[0] = L'\0';
+  if (WinHttpQueryHeaders(h_req, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX, cl_buf, &cl_sz, WINHTTP_NO_HEADER_INDEX)) {
+    total = _wcstoi64(cl_buf, NULL, 10);
+  }
+  query_http_header_utf8(h_req, L"X-Content-MD5", out_md5, 64);
+
+  for (;;) {
+    DWORD avail = 0;
+    DWORD to_read;
+    DWORD got = 0;
+    if (!WinHttpQueryDataAvailable(h_req, &avail)) {
+      copy_str(out_err, 256, "下载流中断");
+      goto cleanup;
+    }
+    if (avail == 0) break;
+    to_read = avail < (DWORD)sizeof(buf) ? avail : (DWORD)sizeof(buf);
+    if (!WinHttpReadData(h_req, buf, to_read, &got)) {
+      copy_str(out_err, 256, "读取下载数据失败");
+      goto cleanup;
+    }
+    if (got > 0) {
+      if (!sink(buf, got, sink_ctx)) {
+        copy_str(out_err, 256, "写入目标失败");
+        goto cleanup;
+      }
+      downloaded += got;
+      if (on_progress) on_progress(downloaded, total, userdata);
+    }
+  }
+  ok = 1;
+
+cleanup:
+  if (h_req) WinHttpCloseHandle(h_req);
+  if (h_conn) WinHttpCloseHandle(h_conn);
+  if (h_sess) WinHttpCloseHandle(h_sess);
   return ok;
 }
 
-UpdateInfo parseUpdateInfo(const Json& j) {
-  UpdateInfo u;
-  u.latest_version = j.at("latest_version").str("");
-  u.min_version = j.at("min_version").str("");
-  u.force_update = j.at("force_update").boolean(false);
-  u.update_url = j.at("update_url").str("");
-  u.update_notes = j.at("update_notes").str("");
-  u.update_md5 = j.at("update_md5").str("");
-  u.has_update = j.at("has_update").boolean(false);
-  return u;
+/* ==================== JSON -> 结构体解析 ==================== */
+
+static void parse_update_info(const JsonVal* j, MixrUpdateInfo* u) {
+  memset(u, 0, sizeof(*u));
+  if (!j || j->type != JSON_OBJECT) return;
+  copy_str(u->latest_version, sizeof(u->latest_version), json_str(json_get(j, "latest_version"), ""));
+  copy_str(u->min_version, sizeof(u->min_version), json_str(json_get(j, "min_version"), ""));
+  u->force_update = json_bool(json_get(j, "force_update"), 0);
+  copy_str(u->update_url, sizeof(u->update_url), json_str(json_get(j, "update_url"), ""));
+  copy_str(u->update_notes, sizeof(u->update_notes), json_str(json_get(j, "update_notes"), ""));
+  copy_str(u->update_md5, sizeof(u->update_md5), json_str(json_get(j, "update_md5"), ""));
+  u->has_update = json_bool(json_get(j, "has_update"), 0);
 }
 
-std::vector<Announcement> parseAnnouncements(const Json& arr) {
-  std::vector<Announcement> out;
-  if (!arr.isArray()) return out;
-  for (const auto& it : arr.arr()) {
-    Announcement a;
-    a.id = it.at("id").i64(0);
-    a.title = it.at("title").str("");
-    a.content = it.at("content").str("");
-    a.type = it.at("type").str("info");
-    out.push_back(std::move(a));
+static int parse_announcements(const JsonVal* arr, MixrAnnouncement* out_list, int max_count) {
+  size_t i;
+  int    n = 0;
+  if (!arr || arr->type != JSON_ARRAY || !out_list || max_count <= 0) return 0;
+  for (i = 0; i < arr->arr_len && n < max_count; ++i) {
+    const JsonVal*    it = arr->arr[i];
+    MixrAnnouncement* a = &out_list[n++];
+    memset(a, 0, sizeof(*a));
+    a->id = json_i64(json_get(it, "id"), 0);
+    copy_str(a->title, sizeof(a->title), json_str(json_get(it, "title"), ""));
+    copy_str(a->content, sizeof(a->content), json_str(json_get(it, "content"), ""));
+    copy_str(a->type, sizeof(a->type), json_str(json_get(it, "type"), "info"));
   }
-  return out;
+  return n;
 }
 
-SessionInfo parseSessionInfo(const Json& d) {
-  SessionInfo s;
-  s.token = d.at("token").str("");
-  s.card_key = d.at("card_key").str("");
-  s.card_type = d.at("card_type").str("");
-  s.is_trial = d.at("is_trial").boolean(false);
-  s.expire_at = d.at("expire_at").isNull() ? 0 : d.at("expire_at").i64(0);
-  s.remaining_seconds = d.at("remaining_seconds").isNull() ? -1 : d.at("remaining_seconds").i64(-1);
-  if (!d.at("points").isNull()) {
-    s.has_points = true;
-    s.points = d.at("points").i64(0);
-    s.points_total = d.at("points_total").i64(0);
+static void parse_app_info(const JsonVal* d, MixrAppInfo* info) {
+  memset(info, 0, sizeof(*info));
+  copy_str(info->brand_name, sizeof(info->brand_name), json_str(json_get(d, "brand_name"), "MixrAuth"));
+  copy_str(info->app_id, sizeof(info->app_id), json_str(json_get(d, "app_id"), ""));
+  copy_str(info->app_name, sizeof(info->app_name), json_str(json_get(d, "app_name"), ""));
+  copy_str(info->status, sizeof(info->status), json_str(json_get(d, "status"), "enabled"));
+  copy_str(info->maintenance_msg, sizeof(info->maintenance_msg), json_str(json_get(d, "maintenance_msg"), ""));
+  info->frozen = json_bool(json_get(d, "frozen"), 0);
+  info->heartbeat_interval = (int)json_i64(json_get(d, "heartbeat_interval"), 30);
+  info->allow_multi_login = json_bool(json_get(d, "allow_multi_login"), 0);
+  info->max_unbinds = (int)json_i64(json_get(d, "max_unbinds"), -1);
+  info->unbind_deduct_hours = json_dbl(json_get(d, "unbind_deduct_hours"), 0.0);
+  info->trial_enabled = json_bool(json_get(d, "trial_enabled"), 0);
+  info->trial_seconds = json_i64(json_get(d, "trial_seconds"), 0);
+  copy_str(info->integrity_mode, sizeof(info->integrity_mode), json_str(json_get(d, "integrity_mode"), "off"));
+  parse_update_info(json_get(d, "update"), &info->update);
+  info->announcement_count = parse_announcements(json_get(d, "announcements"), info->announcements, MIXRAUTH_MAX_ANNOUNCEMENTS);
+  info->server_time = json_i64(json_get(d, "server_time"), 0);
+}
+
+static void parse_session_info(const JsonVal* d, MixrSession* s) {
+  const JsonVal* pts;
+  memset(s, 0, sizeof(*s));
+  copy_str(s->token, sizeof(s->token), json_str(json_get(d, "token"), ""));
+  copy_str(s->card_key, sizeof(s->card_key), json_str(json_get(d, "card_key"), ""));
+  copy_str(s->card_type, sizeof(s->card_type), json_str(json_get(d, "card_type"), ""));
+  s->is_trial = json_bool(json_get(d, "is_trial"), 0);
+  s->expire_at = json_is_null(json_get(d, "expire_at")) ? 0 : json_i64(json_get(d, "expire_at"), 0);
+  s->remaining_seconds = json_is_null(json_get(d, "remaining_seconds")) ? -1 : json_i64(json_get(d, "remaining_seconds"), -1);
+  pts = json_get(d, "points");
+  if (!json_is_null(pts)) {
+    s->has_points = 1;
+    s->points = json_i64(pts, 0);
+    s->points_total = json_i64(json_get(d, "points_total"), 0);
   }
-  s.heartbeat_interval = static_cast<int>(d.at("heartbeat_interval").i64(30));
-  s.vars_version = d.at("vars_version").i64(0);
-  if (d.at("vars").isObject()) {
-    for (const auto& kv : d.at("vars").obj()) s.vars[kv.first] = kv.second.str("");
+  s->heartbeat_interval = (int)json_i64(json_get(d, "heartbeat_interval"), 30);
+  s->vars_version = json_i64(json_get(d, "vars_version"), 0);
+  parse_update_info(json_get(d, "update"), &s->update);
+  s->server_time = json_i64(json_get(d, "server_time"), 0);
+}
+
+/* ==================== 全局线程安全状态 ==================== */
+
+typedef struct VarItem {
+  char* key;
+  char* val;
+} VarItem;
+
+typedef struct SdkState {
+  CRITICAL_SECTION mu;
+  char             server_url[512];
+  char             app_id[64];
+  char             sign_pub[160];
+  char             sign_pub_backup[160];
+  char             version[32];
+  char             hwid[128];
+  char             self_hash[65];
+  int              timeout_ms;
+
+  MixrAppInfo      app_info;
+  int              initialized;
+  MixrSession      session;
+  int              logged_in;
+
+  VarItem*         vars;
+  int              var_count;
+
+  /* 后台心跳线程控制 */
+  CRITICAL_SECTION      hb_mu;
+  HANDLE                hb_stop_event;
+  HANDLE                hb_thread;
+  DWORD                 hb_tid;
+  MixrInvalidCallback   hb_on_invalid;
+  MixrHeartbeatCallback hb_on_beat;
+  void*                 hb_userdata;
+  int                   hb_interval_override;
+} SdkState;
+
+static INIT_ONCE g_once = INIT_ONCE_STATIC_INIT;
+static SdkState  g_st;
+
+static BOOL CALLBACK init_state_once(PINIT_ONCE once, PVOID param, PVOID* ctx) {
+  (void)once;
+  (void)param;
+  (void)ctx;
+  memset(&g_st, 0, sizeof(g_st));
+  InitializeCriticalSection(&g_st.mu);
+  InitializeCriticalSection(&g_st.hb_mu);
+  g_st.timeout_ms = 15000;
+  g_st.session.heartbeat_interval = 30;
+  return TRUE;
+}
+
+static SdkState* state_get(void) {
+  InitOnceExecuteOnce(&g_once, init_state_once, NULL, NULL);
+  return &g_st;
+}
+
+static void state_clear_vars_locked(SdkState* st) {
+  int i;
+  for (i = 0; i < st->var_count; ++i) {
+    free(st->vars[i].key);
+    free(st->vars[i].val);
   }
-  s.announcements = parseAnnouncements(d.at("announcements"));
-  if (d.at("update").isObject()) s.update = parseUpdateInfo(d.at("update"));
-  s.server_time = d.at("server_time").i64(0);
-  return s;
+  free(st->vars);
+  st->vars = NULL;
+  st->var_count = 0;
 }
 
-AppInfo parseAppInfo(const Json& d) {
-  AppInfo info;
-  info.brand_name = d.at("brand_name").str("MixrAuth");
-  info.app_id = d.at("app_id").str("");
-  info.app_name = d.at("app_name").str("");
-  info.status = d.at("status").str("enabled");
-  info.maintenance_msg = d.at("maintenance_msg").str("");
-  info.frozen = d.at("frozen").boolean(false);
-  info.heartbeat_interval = static_cast<int>(d.at("heartbeat_interval").i64(30));
-  info.allow_multi_login = d.at("allow_multi_login").boolean(false);
-  info.max_unbinds = static_cast<int>(d.at("max_unbinds").i64(-1));
-  info.unbind_deduct_hours = d.at("unbind_deduct_hours").dbl(0.0);
-  info.trial_enabled = d.at("trial_enabled").boolean(false);
-  info.trial_seconds = d.at("trial_seconds").i64(0);
-  info.integrity_mode = d.at("integrity_mode").str("off");
-  if (d.at("update").isObject()) info.update = parseUpdateInfo(d.at("update"));
-  info.announcements = parseAnnouncements(d.at("announcements"));
-  info.server_time = d.at("server_time").i64(0);
-  return info;
+static void state_set_vars_locked(SdkState* st, const JsonVal* vars_obj) {
+  size_t i;
+  if (!vars_obj || vars_obj->type != JSON_OBJECT) return;
+  state_clear_vars_locked(st);
+  if (vars_obj->obj_len == 0) return;
+  st->vars = (VarItem*)calloc(vars_obj->obj_len, sizeof(VarItem));
+  if (!st->vars) return;
+  for (i = 0; i < vars_obj->obj_len; ++i) {
+    st->vars[st->var_count].key = dup_str(vars_obj->obj[i].key);
+    st->vars[st->var_count].val = dup_str(json_str(vars_obj->obj[i].val, ""));
+    st->var_count++;
+  }
 }
 
-std::string toLowerAscii(std::string s) {
-  for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  return s;
-}
+/** 核心签名请求：发 JSON + X-App-Id + X-Nonce，强校验 X-Sig ECDSA P-256 签名与回显 Nonce */
+static int post_signed(const char* endpoint, const char* req_body, int with_auth, JsonVal** out_data) {
+  SdkState* st = state_get();
+  char      server_url[512];
+  char      app_id[64];
+  char      sign_pub[160];
+  char      sign_pub_backup[160];
+  char      token[128];
+  int       timeout_ms;
+  char      full_url[768];
+  char      nonce[25];
+  int       http_status = 0;
+  DynBuf    resp_body;
+  char      x_sig[160];
+  char      net_err[256];
+  JsonVal*  parsed = NULL;
+  int       code;
+  const char* msg;
 
-}  // namespace
+  if (out_data) *out_data = NULL;
 
-bool Json::parse(const std::string& text, Json& out) {
-  JsonParser p{text, 0};
-  if (!p.parseVal(out)) return false;
-  p.skipWs();
-  return p.pos == text.size();
-}
-
-std::string Json::dump() const {
-  std::string out;
-  dumpJson(out, *this);
-  return out;
-}
-
-// ======================== 本机指纹 / 文件摘要 / 反调试 ========================
-
-std::string GetHWID() {
-  std::string raw;
-  // 1. Windows MachineGuid
-  HKEY hKey = nullptr;
-  if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Cryptography", 0, KEY_READ | KEY_WOW64_64KEY, &hKey) == ERROR_SUCCESS) {
-    wchar_t buf[128]{};
-    DWORD cb = sizeof(buf);
-    if (RegQueryValueExW(hKey, L"MachineGuid", nullptr, nullptr, reinterpret_cast<LPBYTE>(buf), &cb) == ERROR_SUCCESS) {
-      raw += wideToUtf8(buf);
+  EnterCriticalSection(&st->mu);
+  copy_str(server_url, sizeof(server_url), st->server_url);
+  copy_str(app_id, sizeof(app_id), st->app_id);
+  copy_str(sign_pub, sizeof(sign_pub), st->sign_pub);
+  copy_str(sign_pub_backup, sizeof(sign_pub_backup), st->sign_pub_backup);
+  timeout_ms = st->timeout_ms > 0 ? st->timeout_ms : 15000;
+  token[0] = '\0';
+  if (with_auth) {
+    if (!st->logged_in || !st->session.token[0]) {
+      LeaveCriticalSection(&st->mu);
+      return set_last(MIXRAUTH_NOT_LOGGED_IN, "请先登录");
     }
-    RegCloseKey(hKey);
+    copy_str(token, sizeof(token), st->session.token);
   }
-  raw.push_back('|');
-  // 2. 系统盘卷序列号
-  wchar_t sysDir[MAX_PATH]{};
-  if (GetWindowsDirectoryW(sysDir, MAX_PATH) >= 3) {
-    wchar_t root[4] = {sysDir[0], L':', L'\\', L'\0'};
-    DWORD serial = 0;
-    if (GetVolumeInformationW(root, nullptr, 0, &serial, nullptr, nullptr, nullptr, 0)) {
-      raw += std::to_string(serial);
+  LeaveCriticalSection(&st->mu);
+
+  if (!server_url[0] || !app_id[0]) {
+    return set_last(MIXRAUTH_BAD_REQUEST, "请先调用 mixrauth_init(...) 初始化 SDK");
+  }
+  if (!join_url(server_url, endpoint, full_url, sizeof(full_url))) {
+    return set_last(MIXRAUTH_BAD_REQUEST, "服务端地址过长");
+  }
+
+  random_nonce_hex(nonce);
+  db_init(&resp_body);
+  if (!http_post_json(
+          full_url,
+          req_body ? req_body : "{}",
+          req_body ? strlen(req_body) : 2,
+          app_id,
+          nonce,
+          with_auth ? token : NULL,
+          timeout_ms,
+          &http_status,
+          &resp_body,
+          x_sig,
+          net_err)) {
+    db_free(&resp_body);
+    return set_last(MIXRAUTH_ERR_NETWORK, net_err);
+  }
+
+  parsed = json_parse(resp_body.data ? resp_body.data : "", resp_body.len);
+  if (!parsed || parsed->type != JSON_OBJECT) {
+    char err_msg[96];
+    snprintf(err_msg, sizeof(err_msg), "服务端返回了无效 JSON (HTTP %d)", http_status);
+    json_free(parsed);
+    db_free(&resp_body);
+    return set_last(MIXRAUTH_ERR_JSON, err_msg);
+  }
+
+  /* 校验应用专属 ECDSA P-256 响应签名（主公钥优先，其次备用轮换公钥） */
+  if (sign_pub[0]) {
+    int sig_ok = verify_signature(sign_pub, app_id, endpoint, nonce, resp_body.data, resp_body.len, x_sig);
+    if (!sig_ok && sign_pub_backup[0]) {
+      sig_ok = verify_signature(sign_pub_backup, app_id, endpoint, nonce, resp_body.data, resp_body.len, x_sig);
+    }
+    if (!sig_ok) {
+      json_free(parsed);
+      db_free(&resp_body);
+      return set_last(MIXRAUTH_ERR_SIGNATURE, "响应签名校验失败（公钥不匹配或响应被篡改）");
     }
   }
-  raw.push_back('|');
-  // 3. CPU Brand
-  int cpuInfo[4] = {};
-  char brand[49] = {};
-  __cpuid(cpuInfo, static_cast<int>(0x80000000));
-  if (static_cast<unsigned int>(cpuInfo[0]) >= 0x80000004u) {
-    __cpuid(reinterpret_cast<int*>(brand), static_cast<int>(0x80000002));
-    __cpuid(reinterpret_cast<int*>(brand + 16), static_cast<int>(0x80000003));
-    __cpuid(reinterpret_cast<int*>(brand + 32), static_cast<int>(0x80000004));
-    raw += brand;
+  db_free(&resp_body);
+
+  /* 校验服务端回显 Nonce 防重放 */
+  if (strcmp(json_str(json_get(parsed, "nonce"), ""), nonce) != 0) {
+    json_free(parsed);
+    return set_last(MIXRAUTH_ERR_NONCE, "响应 Nonce 不匹配");
   }
 
-  std::vector<uint8_t> digest;
-  if (cngHash(BCRYPT_SHA256_ALGORITHM, reinterpret_cast<const uint8_t*>(raw.data()), raw.size(), digest) && digest.size() >= 16) {
-    return toHex(digest.data(), 16);
-  }
-  return "FALLBACK-HWID-0000";
-}
+  code = (int)json_i64(json_get(parsed, "code"), MIXRAUTH_ERR_JSON);
+  msg = json_str(json_get(parsed, "msg"), "");
+  set_last(code, msg);
 
-std::string FileSha256(const std::string& path) {
-  std::string out;
-  return cngHashFile(BCRYPT_SHA256_ALGORITHM, path, out) ? out : "";
-}
-
-std::string SelfSha256() {
-  wchar_t buf[MAX_PATH]{};
-  DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
-  if (n == 0 || n >= MAX_PATH) return {};
-  return FileSha256(wideToUtf8(std::wstring(buf, n)));
-}
-
-std::string FileMd5(const std::string& path) {
-  std::string out;
-  return cngHashFile(BCRYPT_MD5_ALGORITHM, path, out) ? out : "";
-}
-
-std::string BytesMd5(const uint8_t* data, size_t len) {
-  std::vector<uint8_t> digest;
-  if (!cngHash(BCRYPT_MD5_ALGORITHM, data, len, digest)) return {};
-  return toHex(digest.data(), digest.size());
-}
-
-namespace guard {
-bool isDebuggerPresent() {
-  if (IsDebuggerPresent()) return true;
-  BOOL remote = FALSE;
-  if (CheckRemoteDebuggerPresent(GetCurrentProcess(), &remote) && remote) return true;
-  return false;
-}
-
-std::string checkAll() {
-  if (isDebuggerPresent()) return "debugger_detected";
-  return {};
-}
-}  // namespace guard
-
-// ======================== 本地格式化辅助 ========================
-
-std::string formatDuration(int64_t seconds) {
-  if (seconds < 0) return "永久";
-  if (seconds == 0) return "已到期";
-  const int64_t days = seconds / 86400;
-  const int64_t hours = (seconds % 86400) / 3600;
-  const int64_t mins = (seconds % 3600) / 60;
-  if (days > 0) return hours > 0 ? (std::to_string(days) + "天 " + std::to_string(hours) + "小时") : (std::to_string(days) + "天");
-  if (hours > 0) return mins > 0 ? (std::to_string(hours) + "小时 " + std::to_string(mins) + "分") : (std::to_string(hours) + "小时");
-  if (mins > 0) return std::to_string(mins) + "分钟";
-  return std::to_string(seconds) + "秒";
-}
-
-std::string formatTime(int64_t ms_timestamp) {
-  if (ms_timestamp <= 0) return "永久";
-  std::time_t t = static_cast<std::time_t>(ms_timestamp / 1000);
-  std::tm tmBuf{};
-  if (localtime_s(&tmBuf, &t) != 0) return std::to_string(ms_timestamp);
-  char buf[32]{};
-  std::snprintf(
-      buf,
-      sizeof(buf),
-      "%04d-%02d-%02d %02d:%02d:%02d",
-      tmBuf.tm_year + 1900,
-      tmBuf.tm_mon + 1,
-      tmBuf.tm_mday,
-      tmBuf.tm_hour,
-      tmBuf.tm_min,
-      tmBuf.tm_sec);
-  return buf;
-}
-
-// ======================== 全局内部状态与函数式 API ========================
-
-namespace {
-
-struct SdkState {
-  mutable std::mutex mu;
-  Config cfg;
-  std::string hwid;
-  std::string self_hash;
-  AppInfo app_info;
-  bool initialized = false;
-  SessionInfo session;
-  bool logged_in = false;
-
-  std::mutex hb_mu;
-  std::condition_variable hb_cv;
-  std::thread hb_thread;
-  std::atomic<bool> hb_stop{true};
-
-  ~SdkState() { stopHeartbeat(); }
-
-  void applyConfig(Config c) {
-    stopHeartbeat();
-    std::string nextHwid = c.hwid.empty() ? GetHWID() : c.hwid;
-    std::string nextHash = c.send_binary_hash ? SelfSha256() : std::string();
-    std::lock_guard<std::mutex> lk(mu);
-    cfg = std::move(c);
-    hwid = std::move(nextHwid);
-    self_hash = std::move(nextHash);
-    app_info = {};
-    initialized = false;
-    session = {};
-    logged_in = false;
-  }
-
-  void stopHeartbeat() {
-    hb_stop.store(true);
-    hb_cv.notify_all();
-    if (hb_thread.joinable()) hb_thread.join();
-  }
-
-  /** 核心签名请求：发 JSON + X-App-Id + X-Nonce，强校验 X-Sig ECDSA P-256 签名与回显 Nonce */
-  Result<Json> postSigned(const std::string& endpoint, const Json& body, bool withAuth) {
-    Result<Json> res;
-    Config c;
-    std::string token;
-    {
-      std::lock_guard<std::mutex> lk(mu);
-      c = cfg;
-      if (withAuth) {
-        if (!logged_in || session.token.empty()) {
-          res.code = NOT_LOGGED_IN;
-          res.msg = "请先登录";
-          return res;
-        }
-        token = session.token;
+  if (code == MIXRAUTH_OK && out_data) {
+    /* 将 data 从 parsed 取出返回，避免重复拷贝 */
+    size_t i;
+    for (i = 0; i < parsed->obj_len; ++i) {
+      if (strcmp(parsed->obj[i].key, "data") == 0) {
+        *out_data = parsed->obj[i].val;
+        parsed->obj[i].val = NULL;
+        break;
       }
     }
-    if (c.server_url.empty() || c.app_id.empty()) {
-      res.code = BAD_REQUEST;
-      res.msg = "请先调用 mixrauth::init(...) 初始化 SDK";
-      return res;
-    }
-
-    const std::string nonce = randomNonceHex(12);
-    std::vector<std::wstring> headers;
-    headers.push_back(L"X-App-Id: " + utf8ToWide(c.app_id));
-    headers.push_back(L"X-Nonce: " + utf8ToWide(nonce));
-    if (!token.empty()) headers.push_back(L"Authorization: Bearer " + utf8ToWide(token));
-
-    HttpResponse http;
-    std::string netErr;
-    if (!httpPostJson(joinUrl(c.server_url, endpoint), body.dump(), headers, c.timeout_ms, http, netErr)) {
-      res.code = ERR_NETWORK;
-      res.msg = netErr;
-      return res;
-    }
-
-    Json parsed;
-    if (!Json::parse(http.body, parsed) || !parsed.isObject()) {
-      res.code = ERR_JSON;
-      res.msg = "服务端返回了无效 JSON (HTTP " + std::to_string(http.status) + ")";
-      return res;
-    }
-
-    // 校验按应用独立 ECDSA P-256 响应签名（主公钥优先，其次备用轮换公钥）
-    if (!c.sign_pub.empty()) {
-      bool sigOk = verifySignature(c.sign_pub, c.app_id, endpoint, nonce, http.body, http.x_sig);
-      if (!sigOk && !c.sign_pub_backup.empty()) {
-        sigOk = verifySignature(c.sign_pub_backup, c.app_id, endpoint, nonce, http.body, http.x_sig);
-      }
-      if (!sigOk) {
-        res.code = ERR_SIGNATURE;
-        res.msg = "响应签名校验失败（公钥不匹配或响应被篡改）";
-        return res;
-      }
-    }
-
-    // 校验服务端回显的 Nonce 防止重放
-    if (parsed.at("nonce").str("") != nonce) {
-      res.code = ERR_NONCE;
-      res.msg = "响应 Nonce 不匹配";
-      return res;
-    }
-
-    res.code = static_cast<int>(parsed.at("code").i64(ERR_JSON));
-    res.msg = parsed.at("msg").str("");
-    res.data = parsed.at("data");
-    return res;
   }
-};
-
-SdkState& state() {
-  static SdkState s;
-  return s;
+  json_free(parsed);
+  return code;
 }
 
-}  // namespace
+/* ==================== 公共 API 实现 ==================== */
 
-Result<AppInfo> init(
-    const std::string& server_url,
-    const std::string& app_id,
-    const std::string& sign_pub,
-    const std::string& version,
-    const std::string& hwid) {
-  Config cfg;
+int mixrauth_last_code(void) { return tls_last_code; }
+const char* mixrauth_last_msg(void) { return tls_last_msg; }
+
+int mixrauth_init(
+    const char*  server_url,
+    const char*  app_id,
+    const char*  sign_pub,
+    const char*  version,
+    const char*  hwid,
+    MixrAppInfo* out_info) {
+  MixrConfig cfg;
+  memset(&cfg, 0, sizeof(cfg));
   cfg.server_url = server_url;
   cfg.app_id = app_id;
   cfg.sign_pub = sign_pub;
-  cfg.version = version.empty() ? "1.0.0" : version;
+  cfg.version = (version && version[0]) ? version : "1.0.0";
   cfg.hwid = hwid;
-  return init(std::move(cfg));
+  cfg.timeout_ms = 15000;
+  return mixrauth_init_ex(&cfg, out_info);
 }
 
-Result<AppInfo> init(Config cfg) {
-  auto& st = state();
-  st.applyConfig(std::move(cfg));
-  Json body = Json::object();
-  std::string resolvedHwid;
-  {
-    std::lock_guard<std::mutex> lk(st.mu);
-    body["version"] = st.cfg.version;
-    body["hwid"] = st.hwid;
-    resolvedHwid = st.hwid;
+int mixrauth_init_ex(const MixrConfig* cfg, MixrAppInfo* out_info) {
+  SdkState* st = state_get();
+  char      self_hash[65];
+  DynBuf    body;
+  int       first = 1;
+  JsonVal*  data = NULL;
+  int       code;
+  MixrAppInfo info;
+
+  if (!cfg || !cfg->server_url || !cfg->server_url[0]) {
+    return set_last(MIXRAUTH_BAD_REQUEST, "缺少服务端地址 server_url");
   }
-  auto raw = st.postSigned("/api/v1/init", body, false);
-  Result<AppInfo> out{raw.code, raw.msg, {}};
-  if (!raw) return out;
-  out.data = parseAppInfo(raw.data);
-  out.data.hwid = resolvedHwid;
-  {
-    std::lock_guard<std::mutex> lk(st.mu);
-    st.app_info = out.data;
-    st.initialized = true;
-    if (out.data.heartbeat_interval > 0) {
-      st.session.heartbeat_interval = out.data.heartbeat_interval;
+  if (!cfg->app_id || !cfg->app_id[0]) {
+    return set_last(MIXRAUTH_BAD_REQUEST, "缺少应用标识 app_id");
+  }
+  if (!cfg->hwid || !cfg->hwid[0]) {
+    return set_last(MIXRAUTH_BAD_REQUEST, "请先自行获取机器码并传入 hwid 参数");
+  }
+
+  mixrauth_stop_heartbeat();
+
+  self_hash[0] = '\0';
+  if (cfg->send_binary_hash) {
+    mixrauth_self_sha256(self_hash);
+  }
+
+  EnterCriticalSection(&st->mu);
+  copy_str(st->server_url, sizeof(st->server_url), cfg->server_url);
+  copy_str(st->app_id, sizeof(st->app_id), cfg->app_id);
+  copy_str(st->sign_pub, sizeof(st->sign_pub), cfg->sign_pub ? cfg->sign_pub : "");
+  copy_str(st->sign_pub_backup, sizeof(st->sign_pub_backup), cfg->sign_pub_backup ? cfg->sign_pub_backup : "");
+  copy_str(st->version, sizeof(st->version), (cfg->version && cfg->version[0]) ? cfg->version : "1.0.0");
+  copy_str(st->hwid, sizeof(st->hwid), cfg->hwid);
+  copy_str(st->self_hash, sizeof(st->self_hash), self_hash);
+  st->timeout_ms = cfg->timeout_ms > 0 ? cfg->timeout_ms : 15000;
+  memset(&st->app_info, 0, sizeof(st->app_info));
+  st->initialized = 0;
+  memset(&st->session, 0, sizeof(st->session));
+  st->session.heartbeat_interval = 30;
+  st->logged_in = 0;
+  state_clear_vars_locked(st);
+  LeaveCriticalSection(&st->mu);
+
+  db_init(&body);
+  db_append_ch(&body, '{');
+  jb_field_str(&body, &first, "version", (cfg->version && cfg->version[0]) ? cfg->version : "1.0.0");
+  jb_field_str(&body, &first, "hwid", cfg->hwid);
+  db_append_ch(&body, '}');
+
+  code = post_signed("/api/v1/init", body.data, 0, &data);
+  db_free(&body);
+  if (code != MIXRAUTH_OK) {
+    json_free(data);
+    return code;
+  }
+
+  parse_app_info(data, &info);
+  json_free(data);
+
+  EnterCriticalSection(&st->mu);
+  st->app_info = info;
+  st->initialized = 1;
+  if (info.heartbeat_interval > 0) {
+    st->session.heartbeat_interval = info.heartbeat_interval;
+  }
+  LeaveCriticalSection(&st->mu);
+
+  if (out_info) *out_info = info;
+  return MIXRAUTH_OK;
+}
+
+int mixrauth_is_initialized(void) {
+  SdkState* st = state_get();
+  int       v;
+  EnterCriticalSection(&st->mu);
+  v = st->initialized;
+  LeaveCriticalSection(&st->mu);
+  return v;
+}
+
+int mixrauth_is_logged_in(void) {
+  SdkState* st = state_get();
+  int       v;
+  EnterCriticalSection(&st->mu);
+  v = st->logged_in;
+  LeaveCriticalSection(&st->mu);
+  return v;
+}
+
+int mixrauth_get_app_info(MixrAppInfo* out_info) {
+  SdkState* st = state_get();
+  int       ok;
+  if (!out_info) return 0;
+  EnterCriticalSection(&st->mu);
+  ok = st->initialized;
+  if (ok) *out_info = st->app_info;
+  LeaveCriticalSection(&st->mu);
+  return ok;
+}
+
+int mixrauth_get_session(MixrSession* out_session) {
+  SdkState* st = state_get();
+  int       ok;
+  if (!out_session) return 0;
+  EnterCriticalSection(&st->mu);
+  ok = st->logged_in;
+  if (ok) *out_session = st->session;
+  LeaveCriticalSection(&st->mu);
+  return ok;
+}
+
+const char* mixrauth_hwid(char* out_buf, size_t buf_size) {
+  SdkState* st = state_get();
+  if (!out_buf || buf_size == 0) return "";
+  EnterCriticalSection(&st->mu);
+  copy_str(out_buf, buf_size, st->hwid);
+  LeaveCriticalSection(&st->mu);
+  return out_buf;
+}
+
+int mixrauth_login(const char* card_key, MixrSession* out_session) {
+  SdkState*   st = state_get();
+  char        hwid[128];
+  char        version[32];
+  char        self_hash[65];
+  DynBuf      body;
+  int         first = 1;
+  JsonVal*    data = NULL;
+  int         code;
+  MixrSession sess;
+
+  if (!card_key || !card_key[0]) {
+    return set_last(MIXRAUTH_BAD_REQUEST, "请输入卡密");
+  }
+
+  EnterCriticalSection(&st->mu);
+  copy_str(hwid, sizeof(hwid), st->hwid);
+  copy_str(version, sizeof(version), st->version);
+  copy_str(self_hash, sizeof(self_hash), st->self_hash);
+  LeaveCriticalSection(&st->mu);
+
+  db_init(&body);
+  db_append_ch(&body, '{');
+  jb_field_str(&body, &first, "card_key", card_key);
+  jb_field_str(&body, &first, "hwid", hwid);
+  jb_field_str(&body, &first, "version", version);
+  if (self_hash[0]) jb_field_str(&body, &first, "binary_hash", self_hash);
+  db_append_ch(&body, '}');
+
+  code = post_signed("/api/v1/login", body.data, 0, &data);
+  db_free(&body);
+  if (code != MIXRAUTH_OK) {
+    json_free(data);
+    return code;
+  }
+
+  parse_session_info(data, &sess);
+  EnterCriticalSection(&st->mu);
+  st->session = sess;
+  st->logged_in = 1;
+  state_set_vars_locked(st, json_get(data, "vars"));
+  LeaveCriticalSection(&st->mu);
+  json_free(data);
+
+  if (out_session) *out_session = sess;
+  return MIXRAUTH_OK;
+}
+
+int mixrauth_trial(MixrSession* out_session) {
+  SdkState*   st = state_get();
+  char        hwid[128];
+  char        version[32];
+  char        self_hash[65];
+  DynBuf      body;
+  int         first = 1;
+  JsonVal*    data = NULL;
+  int         code;
+  MixrSession sess;
+
+  EnterCriticalSection(&st->mu);
+  copy_str(hwid, sizeof(hwid), st->hwid);
+  copy_str(version, sizeof(version), st->version);
+  copy_str(self_hash, sizeof(self_hash), st->self_hash);
+  LeaveCriticalSection(&st->mu);
+
+  db_init(&body);
+  db_append_ch(&body, '{');
+  jb_field_str(&body, &first, "hwid", hwid);
+  jb_field_str(&body, &first, "version", version);
+  if (self_hash[0]) jb_field_str(&body, &first, "binary_hash", self_hash);
+  db_append_ch(&body, '}');
+
+  code = post_signed("/api/v1/trial", body.data, 0, &data);
+  db_free(&body);
+  if (code != MIXRAUTH_OK) {
+    json_free(data);
+    return code;
+  }
+
+  parse_session_info(data, &sess);
+  EnterCriticalSection(&st->mu);
+  st->session = sess;
+  st->logged_in = 1;
+  state_set_vars_locked(st, json_get(data, "vars"));
+  LeaveCriticalSection(&st->mu);
+  json_free(data);
+
+  if (out_session) *out_session = sess;
+  return MIXRAUTH_OK;
+}
+
+int mixrauth_heartbeat(MixrSession* out_session) {
+  SdkState*      st = state_get();
+  int64_t        vars_ver;
+  DynBuf         body;
+  int            first = 1;
+  JsonVal*       data = NULL;
+  int            code;
+  const JsonVal* pts;
+  int64_t        next_iv;
+  MixrSession    snap;
+
+  EnterCriticalSection(&st->mu);
+  vars_ver = st->session.vars_version;
+  LeaveCriticalSection(&st->mu);
+
+  db_init(&body);
+  db_append_ch(&body, '{');
+  jb_field_i64(&body, &first, "vars_version", vars_ver);
+  db_append_ch(&body, '}');
+
+  code = post_signed("/api/v1/heartbeat", body.data, 1, &data);
+  db_free(&body);
+  if (code != MIXRAUTH_OK) {
+    json_free(data);
+    if (code == MIXRAUTH_SESSION_INVALID || code == MIXRAUTH_KICKED || code == MIXRAUTH_CARD_BANNED ||
+        code == MIXRAUTH_CARD_EXPIRED || code == MIXRAUTH_FROZEN || code == MIXRAUTH_TRIAL_ENDED) {
+      EnterCriticalSection(&st->mu);
+      st->logged_in = 0;
+      LeaveCriticalSection(&st->mu);
+    }
+    return code;
+  }
+
+  EnterCriticalSection(&st->mu);
+  st->session.expire_at = json_is_null(json_get(data, "expire_at")) ? 0 : json_i64(json_get(data, "expire_at"), 0);
+  st->session.remaining_seconds = json_is_null(json_get(data, "remaining_seconds")) ? -1 : json_i64(json_get(data, "remaining_seconds"), -1);
+  pts = json_get(data, "points");
+  if (!json_is_null(pts)) {
+    st->session.has_points = 1;
+    st->session.points = json_i64(pts, 0);
+  }
+  next_iv = json_i64(json_get(data, "heartbeat_interval"), 0);
+  if (next_iv > 0) {
+    st->session.heartbeat_interval = (int)next_iv;
+    st->app_info.heartbeat_interval = (int)next_iv;
+  }
+  st->session.vars_version = json_i64(json_get(data, "vars_version"), st->session.vars_version);
+  st->session.server_time = json_i64(json_get(data, "server_time"), 0);
+  if (json_get(data, "vars") && json_get(data, "vars")->type == JSON_OBJECT) {
+    state_set_vars_locked(st, json_get(data, "vars"));
+  }
+  snap = st->session;
+  LeaveCriticalSection(&st->mu);
+  json_free(data);
+
+  if (out_session) *out_session = snap;
+  return MIXRAUTH_OK;
+}
+
+int mixrauth_logout(void) {
+  SdkState* st = state_get();
+  JsonVal*  data = NULL;
+  int       code;
+
+  mixrauth_stop_heartbeat();
+  code = post_signed("/api/v1/logout", "{}", 1, &data);
+  json_free(data);
+
+  EnterCriticalSection(&st->mu);
+  st->logged_in = 0;
+  memset(&st->session, 0, sizeof(st->session));
+  st->session.heartbeat_interval = st->app_info.heartbeat_interval > 0 ? st->app_info.heartbeat_interval : 30;
+  state_clear_vars_locked(st);
+  LeaveCriticalSection(&st->mu);
+
+  return code;
+}
+
+static unsigned __stdcall heartbeat_thread_proc(void* arg) {
+  SdkState* st = (SdkState*)arg;
+  for (;;) {
+    int                   iv;
+    DWORD                 wait_ms;
+    DWORD                 w;
+    MixrSession           sess;
+    int                   code;
+    char                  msg[512];
+    MixrHeartbeatCallback on_beat;
+    MixrInvalidCallback   on_invalid;
+    void*                 ud;
+
+    EnterCriticalSection(&st->hb_mu);
+    iv = st->hb_interval_override;
+    on_beat = st->hb_on_beat;
+    on_invalid = st->hb_on_invalid;
+    ud = st->hb_userdata;
+    LeaveCriticalSection(&st->hb_mu);
+
+    if (iv <= 0) {
+      EnterCriticalSection(&st->mu);
+      iv = st->session.heartbeat_interval;
+      LeaveCriticalSection(&st->mu);
+      if (iv < 5) iv = 5;
+    }
+
+    wait_ms = (DWORD)iv * 1000u;
+    w = WaitForSingleObject(st->hb_stop_event, wait_ms);
+    if (w == WAIT_OBJECT_0) break;
+
+    memset(&sess, 0, sizeof(sess));
+    code = mixrauth_heartbeat(&sess);
+    copy_str(msg, sizeof(msg), mixrauth_last_msg());
+
+    if (on_beat) on_beat(code, msg, code == MIXRAUTH_OK ? &sess : NULL, ud);
+
+    if (code != MIXRAUTH_OK && code != MIXRAUTH_ERR_NETWORK) {
+      if (on_invalid) on_invalid(code, msg, ud);
+      break;
     }
   }
-  return out;
+  return 0;
 }
 
-Result<SessionInfo> login(const std::string& card_key) {
-  auto& st = state();
-  Json body = Json::object();
-  body["card_key"] = card_key;
-  {
-    std::lock_guard<std::mutex> lk(st.mu);
-    body["hwid"] = st.hwid;
-    body["version"] = st.cfg.version;
-    if (!st.self_hash.empty()) body["binary_hash"] = st.self_hash;
-  }
+void mixrauth_start_heartbeat(
+    MixrInvalidCallback   on_invalid,
+    int                   interval_sec,
+    MixrHeartbeatCallback on_beat,
+    void*                 userdata) {
+  SdkState* st = state_get();
+  uintptr_t th;
 
-  auto raw = st.postSigned("/api/v1/login", body, false);
-  Result<SessionInfo> out{raw.code, raw.msg, {}};
-  if (!raw) return out;
-  out.data = parseSessionInfo(raw.data);
-  {
-    std::lock_guard<std::mutex> lk(st.mu);
-    st.session = out.data;
-    st.logged_in = true;
-  }
-  return out;
+  mixrauth_stop_heartbeat();
+
+  EnterCriticalSection(&st->hb_mu);
+  st->hb_stop_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+  st->hb_on_invalid = on_invalid;
+  st->hb_on_beat = on_beat;
+  st->hb_userdata = userdata;
+  st->hb_interval_override = interval_sec;
+  st->hb_tid = 0;
+  th = _beginthreadex(NULL, 0, heartbeat_thread_proc, st, 0, (unsigned*)&st->hb_tid);
+  st->hb_thread = (th != 0) ? (HANDLE)th : NULL;
+  LeaveCriticalSection(&st->hb_mu);
 }
 
-Result<SessionInfo> trial() {
-  auto& st = state();
-  Json body = Json::object();
-  {
-    std::lock_guard<std::mutex> lk(st.mu);
-    body["hwid"] = st.hwid;
-    body["version"] = st.cfg.version;
-    if (!st.self_hash.empty()) body["binary_hash"] = st.self_hash;
-  }
+void mixrauth_stop_heartbeat(void) {
+  SdkState* st = state_get();
+  HANDLE    th = NULL;
+  HANDLE    ev = NULL;
+  DWORD     tid = 0;
 
-  auto raw = st.postSigned("/api/v1/trial", body, false);
-  Result<SessionInfo> out{raw.code, raw.msg, {}};
-  if (!raw) return out;
-  out.data = parseSessionInfo(raw.data);
-  {
-    std::lock_guard<std::mutex> lk(st.mu);
-    st.session = out.data;
-    st.logged_in = true;
+  EnterCriticalSection(&st->hb_mu);
+  if (st->hb_stop_event) SetEvent(st->hb_stop_event);
+  tid = st->hb_tid;
+  if (tid != GetCurrentThreadId()) {
+    th = st->hb_thread;
+    ev = st->hb_stop_event;
+    st->hb_thread = NULL;
+    st->hb_stop_event = NULL;
+    st->hb_tid = 0;
   }
-  return out;
+  LeaveCriticalSection(&st->hb_mu);
+
+  if (th) {
+    WaitForSingleObject(th, INFINITE);
+    CloseHandle(th);
+  }
+  if (ev) CloseHandle(ev);
 }
 
-Result<SessionInfo> heartbeat() {
-  auto& st = state();
-  Json body = Json::object();
-  {
-    std::lock_guard<std::mutex> lk(st.mu);
-    body["vars_version"] = st.session.vars_version;
-  }
-  auto raw = st.postSigned("/api/v1/heartbeat", body, true);
-  Result<SessionInfo> out{raw.code, raw.msg, {}};
-  if (!raw) {
-    if (raw.code == SESSION_INVALID || raw.code == KICKED || raw.code == CARD_BANNED ||
-        raw.code == CARD_EXPIRED || raw.code == FROZEN || raw.code == TRIAL_ENDED) {
-      std::lock_guard<std::mutex> lk(st.mu);
-      st.logged_in = false;
-    }
-    return out;
+int mixrauth_query(const char* card_key, MixrCardInfo* out_card) {
+  SdkState*      st = state_get();
+  char           hwid[128];
+  DynBuf         body;
+  int            first = 1;
+  JsonVal*       data = NULL;
+  int            code;
+  MixrCardInfo   c;
+  const JsonVal* pts;
+
+  if (!card_key || !card_key[0]) {
+    return set_last(MIXRAUTH_BAD_REQUEST, "请输入卡密");
   }
 
-  std::lock_guard<std::mutex> lk(st.mu);
-  st.session.expire_at = raw.data.at("expire_at").isNull() ? 0 : raw.data.at("expire_at").i64(0);
-  st.session.remaining_seconds = raw.data.at("remaining_seconds").isNull() ? -1 : raw.data.at("remaining_seconds").i64(-1);
-  if (!raw.data.at("points").isNull()) {
-    st.session.has_points = true;
-    st.session.points = raw.data.at("points").i64(0);
+  EnterCriticalSection(&st->mu);
+  copy_str(hwid, sizeof(hwid), st->hwid);
+  LeaveCriticalSection(&st->mu);
+
+  db_init(&body);
+  db_append_ch(&body, '{');
+  jb_field_str(&body, &first, "card_key", card_key);
+  if (hwid[0]) jb_field_str(&body, &first, "hwid", hwid);
+  db_append_ch(&body, '}');
+
+  code = post_signed("/api/v1/query", body.data, 0, &data);
+  db_free(&body);
+  if (code != MIXRAUTH_OK) {
+    json_free(data);
+    return code;
   }
-  const int64_t nextIv = raw.data.at("heartbeat_interval").i64(0);
-  if (nextIv > 0) {
-    st.session.heartbeat_interval = static_cast<int>(nextIv);
-    st.app_info.heartbeat_interval = static_cast<int>(nextIv);
+
+  memset(&c, 0, sizeof(c));
+  copy_str(c.card_key, sizeof(c.card_key), json_str(json_get(data, "card_key"), ""));
+  copy_str(c.card_type, sizeof(c.card_type), json_str(json_get(data, "card_type"), ""));
+  copy_str(c.status, sizeof(c.status), json_str(json_get(data, "status"), ""));
+  c.duration_seconds = json_is_null(json_get(data, "duration_seconds")) ? -1 : json_i64(json_get(data, "duration_seconds"), -1);
+  c.activated_at = json_is_null(json_get(data, "activated_at")) ? 0 : json_i64(json_get(data, "activated_at"), 0);
+  c.expire_at = json_is_null(json_get(data, "expire_at")) ? 0 : json_i64(json_get(data, "expire_at"), 0);
+  c.remaining_seconds = json_is_null(json_get(data, "remaining_seconds")) ? -1 : json_i64(json_get(data, "remaining_seconds"), -1);
+  pts = json_get(data, "points");
+  if (!json_is_null(pts)) {
+    c.has_points = 1;
+    c.points = json_i64(pts, 0);
+    c.points_total = json_i64(json_get(data, "points_total"), 0);
   }
-  st.session.vars_version = raw.data.at("vars_version").i64(st.session.vars_version);
-  st.session.server_time = raw.data.at("server_time").i64(0);
-  if (raw.data.at("vars").isObject()) {
-    st.session.vars.clear();
-    for (const auto& kv : raw.data.at("vars").obj()) st.session.vars[kv.first] = kv.second.str("");
-  }
-  out.data = st.session;
-  return out;
+  c.max_devices = (int)json_i64(json_get(data, "max_devices"), 1);
+  c.bound_devices = (int)json_i64(json_get(data, "bound_devices"), 0);
+  c.hwid_bound = json_bool(json_get(data, "hwid_bound"), 0);
+  c.unbind_count = (int)json_i64(json_get(data, "unbind_count"), 0);
+  c.max_unbinds = (int)json_i64(json_get(data, "max_unbinds"), -1);
+  c.free_unbinds_left = (int)json_i64(json_get(data, "free_unbinds_left"), 0);
+  c.unbind_deduct_hours = json_dbl(json_get(data, "unbind_deduct_hours"), 0.0);
+  c.next_unbind_deduct_hours = c.free_unbinds_left > 0 ? 0.0 : c.unbind_deduct_hours;
+  json_free(data);
+
+  if (out_card) *out_card = c;
+  return MIXRAUTH_OK;
 }
 
-Result<bool> logout() {
-  auto& st = state();
-  stopHeartbeat();
-  auto raw = st.postSigned("/api/v1/logout", Json::object(), true);
-  {
-    std::lock_guard<std::mutex> lk(st.mu);
-    st.logged_in = false;
-    st.session = {};
+int mixrauth_unbind(const char* card_key, MixrUnbindInfo* out_unbind) {
+  SdkState*      st = state_get();
+  char           hwid[128];
+  DynBuf         body;
+  int            first = 1;
+  JsonVal*       data = NULL;
+  int            code;
+  MixrUnbindInfo u;
+
+  if (!card_key || !card_key[0]) {
+    return set_last(MIXRAUTH_BAD_REQUEST, "请输入卡密");
   }
-  return Result<bool>{raw.code, raw.msg, static_cast<bool>(raw)};
+
+  EnterCriticalSection(&st->mu);
+  copy_str(hwid, sizeof(hwid), st->hwid);
+  LeaveCriticalSection(&st->mu);
+
+  db_init(&body);
+  db_append_ch(&body, '{');
+  jb_field_str(&body, &first, "card_key", card_key);
+  jb_field_str(&body, &first, "hwid", hwid);
+  db_append_ch(&body, '}');
+
+  code = post_signed("/api/v1/unbind", body.data, 0, &data);
+  db_free(&body);
+  if (code != MIXRAUTH_OK) {
+    json_free(data);
+    return code;
+  }
+
+  memset(&u, 0, sizeof(u));
+  u.unbind_count = (int)json_i64(json_get(data, "unbind_count"), 0);
+  u.max_unbinds = (int)json_i64(json_get(data, "max_unbinds"), -1);
+  u.free_unbind = json_bool(json_get(data, "free_unbind"), 0);
+  u.free_unbinds_left = (int)json_i64(json_get(data, "free_unbinds_left"), 0);
+  u.deduct_hours = json_dbl(json_get(data, "deduct_hours"), 0.0);
+  u.expire_at = json_is_null(json_get(data, "expire_at")) ? 0 : json_i64(json_get(data, "expire_at"), 0);
+  u.remaining_seconds = json_is_null(json_get(data, "remaining_seconds")) ? -1 : json_i64(json_get(data, "remaining_seconds"), -1);
+  json_free(data);
+
+  if (out_unbind) *out_unbind = u;
+  return MIXRAUTH_OK;
 }
 
-Result<CardInfo> query(const std::string& card_key) {
-  auto& st = state();
-  Json body = Json::object();
-  body["card_key"] = card_key;
-  {
-    std::lock_guard<std::mutex> lk(st.mu);
-    body["hwid"] = st.hwid;
+int mixrauth_check_update(MixrUpdateInfo* out_update) {
+  SdkState* st = state_get();
+  char      version[32];
+  DynBuf    body;
+  int       first = 1;
+  JsonVal*  data = NULL;
+  int       code;
+
+  EnterCriticalSection(&st->mu);
+  copy_str(version, sizeof(version), st->version);
+  LeaveCriticalSection(&st->mu);
+
+  db_init(&body);
+  db_append_ch(&body, '{');
+  jb_field_str(&body, &first, "version", version);
+  db_append_ch(&body, '}');
+
+  code = post_signed("/api/v1/check-update", body.data, 0, &data);
+  db_free(&body);
+  if (code != MIXRAUTH_OK) {
+    json_free(data);
+    return code;
   }
-  auto raw = st.postSigned("/api/v1/query", body, false);
-  Result<CardInfo> out{raw.code, raw.msg, {}};
-  if (!raw) return out;
-  const Json& d = raw.data;
-  out.data.card_key = d.at("card_key").str("");
-  out.data.card_type = d.at("card_type").str("");
-  out.data.status = d.at("status").str("");
-  out.data.duration_seconds = d.at("duration_seconds").isNull() ? -1 : d.at("duration_seconds").i64(-1);
-  out.data.activated_at = d.at("activated_at").isNull() ? 0 : d.at("activated_at").i64(0);
-  out.data.expire_at = d.at("expire_at").isNull() ? 0 : d.at("expire_at").i64(0);
-  out.data.remaining_seconds = d.at("remaining_seconds").isNull() ? -1 : d.at("remaining_seconds").i64(-1);
-  if (!d.at("points").isNull()) {
-    out.data.has_points = true;
-    out.data.points = d.at("points").i64(0);
-    out.data.points_total = d.at("points_total").i64(0);
-  }
-  out.data.max_devices = static_cast<int>(d.at("max_devices").i64(1));
-  out.data.bound_devices = static_cast<int>(d.at("bound_devices").i64(0));
-  out.data.hwid_bound = d.at("hwid_bound").boolean(false);
-  out.data.unbind_count = static_cast<int>(d.at("unbind_count").i64(0));
-  out.data.max_unbinds = static_cast<int>(d.at("max_unbinds").i64(-1));
-  out.data.free_unbinds_left = static_cast<int>(d.at("free_unbinds_left").i64(0));
-  out.data.unbind_deduct_hours = d.at("unbind_deduct_hours").dbl(0.0);
-  return out;
+  if (out_update) parse_update_info(data, out_update);
+  json_free(data);
+  return MIXRAUTH_OK;
 }
 
-Result<UnbindInfo> unbind(const std::string& card_key) {
-  auto& st = state();
-  Json body = Json::object();
-  body["card_key"] = card_key;
-  {
-    std::lock_guard<std::mutex> lk(st.mu);
-    body["hwid"] = st.hwid;
+int mixrauth_announcements(MixrAnnouncement* out_list, int max_count, int* out_count) {
+  JsonVal* data = NULL;
+  int      code;
+  int      n = 0;
+  if (out_count) *out_count = 0;
+  code = post_signed("/api/v1/announcements", "{}", 0, &data);
+  if (code != MIXRAUTH_OK) {
+    json_free(data);
+    return code;
   }
-  auto raw = st.postSigned("/api/v1/unbind", body, false);
-  Result<UnbindInfo> out{raw.code, raw.msg, {}};
-  if (!raw) return out;
-  const Json& d = raw.data;
-  out.data.unbind_count = static_cast<int>(d.at("unbind_count").i64(0));
-  out.data.max_unbinds = static_cast<int>(d.at("max_unbinds").i64(-1));
-  out.data.free_unbind = d.at("free_unbind").boolean(false);
-  out.data.free_unbinds_left = static_cast<int>(d.at("free_unbinds_left").i64(0));
-  out.data.deduct_hours = d.at("deduct_hours").dbl(0.0);
-  out.data.expire_at = d.at("expire_at").isNull() ? 0 : d.at("expire_at").i64(0);
-  out.data.remaining_seconds = d.at("remaining_seconds").isNull() ? -1 : d.at("remaining_seconds").i64(-1);
-  return out;
+  n = parse_announcements(json_get(data, "announcements"), out_list, max_count);
+  json_free(data);
+  if (out_count) *out_count = n;
+  return MIXRAUTH_OK;
 }
 
-Result<UpdateInfo> checkUpdate() {
-  auto& st = state();
-  Json body = Json::object();
-  {
-    std::lock_guard<std::mutex> lk(st.mu);
-    body["version"] = st.cfg.version;
+int mixrauth_refresh_vars(void) {
+  SdkState* st = state_get();
+  JsonVal*  data = NULL;
+  int       code = post_signed("/api/v1/vars", "{}", 1, &data);
+  if (code != MIXRAUTH_OK) {
+    json_free(data);
+    return code;
   }
-  auto raw = st.postSigned("/api/v1/check-update", body, false);
-  Result<UpdateInfo> out{raw.code, raw.msg, {}};
-  if (raw) out.data = parseUpdateInfo(raw.data);
-  return out;
+  EnterCriticalSection(&st->mu);
+  state_set_vars_locked(st, json_get(data, "vars"));
+  st->session.vars_version = json_i64(json_get(data, "vars_version"), st->session.vars_version);
+  LeaveCriticalSection(&st->mu);
+  json_free(data);
+  return MIXRAUTH_OK;
 }
 
-Result<std::vector<Announcement>> announcements() {
-  auto raw = state().postSigned("/api/v1/announcements", Json::object(), false);
-  Result<std::vector<Announcement>> out{raw.code, raw.msg, {}};
-  if (raw) out.data = parseAnnouncements(raw.data.at("announcements"));
-  return out;
-}
-
-Result<std::map<std::string, std::string>> refreshVars() {
-  auto& st = state();
-  auto raw = st.postSigned("/api/v1/vars", Json::object(), true);
-  Result<std::map<std::string, std::string>> out{raw.code, raw.msg, {}};
-  if (!raw) return out;
-  std::map<std::string, std::string> vars;
-  if (raw.data.at("vars").isObject()) {
-    for (const auto& kv : raw.data.at("vars").obj()) vars[kv.first] = kv.second.str("");
-  }
-  {
-    std::lock_guard<std::mutex> lk(st.mu);
-    st.session.vars = vars;
-    st.session.vars_version = raw.data.at("vars_version").i64(st.session.vars_version);
-  }
-  out.data = std::move(vars);
-  return out;
-}
-
-std::string var(const std::string& key, const std::string& def) {
-  auto& st = state();
-  std::lock_guard<std::mutex> lk(st.mu);
-  auto it = st.session.vars.find(key);
-  return it == st.session.vars.end() ? def : it->second;
-}
-
-Result<int64_t> consumePoints(int64_t amount, const std::string& reason) {
-  auto& st = state();
-  Json body = Json::object();
-  body["amount"] = amount;
-  if (!reason.empty()) body["reason"] = reason;
-  auto raw = st.postSigned("/api/v1/consume-points", body, true);
-  Result<int64_t> out{raw.code, raw.msg, 0};
-  if (raw) {
-    out.data = raw.data.at("points").i64(0);
-    std::lock_guard<std::mutex> lk(st.mu);
-    st.session.has_points = true;
-    st.session.points = out.data;
-  }
-  return out;
-}
-
-Result<Json> call(const std::string& name, const Json& params) {
-  auto& st = state();
-  Json body = Json::object();
-  body["name"] = name;
-  body["params"] = params;
-  auto raw = st.postSigned("/api/v1/call", body, true);
-  Result<Json> out{raw.code, raw.msg, {}};
-  if (raw) {
-    out.data = raw.data.at("result");
-    if (raw.data.has("points") && !raw.data.at("points").isNull()) {
-      std::lock_guard<std::mutex> lk(st.mu);
-      st.session.has_points = true;
-      st.session.points = raw.data.at("points").i64(0);
-    }
-  }
-  return out;
-}
-
-Result<std::map<std::string, std::string>> getCardData(const std::string& key) {
-  Json body = Json::object();
-  body["op"] = "get";
-  if (!key.empty()) body["key"] = key;
-  auto raw = state().postSigned("/api/v1/card-data", body, true);
-  Result<std::map<std::string, std::string>> out{raw.code, raw.msg, {}};
-  if (raw && raw.data.at("data").isObject()) {
-    for (const auto& kv : raw.data.at("data").obj()) out.data[kv.first] = kv.second.str("");
-  }
-  return out;
-}
-
-Result<bool> setCardData(const std::string& key, const std::string& value) {
-  Json body = Json::object();
-  body["op"] = "set";
-  body["key"] = key;
-  body["value"] = value;
-  auto raw = state().postSigned("/api/v1/card-data", body, true);
-  return Result<bool>{raw.code, raw.msg, static_cast<bool>(raw)};
-}
-
-Result<bool> delCardData(const std::string& key) {
-  Json body = Json::object();
-  body["op"] = "del";
-  body["key"] = key;
-  auto raw = state().postSigned("/api/v1/card-data", body, true);
-  return Result<bool>{raw.code, raw.msg, static_cast<bool>(raw)};
-}
-
-Result<std::vector<ResourceItem>> listResources() {
-  auto raw = state().postSigned("/api/v1/resources", Json::object(), true);
-  Result<std::vector<ResourceItem>> out{raw.code, raw.msg, {}};
-  if (raw && raw.data.at("resources").isArray()) {
-    for (const auto& r : raw.data.at("resources").arr()) {
-      ResourceItem item;
-      item.name = r.at("name").str("");
-      item.filename = r.at("filename").str("");
-      item.size = r.at("size").i64(0);
-      item.md5 = r.at("md5").str("");
-      item.content_type = r.at("content_type").str("");
-      item.remark = r.at("remark").str("");
-      item.updated_at = r.at("updated_at").i64(0);
-      out.data.push_back(std::move(item));
-    }
-  }
-  return out;
-}
-
-Result<std::string> downloadResource(const std::string& name, const std::string& save_path, ProgressCallback on_progress) {
-  auto& st = state();
-  Json body = Json::object();
-  body["name"] = name;
-  auto tok = st.postSigned("/api/v1/resource-token", body, true);
-  if (!tok) return Result<std::string>{tok.code, tok.msg, ""};
-  std::string baseUrl;
-  {
-    std::lock_guard<std::mutex> lk(st.mu);
-    baseUrl = st.cfg.server_url;
-  }
-  const std::string url = joinUrl(baseUrl, tok.data.at("url").str(""));
-  const std::string md5 = tok.data.at("md5").str("");
-  return downloadFile(url, save_path, md5, std::move(on_progress));
-}
-
-Result<bool> downloadResourceToMemory(const std::string& name, std::vector<uint8_t>& out_bytes, ProgressCallback on_progress) {
-  auto& st = state();
-  Json body = Json::object();
-  body["name"] = name;
-  auto tok = st.postSigned("/api/v1/resource-token", body, true);
-  if (!tok) return Result<bool>{tok.code, tok.msg, false};
-  std::string baseUrl;
-  {
-    std::lock_guard<std::mutex> lk(st.mu);
-    baseUrl = st.cfg.server_url;
-  }
-  const std::string url = joinUrl(baseUrl, tok.data.at("url").str(""));
-  const std::string md5 = tok.data.at("md5").str("");
-  return downloadToMemory(url, out_bytes, md5, std::move(on_progress));
-}
-
-Result<std::string> downloadFile(
-    const std::string& url,
-    const std::string& save_path,
-    const std::string& expected_md5,
-    ProgressCallback on_progress) {
-  std::wstring wpath = utf8ToWide(save_path);
-  std::ofstream ofs(wpath, std::ios::binary | std::ios::trunc);
-  if (!ofs) return Result<std::string>{ERR_IO, "无法创建目标文件: " + save_path, ""};
-
-  auto& st = state();
-  int timeoutMs = 15000;
-  {
-    std::lock_guard<std::mutex> lk(st.mu);
-    timeoutMs = st.cfg.timeout_ms;
-  }
-  std::string serverMd5, err;
-  bool ok = httpDownloadStream(
-      url, timeoutMs,
-      [&](const uint8_t* p, size_t n) {
-        ofs.write(reinterpret_cast<const char*>(p), static_cast<std::streamsize>(n));
-        return ofs.good();
-      },
-      std::move(on_progress), serverMd5, err);
-  ofs.close();
-  if (!ok) {
-    DeleteFileW(wpath.c_str());
-    return Result<std::string>{ERR_NETWORK, err, ""};
-  }
-  const std::string want = !expected_md5.empty() ? toLowerAscii(expected_md5) : toLowerAscii(serverMd5);
-  if (!want.empty()) {
-    const std::string actual = FileMd5(save_path);
-    if (actual != want) {
-      DeleteFileW(wpath.c_str());
-      return Result<std::string>{ERR_HASH, "文件 MD5 校验不一致", ""};
-    }
-  }
-  return Result<std::string>{OK, "下载完成", save_path};
-}
-
-Result<bool> downloadToMemory(
-    const std::string& url,
-    std::vector<uint8_t>& out_bytes,
-    const std::string& expected_md5,
-    ProgressCallback on_progress) {
-  out_bytes.clear();
-  auto& st = state();
-  int timeoutMs = 15000;
-  {
-    std::lock_guard<std::mutex> lk(st.mu);
-    timeoutMs = st.cfg.timeout_ms;
-  }
-  std::string serverMd5, err;
-  bool ok = httpDownloadStream(
-      url, timeoutMs,
-      [&](const uint8_t* p, size_t n) {
-        out_bytes.insert(out_bytes.end(), p, p + n);
-        return true;
-      },
-      std::move(on_progress), serverMd5, err);
-  if (!ok) {
-    out_bytes.clear();
-    return Result<bool>{ERR_NETWORK, err, false};
-  }
-  const std::string want = !expected_md5.empty() ? toLowerAscii(expected_md5) : toLowerAscii(serverMd5);
-  if (!want.empty()) {
-    const std::string actual = BytesMd5(out_bytes.data(), out_bytes.size());
-    if (actual != want) {
-      out_bytes.clear();
-      return Result<bool>{ERR_HASH, "内存资源 MD5 校验不一致", false};
-    }
-  }
-  return Result<bool>{OK, "下载完成", true};
-}
-
-Result<bool> report(const std::string& type, const std::string& reason, const std::string& detail, bool ban_card) {
-  Json body = Json::object();
-  body["type"] = type;
-  body["reason"] = reason;
-  if (!detail.empty()) body["detail"] = detail;
-  if (ban_card) body["ban_card"] = true;
-  auto raw = state().postSigned("/api/v1/report", body, true);
-  return Result<bool>{raw.code, raw.msg, static_cast<bool>(raw)};
-}
-
-void startHeartbeat(InvalidCallback on_invalid, int interval_sec, HeartbeatCallback on_beat) {
-  auto& st = state();
-  st.stopHeartbeat();
-  st.hb_stop.store(false);
-  st.hb_thread = std::thread([&st, on_invalid = std::move(on_invalid), on_beat = std::move(on_beat), interval_sec]() {
-    std::unique_lock<std::mutex> lk(st.hb_mu);
-    while (!st.hb_stop.load()) {
-      int iv = interval_sec;
-      if (iv <= 0) {
-        std::lock_guard<std::mutex> slk(st.mu);
-        iv = (std::max)(5, st.session.heartbeat_interval);
+const char* mixrauth_var(const char* key, char* out_buf, size_t buf_size, const char* default_val) {
+  SdkState* st = state_get();
+  int       i;
+  int       found = 0;
+  if (!out_buf || buf_size == 0) return "";
+  out_buf[0] = '\0';
+  if (key) {
+    EnterCriticalSection(&st->mu);
+    for (i = 0; i < st->var_count; ++i) {
+      if (strcmp(st->vars[i].key, key) == 0) {
+        copy_str(out_buf, buf_size, st->vars[i].val);
+        found = 1;
+        break;
       }
-      if (st.hb_cv.wait_for(lk, std::chrono::seconds(iv), [&st] { return st.hb_stop.load(); })) break;
-      lk.unlock();
-      auto r = heartbeat();
-      if (on_beat) on_beat(r);
-      if (!r && r.code != ERR_NETWORK) {
-        if (on_invalid) on_invalid(r.code, r.msg);
-        st.hb_stop.store(true);
-        return;
-      }
-      lk.lock();
     }
-  });
+    LeaveCriticalSection(&st->mu);
+  }
+  if (!found) copy_str(out_buf, buf_size, default_val ? default_val : "");
+  return out_buf;
 }
 
-void stopHeartbeat() { state().stopHeartbeat(); }
-
-bool isInitialized() {
-  auto& st = state();
-  std::lock_guard<std::mutex> lk(st.mu);
-  return st.initialized;
+int mixrauth_var_count(void) {
+  SdkState* st = state_get();
+  int       n;
+  EnterCriticalSection(&st->mu);
+  n = st->var_count;
+  LeaveCriticalSection(&st->mu);
+  return n;
 }
 
-AppInfo appInfo() {
-  auto& st = state();
-  std::lock_guard<std::mutex> lk(st.mu);
-  return st.app_info;
+int mixrauth_var_at(int index, char* key_buf, size_t key_size, char* val_buf, size_t val_size) {
+  SdkState* st = state_get();
+  int       ok = 0;
+  EnterCriticalSection(&st->mu);
+  if (index >= 0 && index < st->var_count) {
+    if (key_buf && key_size > 0) copy_str(key_buf, key_size, st->vars[index].key);
+    if (val_buf && val_size > 0) copy_str(val_buf, val_size, st->vars[index].val);
+    ok = 1;
+  }
+  LeaveCriticalSection(&st->mu);
+  return ok;
 }
 
-bool isLoggedIn() {
-  auto& st = state();
-  std::lock_guard<std::mutex> lk(st.mu);
-  return st.logged_in;
+int mixrauth_consume_points(int64_t amount, const char* reason, int64_t* out_points) {
+  SdkState* st = state_get();
+  DynBuf    body;
+  int       first = 1;
+  JsonVal*  data = NULL;
+  int       code;
+  int64_t   pts;
+
+  db_init(&body);
+  db_append_ch(&body, '{');
+  jb_field_i64(&body, &first, "amount", amount);
+  if (reason && reason[0]) jb_field_str(&body, &first, "reason", reason);
+  db_append_ch(&body, '}');
+
+  code = post_signed("/api/v1/consume-points", body.data, 1, &data);
+  db_free(&body);
+  if (code != MIXRAUTH_OK) {
+    json_free(data);
+    return code;
+  }
+  pts = json_i64(json_get(data, "points"), 0);
+  json_free(data);
+
+  EnterCriticalSection(&st->mu);
+  st->session.has_points = 1;
+  st->session.points = pts;
+  LeaveCriticalSection(&st->mu);
+
+  if (out_points) *out_points = pts;
+  return MIXRAUTH_OK;
 }
 
-SessionInfo session() {
-  auto& st = state();
-  std::lock_guard<std::mutex> lk(st.mu);
-  return st.session;
+int mixrauth_call(const char* func_name, const char* params_json, char* out_json, size_t out_size) {
+  SdkState*      st = state_get();
+  DynBuf         body;
+  int            first = 1;
+  JsonVal*       data = NULL;
+  int            code;
+  const JsonVal* pts;
+
+  if (!func_name || !func_name[0]) {
+    return set_last(MIXRAUTH_BAD_REQUEST, "缺少云函数名");
+  }
+
+  db_init(&body);
+  db_append_ch(&body, '{');
+  jb_field_str(&body, &first, "name", func_name);
+  jb_field_raw(&body, &first, "params", (params_json && params_json[0]) ? params_json : "{}");
+  db_append_ch(&body, '}');
+
+  code = post_signed("/api/v1/call", body.data, 1, &data);
+  db_free(&body);
+  if (code != MIXRAUTH_OK) {
+    json_free(data);
+    return code;
+  }
+
+  pts = json_get(data, "points");
+  if (!json_is_null(pts)) {
+    EnterCriticalSection(&st->mu);
+    st->session.has_points = 1;
+    st->session.points = json_i64(pts, 0);
+    LeaveCriticalSection(&st->mu);
+  }
+
+  if (out_json && out_size > 0) {
+    DynBuf dumped;
+    db_init(&dumped);
+    if (json_dump_into(&dumped, json_get(data, "result"))) {
+      copy_str(out_json, out_size, dumped.data ? dumped.data : "null");
+    } else {
+      copy_str(out_json, out_size, "null");
+    }
+    db_free(&dumped);
+  }
+  json_free(data);
+  return MIXRAUTH_OK;
 }
 
-std::string hwid() {
-  auto& st = state();
-  std::lock_guard<std::mutex> lk(st.mu);
-  return st.hwid;
+int mixrauth_card_data_set(const char* key, const char* value) {
+  DynBuf   body;
+  int      first = 1;
+  JsonVal* data = NULL;
+  int      code;
+
+  if (!key || !key[0]) return set_last(MIXRAUTH_BAD_REQUEST, "缺少数据键名 key");
+  db_init(&body);
+  db_append_ch(&body, '{');
+  jb_field_str(&body, &first, "op", "set");
+  jb_field_str(&body, &first, "key", key);
+  jb_field_str(&body, &first, "value", value ? value : "");
+  db_append_ch(&body, '}');
+
+  code = post_signed("/api/v1/card-data", body.data, 1, &data);
+  db_free(&body);
+  json_free(data);
+  return code;
 }
 
-}  // namespace mixrauth
+int mixrauth_card_data_get(const char* key, char* out_val, size_t val_size) {
+  DynBuf         body;
+  int            first = 1;
+  JsonVal*       data = NULL;
+  int            code;
+  const JsonVal* kv_obj;
+
+  if (!key || !key[0]) return set_last(MIXRAUTH_BAD_REQUEST, "缺少数据键名 key");
+  if (out_val && val_size > 0) out_val[0] = '\0';
+
+  db_init(&body);
+  db_append_ch(&body, '{');
+  jb_field_str(&body, &first, "op", "get");
+  jb_field_str(&body, &first, "key", key);
+  db_append_ch(&body, '}');
+
+  code = post_signed("/api/v1/card-data", body.data, 1, &data);
+  db_free(&body);
+  if (code != MIXRAUTH_OK) {
+    json_free(data);
+    return code;
+  }
+
+  if (out_val && val_size > 0) {
+    const JsonVal* v = json_get(data, "value");
+    if (!json_is_null(v)) {
+      copy_str(out_val, val_size, json_str(v, ""));
+    } else {
+      kv_obj = json_get(data, "data");
+      copy_str(out_val, val_size, json_str(json_get(kv_obj, key), ""));
+    }
+  }
+  json_free(data);
+  return MIXRAUTH_OK;
+}
+
+int mixrauth_card_data_del(const char* key) {
+  DynBuf   body;
+  int      first = 1;
+  JsonVal* data = NULL;
+  int      code;
+
+  if (!key || !key[0]) return set_last(MIXRAUTH_BAD_REQUEST, "缺少数据键名 key");
+  db_init(&body);
+  db_append_ch(&body, '{');
+  jb_field_str(&body, &first, "op", "del");
+  jb_field_str(&body, &first, "key", key);
+  db_append_ch(&body, '}');
+
+  code = post_signed("/api/v1/card-data", body.data, 1, &data);
+  db_free(&body);
+  json_free(data);
+  return code;
+}
+
+int mixrauth_list_resources(MixrResourceItem* out_list, int max_count, int* out_count) {
+  JsonVal*       data = NULL;
+  const JsonVal* arr;
+  size_t         i;
+  int            n = 0;
+  int            code;
+
+  if (out_count) *out_count = 0;
+  code = post_signed("/api/v1/resources", "{}", 1, &data);
+  if (code != MIXRAUTH_OK) {
+    json_free(data);
+    return code;
+  }
+  arr = json_get(data, "resources");
+  if (arr && arr->type == JSON_ARRAY && out_list && max_count > 0) {
+    for (i = 0; i < arr->arr_len && n < max_count; ++i) {
+      const JsonVal*    r = arr->arr[i];
+      MixrResourceItem* item = &out_list[n++];
+      memset(item, 0, sizeof(*item));
+      copy_str(item->name, sizeof(item->name), json_str(json_get(r, "name"), ""));
+      copy_str(item->filename, sizeof(item->filename), json_str(json_get(r, "filename"), ""));
+      item->size = json_i64(json_get(r, "size"), 0);
+      copy_str(item->md5, sizeof(item->md5), json_str(json_get(r, "md5"), ""));
+      copy_str(item->content_type, sizeof(item->content_type), json_str(json_get(r, "content_type"), ""));
+      copy_str(item->remark, sizeof(item->remark), json_str(json_get(r, "remark"), ""));
+      item->updated_at = json_i64(json_get(r, "updated_at"), 0);
+    }
+  }
+  json_free(data);
+  if (out_count) *out_count = n;
+  return MIXRAUTH_OK;
+}
+
+static int file_sink(const uint8_t* data, size_t len, void* ctx) {
+  HANDLE hf = (HANDLE)ctx;
+  DWORD  written = 0;
+  return WriteFile(hf, data, (DWORD)len, &written, NULL) && written == (DWORD)len;
+}
+
+static int mem_sink(const uint8_t* data, size_t len, void* ctx) {
+  return db_append_mem((DynBuf*)ctx, data, len);
+}
+
+int mixrauth_download_file(
+    const char*          url,
+    const char*          save_path,
+    const char*          expected_md5,
+    MixrProgressCallback on_progress,
+    void*                userdata) {
+  SdkState* st = state_get();
+  wchar_t*  wpath;
+  HANDLE    hf;
+  int       timeout_ms;
+  char      srv_md5[64];
+  char      err[256];
+  char      want[64];
+  char      actual[33];
+
+  if (!url || !save_path) return set_last(MIXRAUTH_BAD_REQUEST, "参数不能为空");
+  wpath = utf8_to_wide(save_path);
+  if (!wpath) return set_last(MIXRAUTH_ERR_IO, "路径编码失败");
+  hf = CreateFileW(wpath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (hf == INVALID_HANDLE_VALUE) {
+    free(wpath);
+    return set_last(MIXRAUTH_ERR_IO, "无法创建目标文件");
+  }
+
+  EnterCriticalSection(&st->mu);
+  timeout_ms = st->timeout_ms > 0 ? st->timeout_ms : 15000;
+  LeaveCriticalSection(&st->mu);
+
+  if (!http_download_stream(url, timeout_ms, file_sink, hf, on_progress, userdata, srv_md5, err)) {
+    CloseHandle(hf);
+    DeleteFileW(wpath);
+    free(wpath);
+    return set_last(MIXRAUTH_ERR_NETWORK, err);
+  }
+  CloseHandle(hf);
+
+  copy_str(want, sizeof(want), (expected_md5 && expected_md5[0]) ? expected_md5 : srv_md5);
+  to_lower_ascii(want);
+  if (want[0]) {
+    if (!mixrauth_file_md5(save_path, actual) || strcmp(actual, want) != 0) {
+      DeleteFileW(wpath);
+      free(wpath);
+      return set_last(MIXRAUTH_ERR_HASH, "文件 MD5 校验不一致");
+    }
+  }
+  free(wpath);
+  return set_last(MIXRAUTH_OK, "下载完成");
+}
+
+int mixrauth_download_mem(
+    const char*          url,
+    uint8_t**            out_data,
+    size_t*              out_len,
+    const char*          expected_md5,
+    MixrProgressCallback on_progress,
+    void*                userdata) {
+  SdkState* st = state_get();
+  DynBuf    buf;
+  int       timeout_ms;
+  char      srv_md5[64];
+  char      err[256];
+  char      want[64];
+  char      actual[33];
+
+  if (!url || !out_data || !out_len) return set_last(MIXRAUTH_BAD_REQUEST, "参数不能为空");
+  *out_data = NULL;
+  *out_len = 0;
+
+  EnterCriticalSection(&st->mu);
+  timeout_ms = st->timeout_ms > 0 ? st->timeout_ms : 15000;
+  LeaveCriticalSection(&st->mu);
+
+  db_init(&buf);
+  if (!http_download_stream(url, timeout_ms, mem_sink, &buf, on_progress, userdata, srv_md5, err)) {
+    db_free(&buf);
+    return set_last(MIXRAUTH_ERR_NETWORK, err);
+  }
+
+  copy_str(want, sizeof(want), (expected_md5 && expected_md5[0]) ? expected_md5 : srv_md5);
+  to_lower_ascii(want);
+  if (want[0]) {
+    if (!mixrauth_bytes_md5((const uint8_t*)(buf.data ? buf.data : ""), buf.len, actual) || strcmp(actual, want) != 0) {
+      db_free(&buf);
+      return set_last(MIXRAUTH_ERR_HASH, "内存资源 MD5 校验不一致");
+    }
+  }
+
+  *out_data = (uint8_t*)buf.data;
+  *out_len = buf.len;
+  return set_last(MIXRAUTH_OK, "下载完成");
+}
+
+int mixrauth_download_resource(
+    const char*          name,
+    const char*          save_path,
+    MixrProgressCallback on_progress,
+    void*                userdata) {
+  SdkState* st = state_get();
+  DynBuf    body;
+  int       first = 1;
+  JsonVal*  tok = NULL;
+  int       code;
+  char      base[512];
+  char      url[768];
+  char      md5[64];
+
+  if (!name || !name[0]) return set_last(MIXRAUTH_BAD_REQUEST, "缺少资源名");
+  db_init(&body);
+  db_append_ch(&body, '{');
+  jb_field_str(&body, &first, "name", name);
+  db_append_ch(&body, '}');
+
+  code = post_signed("/api/v1/resource-token", body.data, 1, &tok);
+  db_free(&body);
+  if (code != MIXRAUTH_OK) {
+    json_free(tok);
+    return code;
+  }
+
+  EnterCriticalSection(&st->mu);
+  copy_str(base, sizeof(base), st->server_url);
+  LeaveCriticalSection(&st->mu);
+
+  if (!join_url(base, json_str(json_get(tok, "url"), ""), url, sizeof(url))) {
+    json_free(tok);
+    return set_last(MIXRAUTH_BAD_REQUEST, "下载地址过长");
+  }
+  copy_str(md5, sizeof(md5), json_str(json_get(tok, "md5"), ""));
+  json_free(tok);
+  return mixrauth_download_file(url, save_path, md5, on_progress, userdata);
+}
+
+int mixrauth_download_resource_mem(
+    const char*          name,
+    uint8_t**            out_data,
+    size_t*              out_len,
+    MixrProgressCallback on_progress,
+    void*                userdata) {
+  SdkState* st = state_get();
+  DynBuf    body;
+  int       first = 1;
+  JsonVal*  tok = NULL;
+  int       code;
+  char      base[512];
+  char      url[768];
+  char      md5[64];
+
+  if (!name || !name[0]) return set_last(MIXRAUTH_BAD_REQUEST, "缺少资源名");
+  db_init(&body);
+  db_append_ch(&body, '{');
+  jb_field_str(&body, &first, "name", name);
+  db_append_ch(&body, '}');
+
+  code = post_signed("/api/v1/resource-token", body.data, 1, &tok);
+  db_free(&body);
+  if (code != MIXRAUTH_OK) {
+    json_free(tok);
+    return code;
+  }
+
+  EnterCriticalSection(&st->mu);
+  copy_str(base, sizeof(base), st->server_url);
+  LeaveCriticalSection(&st->mu);
+
+  if (!join_url(base, json_str(json_get(tok, "url"), ""), url, sizeof(url))) {
+    json_free(tok);
+    return set_last(MIXRAUTH_BAD_REQUEST, "下载地址过长");
+  }
+  copy_str(md5, sizeof(md5), json_str(json_get(tok, "md5"), ""));
+  json_free(tok);
+  return mixrauth_download_mem(url, out_data, out_len, md5, on_progress, userdata);
+}
+
+void mixrauth_free(void* ptr) {
+  free(ptr);
+}
+
+int mixrauth_report(const char* type, const char* reason, const char* detail, int ban_card) {
+  DynBuf   body;
+  int      first = 1;
+  JsonVal* data = NULL;
+  int      code;
+
+  db_init(&body);
+  db_append_ch(&body, '{');
+  jb_field_str(&body, &first, "type", (type && type[0]) ? type : "warn");
+  jb_field_str(&body, &first, "reason", reason ? reason : "");
+  if (detail && detail[0]) jb_field_str(&body, &first, "detail", detail);
+  if (ban_card) jb_field_bool(&body, &first, "ban_card", 1);
+  db_append_ch(&body, '}');
+
+  code = post_signed("/api/v1/report", body.data, 1, &data);
+  db_free(&body);
+  json_free(data);
+  return code;
+}
+
+/* ==================== 本地格式化 / 摘要 / 基础反调试 ==================== */
+
+const char* mixrauth_format_duration(int64_t seconds, char* out_buf, size_t buf_size) {
+  int64_t days;
+  int64_t hours;
+  int64_t mins;
+  if (!out_buf || buf_size == 0) return "";
+  if (seconds < 0) {
+    copy_str(out_buf, buf_size, "永久");
+    return out_buf;
+  }
+  if (seconds == 0) {
+    copy_str(out_buf, buf_size, "已到期");
+    return out_buf;
+  }
+  days = seconds / 86400;
+  hours = (seconds % 86400) / 3600;
+  mins = (seconds % 3600) / 60;
+  if (days > 0) {
+    if (hours > 0) snprintf(out_buf, buf_size, "%lld天 %lld小时", (long long)days, (long long)hours);
+    else snprintf(out_buf, buf_size, "%lld天", (long long)days);
+  } else if (hours > 0) {
+    if (mins > 0) snprintf(out_buf, buf_size, "%lld小时 %lld分", (long long)hours, (long long)mins);
+    else snprintf(out_buf, buf_size, "%lld小时", (long long)hours);
+  } else if (mins > 0) {
+    snprintf(out_buf, buf_size, "%lld分钟", (long long)mins);
+  } else {
+    snprintf(out_buf, buf_size, "%lld秒", (long long)seconds);
+  }
+  return out_buf;
+}
+
+const char* mixrauth_format_time(int64_t ms_timestamp, char* out_buf, size_t buf_size) {
+  time_t    t;
+  struct tm tm_buf;
+  if (!out_buf || buf_size == 0) return "";
+  if (ms_timestamp <= 0) {
+    copy_str(out_buf, buf_size, "永久");
+    return out_buf;
+  }
+  t = (time_t)(ms_timestamp / 1000);
+  if (localtime_s(&tm_buf, &t) != 0) {
+    snprintf(out_buf, buf_size, "%lld", (long long)ms_timestamp);
+    return out_buf;
+  }
+  snprintf(
+      out_buf,
+      buf_size,
+      "%04d-%02d-%02d %02d:%02d:%02d",
+      tm_buf.tm_year + 1900,
+      tm_buf.tm_mon + 1,
+      tm_buf.tm_mday,
+      tm_buf.tm_hour,
+      tm_buf.tm_min,
+      tm_buf.tm_sec);
+  return out_buf;
+}
+
+int mixrauth_file_sha256(const char* path, char out_hex[65]) {
+  out_hex[0] = '\0';
+  return cng_hash_file(BCRYPT_SHA256_ALGORITHM, path, out_hex, 65);
+}
+
+int mixrauth_self_sha256(char out_hex[65]) {
+  wchar_t wbuf[MAX_PATH];
+  DWORD   n;
+  char*   u8;
+  int     ok;
+  out_hex[0] = '\0';
+  n = GetModuleFileNameW(NULL, wbuf, MAX_PATH);
+  if (n == 0 || n >= MAX_PATH) return 0;
+  u8 = wide_to_utf8(wbuf);
+  if (!u8) return 0;
+  ok = mixrauth_file_sha256(u8, out_hex);
+  free(u8);
+  return ok;
+}
+
+int mixrauth_file_md5(const char* path, char out_hex[33]) {
+  out_hex[0] = '\0';
+  return cng_hash_file(BCRYPT_MD5_ALGORITHM, path, out_hex, 33);
+}
+
+int mixrauth_bytes_md5(const uint8_t* data, size_t len, char out_hex[33]) {
+  uint8_t digest[16];
+  DWORD   dlen = 0;
+  out_hex[0] = '\0';
+  if (!cng_hash(BCRYPT_MD5_ALGORITHM, data, len, digest, sizeof(digest), &dlen) || dlen != 16) return 0;
+  bytes_to_hex(digest, 16, out_hex);
+  return 1;
+}
+
+int mixrauth_is_debugger_present(void) {
+  BOOL remote = FALSE;
+  if (IsDebuggerPresent()) return 1;
+  if (CheckRemoteDebuggerPresent(GetCurrentProcess(), &remote) && remote) return 1;
+  return 0;
+}
+
+const char* mixrauth_guard_check(void) {
+  return mixrauth_is_debugger_present() ? "debugger_detected" : NULL;
+}

@@ -14,7 +14,7 @@ target_compile_definitions(mixrauth PUBLIC UNICODE _UNICODE)
 if(MSVC)
     target_compile_options(mixrauth PRIVATE /utf-8 /W4 /WX)
 endif()
-target_link_libraries(mixrauth PUBLIC winhttp bcrypt advapi32)
+target_link_libraries(mixrauth PUBLIC winhttp bcrypt)
 
 # 单文件全功能控制台示例
 add_executable(mixrauth_demo main.cpp)

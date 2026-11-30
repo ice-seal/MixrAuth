@@ -1,326 +1,311 @@
-#pragma once
+#ifndef MIXRAUTH_H
+#define MIXRAUTH_H
+
 /**
- * MixrAuth C++17 客户端 SDK（by MixrNet，Windows 原生，零第三方依赖）
- * - 头文件不引入 <windows.h>，不会污染调用方宏命名空间；
- * - 底层使用 WinHTTP（HTTPS/HTTP）+ Windows CNG ECDSA P-256 响应防伪验签；
- * - 零握手、无状态协议、单文件接入，支持每应用独立密钥无停机轮换。
+ * MixrAuth 纯 C 语言客户端 SDK（Windows 原生，零第三方依赖，C / C++ 通用）
+ *
+ * 特点：
+ *   - 仅依赖 Windows 系统库：winhttp.lib、bcrypt.lib；
+ *   - 头文件不引入 <windows.h>，无任何宏污染，可直接编译为静态库或 DLL；
+ *   - 纯函数式 API，不自动采集硬件码，由开发者自行获取机器码后传入 mixrauth_init(...)；
+ *   - 底层使用标准 HTTPS/HTTP JSON + 应用专属 ECDSA P-256 响应验签 + 随机 Nonce 防重放。
  */
 
-#include <cstdint>
-#include <functional>
-#include <map>
-#include <string>
-#include <vector>
+#include <stddef.h>
+#include <stdint.h>
 
-namespace mixrauth {
+#ifdef __cplusplus
+extern "C" {
+#endif
 
-/** 服务端业务码与客户端本地错误码 */
-enum Code : int {
-  OK                 = 0,
-  CARD_NOT_FOUND     = 1001,
-  CARD_BANNED        = 1002,
-  CARD_EXPIRED       = 1003,
-  HWID_MISMATCH      = 1004,
-  APP_DISABLED       = 1006,
-  APP_MAINTENANCE    = 1007,
-  VERSION_TOO_LOW    = 1008,
-  SESSION_INVALID    = 1009,
-  KICKED             = 1010,
-  UNBIND_LIMIT       = 1011,
-  BAD_REQUEST        = 1012,
-  NOT_LOGGED_IN      = 1014,
-  RATE_LIMIT         = 1016,
-  CARD_NOT_ACTIVATED = 1017,
-  BLACKLISTED        = 1018,
-  TRIAL_DISABLED     = 1019,
-  TRIAL_ENDED        = 1020,
-  DEVICE_LIMIT       = 1022,
-  FROZEN             = 1023,
-  FUNC_NOT_FOUND     = 1024,
-  FUNC_ERROR         = 1025,
-  RESOURCE_NOT_FOUND = 1026,
-  INTEGRITY_FAILED   = 1027,
-  FUNC_LIMIT         = 1028,
-  POINTS_EXHAUSTED   = 1029,
+/* ==================== 业务码与本地错误码 ==================== */
 
-  ERR_NETWORK        = -1,
-  ERR_JSON           = -2,
-  ERR_SIGNATURE      = -3,
-  ERR_NONCE          = -4,
-  ERR_HASH           = -5,
-  ERR_IO             = -6,
-};
+typedef enum MixrCode {
+  MIXRAUTH_OK                 = 0,
+  MIXRAUTH_CARD_NOT_FOUND     = 1001,
+  MIXRAUTH_CARD_BANNED        = 1002,
+  MIXRAUTH_CARD_EXPIRED       = 1003,
+  MIXRAUTH_HWID_MISMATCH      = 1004,
+  MIXRAUTH_APP_DISABLED       = 1006,
+  MIXRAUTH_APP_MAINTENANCE    = 1007,
+  MIXRAUTH_VERSION_TOO_LOW    = 1008,
+  MIXRAUTH_SESSION_INVALID    = 1009,
+  MIXRAUTH_KICKED             = 1010,
+  MIXRAUTH_UNBIND_LIMIT       = 1011,
+  MIXRAUTH_BAD_REQUEST        = 1012,
+  MIXRAUTH_NOT_LOGGED_IN      = 1014,
+  MIXRAUTH_RATE_LIMIT         = 1016,
+  MIXRAUTH_CARD_NOT_ACTIVATED = 1017,
+  MIXRAUTH_BLACKLISTED        = 1018,
+  MIXRAUTH_TRIAL_DISABLED     = 1019,
+  MIXRAUTH_TRIAL_ENDED        = 1020,
+  MIXRAUTH_DEVICE_LIMIT       = 1022,
+  MIXRAUTH_FROZEN             = 1023,
+  MIXRAUTH_FUNC_NOT_FOUND     = 1024,
+  MIXRAUTH_FUNC_ERROR         = 1025,
+  MIXRAUTH_RESOURCE_NOT_FOUND = 1026,
+  MIXRAUTH_INTEGRITY_FAILED   = 1027,
+  MIXRAUTH_FUNC_LIMIT         = 1028,
+  MIXRAUTH_POINTS_EXHAUSTED   = 1029,
 
-/** 轻量内置 JSON 值类型（零第三方库依赖） */
-class Json {
- public:
-  enum class Type { Null, Bool, Int, Double, String, Array, Object };
-  using Array  = std::vector<Json>;
-  using Object = std::map<std::string, Json>;
+  MIXRAUTH_ERR_NETWORK        = -1,
+  MIXRAUTH_ERR_JSON           = -2,
+  MIXRAUTH_ERR_SIGNATURE      = -3,
+  MIXRAUTH_ERR_NONCE          = -4,
+  MIXRAUTH_ERR_HASH           = -5,
+  MIXRAUTH_ERR_IO             = -6,
+  MIXRAUTH_ERR_BUFFER         = -7
+} MixrCode;
 
-  Json() : type_(Type::Null) {}
-  Json(std::nullptr_t) : type_(Type::Null) {}
-  Json(bool b) : type_(Type::Bool), b_(b) {}
-  Json(int v) : type_(Type::Int), i_(v) {}
-  Json(int64_t v) : type_(Type::Int), i_(v) {}
-  Json(double v) : type_(Type::Double), d_(v) {}
-  Json(const char* s) : type_(Type::String), s_(s ? s : "") {}
-  Json(std::string s) : type_(Type::String), s_(std::move(s)) {}
-  Json(Array a) : type_(Type::Array), a_(std::move(a)) {}
-  Json(Object o) : type_(Type::Object), o_(std::move(o)) {}
+/* ==================== 数据结构 ==================== */
 
-  static Json object() { return Json(Object{}); }
-  static Json array() { return Json(Array{}); }
-  static bool parse(const std::string& text, Json& out);
+#define MIXRAUTH_MAX_ANNOUNCEMENTS 16
 
-  Type type() const { return type_; }
-  bool isNull() const { return type_ == Type::Null; }
-  bool isObject() const { return type_ == Type::Object; }
-  bool isArray() const { return type_ == Type::Array; }
+/** 高级初始化配置（需要备用轮换公钥 / 程序指纹校验 / 自定义超时时传给 mixrauth_init_ex） */
+typedef struct MixrConfig {
+  const char* server_url;       /* 必填，如 "https://auth.mixrnet.com" */
+  const char* app_id;           /* 必填，如 "demo" */
+  const char* sign_pub;         /* 必填，该应用的 ECDSA P-256 Base64 公钥 */
+  const char* sign_pub_backup;  /* 可选，密钥轮换过渡期备用公钥 */
+  const char* version;          /* 可选，客户端版本号，默认 "1.0.0" */
+  const char* hwid;             /* 必填，由开发者自行采集后传入的机器码 */
+  int         send_binary_hash; /* 可选，1=登录/试用时附带当前 EXE 的 SHA-256 指纹 */
+  int         timeout_ms;       /* 可选，请求超时毫秒数，<=0 默认 15000 */
+} MixrConfig;
 
-  bool boolean(bool def = false) const { return type_ == Type::Bool ? b_ : def; }
-  int64_t i64(int64_t def = 0) const;
-  double dbl(double def = 0.0) const;
-  const std::string& str() const;
-  std::string str(const std::string& def) const { return type_ == Type::String ? s_ : def; }
-  const Array& arr() const { return a_; }
-  const Object& obj() const { return o_; }
+typedef struct MixrUpdateInfo {
+  char latest_version[32];
+  char min_version[32];
+  int  force_update;            /* 0=否, 1=强制更新 */
+  char update_url[512];
+  char update_notes[1024];
+  char update_md5[64];
+  int  has_update;              /* 0=已是最新, 1=有新版本 */
+} MixrUpdateInfo;
 
-  bool has(const std::string& key) const { return type_ == Type::Object && o_.find(key) != o_.end(); }
-  const Json& at(const std::string& key) const;
-  Json& operator[](const std::string& key);
-  void push_back(Json v);
+typedef struct MixrAnnouncement {
+  int64_t id;
+  char    title[128];
+  char    content[1024];
+  char    type[16];             /* "info" | "warning" | "popup" */
+} MixrAnnouncement;
 
-  std::string dump() const;
+/** 服务端按应用下发的初始化配置（由 mixrauth_init 一次拉齐） */
+typedef struct MixrAppInfo {
+  char             brand_name[64];
+  char             app_id[64];
+  char             app_name[128];
+  char             status[32];          /* "enabled" | "maintenance" | "disabled" */
+  char             maintenance_msg[256];
+  int              frozen;              /* 0=正常, 1=已冻结 */
+  int              heartbeat_interval;  /* 服务端下发的心跳间隔（秒） */
+  int              allow_multi_login;
+  int              max_unbinds;         /* -1 表示不限 */
+  double           unbind_deduct_hours; /* 超出免费次数后每次解绑扣除小时数 */
+  int              trial_enabled;
+  int64_t          trial_seconds;
+  char             integrity_mode[16];  /* "off" | "log" | "enforce" */
+  MixrUpdateInfo   update;
+  MixrAnnouncement announcements[MIXRAUTH_MAX_ANNOUNCEMENTS];
+  int              announcement_count;
+  int64_t          server_time;
+} MixrAppInfo;
 
- private:
-  Type type_ = Type::Null;
-  bool b_ = false;
-  int64_t i_ = 0;
-  double d_ = 0.0;
-  std::string s_;
-  Array a_;
-  Object o_;
-};
+typedef struct MixrSession {
+  char           token[128];
+  char           card_key[128];
+  char           card_type[64];
+  int            is_trial;
+  int64_t        expire_at;         /* 毫秒时间戳，0 表示永久 */
+  int64_t        remaining_seconds; /* -1 表示永久 */
+  int            has_points;
+  int64_t        points;
+  int64_t        points_total;
+  int            heartbeat_interval;
+  int64_t        vars_version;
+  MixrUpdateInfo update;
+  int64_t        server_time;
+} MixrSession;
 
-/** 通用返回包装 */
-template <typename T>
-struct Result {
-  int code = OK;
-  std::string msg;
-  T data{};
-  explicit operator bool() const { return code == OK; }
-};
+typedef struct MixrCardInfo {
+  char    card_key[128];
+  char    card_type[64];
+  char    status[32];               /* unused | active | expired | banned | frozen */
+  int64_t duration_seconds;         /* -1 表示永久 */
+  int64_t activated_at;
+  int64_t expire_at;
+  int64_t remaining_seconds;        /* -1 表示永久 */
+  int     has_points;
+  int64_t points;
+  int64_t points_total;
+  int     max_devices;
+  int     bound_devices;
+  int     hwid_bound;
+  int     unbind_count;
+  int     max_unbinds;              /* -1 表示不限 */
+  int     free_unbinds_left;        /* 当前周期剩余免费解绑次数 */
+  double  unbind_deduct_hours;      /* 超出免费次数后每次解绑扣除小时数 */
+  double  next_unbind_deduct_hours; /* 预计下一次自助解绑将扣除的小时数（有免费次数为 0） */
+} MixrCardInfo;
 
-struct Config {
-  std::string server_url;       // 例如 "https://auth.mixrnet.com" 或 "http://127.0.0.1:8080"
-  std::string app_id;           // 应用标识，例如 "demo"
-  std::string sign_pub;         // 该应用的 ECDSA P-256 Base64 公钥（从后台复制）
-  std::string sign_pub_backup;  // 可选：密钥轮换过渡期备用公钥
-  std::string version = "1.0.0";
-  std::string hwid;             // 留空自动采集本机硬件指纹
-  bool send_binary_hash = false;// 是否在登录/试用时附带当前可执行文件 SHA-256
-  int timeout_ms = 15000;
-};
+typedef struct MixrUnbindInfo {
+  int     unbind_count;
+  int     max_unbinds;
+  int     free_unbind;              /* 1=本次免费，0=本次扣时 */
+  int     free_unbinds_left;
+  double  deduct_hours;             /* 本次解绑实际扣除的小时数 */
+  int64_t expire_at;
+  int64_t remaining_seconds;
+} MixrUnbindInfo;
 
-struct UpdateInfo {
-  std::string latest_version;
-  std::string min_version;
-  bool force_update = false;
-  std::string update_url;
-  std::string update_notes;
-  std::string update_md5;
-  bool has_update = false;
-};
+typedef struct MixrResourceItem {
+  char    name[64];
+  char    filename[256];
+  int64_t size;
+  char    md5[64];
+  char    content_type[128];
+  char    remark[256];
+  int64_t updated_at;
+} MixrResourceItem;
 
-struct Announcement {
-  int64_t id = 0;
-  std::string title;
-  std::string content;
-  std::string type;  // info | warning | popup
-};
+/* 回调函数指针（均支持携带自定义 userdata） */
+typedef void (*MixrProgressCallback)(int64_t downloaded, int64_t total, void* userdata);
+typedef void (*MixrInvalidCallback)(int code, const char* msg, void* userdata);
+typedef void (*MixrHeartbeatCallback)(int code, const char* msg, const MixrSession* session, void* userdata);
 
-/** 服务端按应用下发的初始化配置（由 client.init(...) 一次拉齐） */
-struct AppInfo {
-  std::string hwid;             // 本次初始化生效的设备指纹（未传自定义 hwid 时由 init 自动采集）
-  std::string brand_name;
-  std::string app_id;
-  std::string app_name;
-  std::string status;           // enabled | maintenance | disabled
-  std::string maintenance_msg;
-  bool frozen = false;
-  int heartbeat_interval = 30;
-  bool allow_multi_login = false;
-  int max_unbinds = -1;         // -1 表示不限
-  double unbind_deduct_hours = 0.0;
-  bool trial_enabled = false;
-  int64_t trial_seconds = 0;
-  std::string integrity_mode;   // off | log | enforce
-  UpdateInfo update;
-  std::vector<Announcement> announcements;
-  int64_t server_time = 0;
-};
+/* ==================== 初始化与状态查询 ==================== */
 
-/** 本地展示格式化辅助（按用户本机时区，纯本地计算不发起网络请求） */
-std::string formatDuration(int64_t seconds);
-std::string formatTime(int64_t ms_timestamp);
+/**
+ * 无状态初始化：传入服务端地址、应用标识、验签公钥、版本号与开发者自行获取的机器码 hwid。
+ * 一次请求即可拉回该应用的品牌名、状态、心跳间隔、解绑扣时、试用开关、版本更新与公告。
+ * 成功返回 MIXRAUTH_OK (0)；out_info 可传 NULL。
+ */
+int mixrauth_init(
+    const char*  server_url,
+    const char*  app_id,
+    const char*  sign_pub,
+    const char*  version,
+    const char*  hwid,
+    MixrAppInfo* out_info);
 
-struct SessionInfo {
-  std::string token;
-  std::string card_key;
-  std::string card_type;
-  bool is_trial = false;
-  int64_t expire_at = 0;          // 毫秒时间戳，0 表示永久
-  int64_t remaining_seconds = -1; // -1 表示永久
-  bool has_points = false;
-  int64_t points = 0;
-  int64_t points_total = 0;
-  int heartbeat_interval = 30;
-  int64_t vars_version = 0;
-  std::map<std::string, std::string> vars;
-  std::vector<Announcement> announcements;
-  UpdateInfo update;
-  int64_t server_time = 0;
+/** 高级初始化（支持备用轮换公钥、二进制指纹校验、自定义超时等） */
+int mixrauth_init_ex(const MixrConfig* cfg, MixrAppInfo* out_info);
 
-  std::string remainingText() const { return formatDuration(remaining_seconds); }
-  std::string expireText() const { return formatTime(expire_at); }
-};
+/** 获取当前线程最近一次 API 调用的状态码与服务端/本地提示文案（永不返回 NULL） */
+int         mixrauth_last_code(void);
+const char* mixrauth_last_msg(void);
 
-struct CardInfo {
-  std::string card_key;
-  std::string card_type;
-  std::string status;  // unused | active | expired | banned | frozen
-  int64_t duration_seconds = -1;
-  int64_t activated_at = 0;
-  int64_t expire_at = 0;
-  int64_t remaining_seconds = -1;
-  bool has_points = false;
-  int64_t points = 0;
-  int64_t points_total = 0;
-  int max_devices = 1;
-  int bound_devices = 0;
-  bool hwid_bound = false;
-  int unbind_count = 0;
-  int max_unbinds = -1;             // -1 表示不限
-  int free_unbinds_left = 0;        // 当前周期剩余免费解绑次数
-  double unbind_deduct_hours = 0.0; // 超出免费次数后，每次解绑扣除小时数
+int         mixrauth_is_initialized(void);
+int         mixrauth_is_logged_in(void);
+int         mixrauth_get_app_info(MixrAppInfo* out_info);
+int         mixrauth_get_session(MixrSession* out_session);
+const char* mixrauth_hwid(char* out_buf, size_t buf_size);
 
-  /** 预计下一次自助解绑将会扣除的小时数（有免费次数则为 0） */
-  double nextUnbindDeductHours() const { return free_unbinds_left > 0 ? 0.0 : unbind_deduct_hours; }
-  std::string remainingText() const { return formatDuration(remaining_seconds); }
-  std::string expireText() const { return formatTime(expire_at); }
-};
+/* ==================== 认证与会话 ==================== */
 
-struct UnbindInfo {
-  int unbind_count = 0;
-  int max_unbinds = -1;
-  bool free_unbind = false;
-  int free_unbinds_left = 0;
-  double deduct_hours = 0.0;  // 本次解绑实际扣除的小时数
-  int64_t expire_at = 0;
-  int64_t remaining_seconds = -1;
-};
+int mixrauth_login(const char* card_key, MixrSession* out_session);
+int mixrauth_trial(MixrSession* out_session);
+int mixrauth_heartbeat(MixrSession* out_session);
+int mixrauth_logout(void);
 
-struct ResourceItem {
-  std::string name;
-  std::string filename;
-  int64_t size = 0;
-  std::string md5;
-  std::string content_type;
-  std::string remark;
-  int64_t updated_at = 0;
-};
+/**
+ * 启动后台定时心跳线程：
+ *   - interval_sec <= 0 时完全跟随服务端下发的 heartbeat_interval，并在后台修改后下一跳自动热生效；
+ *   - on_invalid 在会话被踢/封禁/冻结/到期时回调；
+ *   - on_beat 可传 NULL，非空时每次心跳完成后回调最新 MixrSession。
+ */
+void mixrauth_start_heartbeat(
+    MixrInvalidCallback   on_invalid,
+    int                   interval_sec,
+    MixrHeartbeatCallback on_beat,
+    void*                 userdata);
 
-using ProgressCallback  = std::function<void(int64_t downloaded, int64_t total)>;
-using InvalidCallback   = std::function<void(int code, const std::string& msg)>;
-using HeartbeatCallback = std::function<void(const Result<SessionInfo>& result)>;
+void mixrauth_stop_heartbeat(void);
 
-/** 编译期轻量字符串 XOR 混淆（减少二进制明文公钥/地址暴露） */
-namespace detail {
-template <size_t N, uint8_t K>
-class ObfStr {
- public:
-  constexpr ObfStr(const char (&s)[N]) {
-    for (size_t i = 0; i < N; ++i) buf_[i] = static_cast<uint8_t>(s[i]) ^ static_cast<uint8_t>(K + i * 17u);
-  }
-  std::string str() const {
-    std::string out(N > 0 ? N - 1 : 0, '\0');
-    for (size_t i = 0; i + 1 < N; ++i) out[i] = static_cast<char>(buf_[i] ^ static_cast<uint8_t>(K + i * 17u));
-    return out;
-  }
- private:
-  uint8_t buf_[N]{};
-};
-}  // namespace detail
+/* ==================== 公开查询与自助解绑 ==================== */
 
-#define MIXRAUTH_STR(lit) (::mixrauth::detail::ObfStr<sizeof(lit), static_cast<uint8_t>((__LINE__ * 31u + 73u) & 0xFFu)>(lit).str())
+int mixrauth_query(const char* card_key, MixrCardInfo* out_card);
+int mixrauth_unbind(const char* card_key, MixrUnbindInfo* out_unbind);
+int mixrauth_check_update(MixrUpdateInfo* out_update);
+int mixrauth_announcements(MixrAnnouncement* out_list, int max_count, int* out_count);
 
-/** 本机指纹与摘要工具 */
-std::string GetHWID();
-std::string FileSha256(const std::string& path);
-std::string SelfSha256();
-std::string FileMd5(const std::string& path);
-std::string BytesMd5(const uint8_t* data, size_t len);
+/* ==================== 远程变量 / 扣点 / 云函数 / 云端 KV ==================== */
 
-/** 基础反调试检测 */
-namespace guard {
-bool isDebuggerPresent();
-std::string checkAll();
-}  // namespace guard
+int         mixrauth_refresh_vars(void);
+const char* mixrauth_var(const char* key, char* out_buf, size_t buf_size, const char* default_val);
+int         mixrauth_var_count(void);
+int         mixrauth_var_at(int index, char* key_buf, size_t key_size, char* val_buf, size_t val_size);
 
-// ======================== 核心函数式 API（全局线程安全） ========================
+int mixrauth_consume_points(int64_t amount, const char* reason, int64_t* out_points);
 
-// 无状态初始化：传入服务端地址、应用标识、公钥、版本号与可选设备码（hwid 留空则在 init 内自动采集本机指纹）
-Result<AppInfo> init(
-    const std::string& server_url,
-    const std::string& app_id,
-    const std::string& sign_pub,
-    const std::string& version = "1.0.0",
-    const std::string& hwid = "");
-Result<AppInfo> init(Config cfg);
+/**
+ * 调用服务端 JS 云函数：
+ *   - params_json 传入 JSON 对象字符串（如 "{\"a\":18,\"b\":24}"，可传 NULL 表示 "{}"）；
+ *   - 返回值 result 会以 JSON 字符串写入 out_json（可传 NULL）。
+ */
+int mixrauth_call(const char* func_name, const char* params_json, char* out_json, size_t out_size);
 
-// 认证与会话
-Result<SessionInfo> login(const std::string& card_key);
-Result<SessionInfo> trial();
-Result<SessionInfo> heartbeat();
-Result<bool> logout();
+int mixrauth_card_data_set(const char* key, const char* value);
+int mixrauth_card_data_get(const char* key, char* out_val, size_t val_size);
+int mixrauth_card_data_del(const char* key);
 
-// 无需登录的公开查询与解绑
-Result<CardInfo> query(const std::string& card_key);
-Result<UnbindInfo> unbind(const std::string& card_key);
-Result<UpdateInfo> checkUpdate();
-Result<std::vector<Announcement>> announcements();
+/* ==================== 资源分发与下载（内置 MD5 校验） ==================== */
 
-// 登录后可用能力
-Result<std::map<std::string, std::string>> refreshVars();
-std::string var(const std::string& key, const std::string& def = "");
-Result<int64_t> consumePoints(int64_t amount, const std::string& reason = "");
-Result<Json> call(const std::string& name, const Json& params = Json::object());
+int mixrauth_list_resources(MixrResourceItem* out_list, int max_count, int* out_count);
 
-// 卡密云端 KV
-Result<std::map<std::string, std::string>> getCardData(const std::string& key = "");
-Result<bool> setCardData(const std::string& key, const std::string& value);
-Result<bool> delCardData(const std::string& key);
+int mixrauth_download_resource(
+    const char*          name,
+    const char*          save_path,
+    MixrProgressCallback on_progress,
+    void*                userdata);
 
-// 资源分发与文件下载（内置 MD5 校验）
-Result<std::vector<ResourceItem>> listResources();
-Result<std::string> downloadResource(const std::string& name, const std::string& save_path, ProgressCallback on_progress = nullptr);
-Result<bool> downloadResourceToMemory(const std::string& name, std::vector<uint8_t>& out_bytes, ProgressCallback on_progress = nullptr);
-Result<std::string> downloadFile(const std::string& url, const std::string& save_path, const std::string& expected_md5 = "", ProgressCallback on_progress = nullptr);
-Result<bool> downloadToMemory(const std::string& url, std::vector<uint8_t>& out_bytes, const std::string& expected_md5 = "", ProgressCallback on_progress = nullptr);
+/** 下载资源到内存缓冲区；成功后必须调用 mixrauth_free(*out_data) 释放 */
+int mixrauth_download_resource_mem(
+    const char*          name,
+    uint8_t**            out_data,
+    size_t*              out_len,
+    MixrProgressCallback on_progress,
+    void*                userdata);
 
-// 风控上报（type = "warn" | "report"）
-Result<bool> report(const std::string& type, const std::string& reason, const std::string& detail = "", bool ban_card = false);
+int mixrauth_download_file(
+    const char*          url,
+    const char*          save_path,
+    const char*          expected_md5,
+    MixrProgressCallback on_progress,
+    void*                userdata);
 
-// 后台定时心跳（interval_sec <= 0 时自动跟随服务端下发的 heartbeat_interval，并在后台修改后下一跳动态热更新）
-void startHeartbeat(InvalidCallback on_invalid, int interval_sec = 0, HeartbeatCallback on_beat = nullptr);
-void stopHeartbeat();
+/** 下载任意 URL 到内存缓冲区；成功后必须调用 mixrauth_free(*out_data) 释放 */
+int mixrauth_download_mem(
+    const char*          url,
+    uint8_t**            out_data,
+    size_t*              out_len,
+    const char*          expected_md5,
+    MixrProgressCallback on_progress,
+    void*                userdata);
 
-// 状态访问
-bool isInitialized();
-AppInfo appInfo();
-bool isLoggedIn();
-SessionInfo session();
-std::string hwid();
+void mixrauth_free(void* ptr);
 
-}  // namespace mixrauth
+/* ==================== 风控上报 / 格式化 / 摘要与反调试 ==================== */
+
+/** 风控上报（type 为 "warn" 或 "report"；ban_card=1 可联动封卡） */
+int mixrauth_report(const char* type, const char* reason, const char* detail, int ban_card);
+
+/** 本地时长与时间格式化（按用户本机时区，返回 out_buf 指针，可直接放进 printf） */
+const char* mixrauth_format_duration(int64_t seconds, char* out_buf, size_t buf_size);
+const char* mixrauth_format_time(int64_t ms_timestamp, char* out_buf, size_t buf_size);
+
+/** 文件与内存摘要工具（返回 1 成功，0 失败） */
+int mixrauth_file_sha256(const char* path, char out_hex[65]);
+int mixrauth_self_sha256(char out_hex[65]);
+int mixrauth_file_md5(const char* path, char out_hex[33]);
+int mixrauth_bytes_md5(const uint8_t* data, size_t len, char out_hex[33]);
+
+/** 基础反调试检测（返回 1 表示检测到调试器；guard_check 返回原因字符串或 NULL） */
+int         mixrauth_is_debugger_present(void);
+const char* mixrauth_guard_check(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* MIXRAUTH_H */

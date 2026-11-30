@@ -56,6 +56,7 @@ export function buildCppSnippet(serverUrl: string, appId: string, signPub: strin
     `static const char* kAppId     = "${appId}";`,
     `static const char* kSignPub   = "${signPub}";`,
     `static const char* kCardKey   = "${cardKey}";`,
+    `static const char* kMyHwid    = "DEV-PC-0001"; /* 请替换为你自己采集的机器码 */`,
   ].join('\n');
 }
 

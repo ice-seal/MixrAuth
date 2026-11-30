@@ -18,7 +18,7 @@
   - 远程变量（定时生效、试用可见性、心跳自动热更新）、服务端 JS 云函数（`worker_threads` + 硬化 `node:vm` 双层隔离，支持扣点/日限/失败退点）、程序 SHA-256 指纹白名单、客户端风控上报；
   - 多级代理分销体系（独立代理后台 `/agent/login`、树形下级、防价格倒挂校验、1:1 余额划转、完整账本流水）；
   - 资源文件分发（内容寻址落盘、短时令牌流式下载、MD5 磁盘/内存直读校验）。
-- **零依赖 Windows C++17 SDK (`sdk/cpp/`)**：仅依赖 Windows 系统库（WinHTTP + CNG BCrypt），头文件 `mixrauth.h` 不引入 `<windows.h>`；附带单文件控制台演示程序 `main.cpp`（顶部仅 4 行明文常量，零环境变量）。
+- **零依赖 Windows SDK (`sdk/cpp/`)**：采用通俗易懂的纯 C 风格函数式写法（`.cpp` 工程直用，无类/模板负担），仅依赖 Windows 系统库（WinHTTP + CNG BCrypt），头文件 `mixrauth.h` 不引入 `<windows.h>`；机器码由开发者自行获取后传入，附带单文件控制台演示程序 `main.cpp`。
 - **极简现代后台 (`web/`)**：全新 Vue 3 + TypeScript + Tailwind CSS v4 + Lucide 图标（仅 ~90 KB gzip JS），内置浅色/深色主题与首次安装向导（默认预置演示应用 `demo` 与测试卡密/云函数/资源，装完即测）。
 
 ## 快速启动（本地开发）
