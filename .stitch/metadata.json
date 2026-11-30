@@ -1,0 +1,78 @@
+{
+  "projectId": "9087928821822842763",
+  "title": "MixrAuth Precision Console",
+  "designSystems": {
+    "light": {
+      "assetId": "assets/15330426258523309204",
+      "displayName": "MixrAuth Precision Light",
+      "colorMode": "LIGHT",
+      "primaryColor": "#2F5FD0",
+      "neutralColor": "#F8F9FA",
+      "headlineFont": "GEIST",
+      "bodyFont": "GEIST",
+      "labelFont": "JETBRAINS_MONO",
+      "roundness": "ROUND_EIGHT"
+    },
+    "dark": {
+      "assetId": "assets/8434691628741347984",
+      "displayName": "MixrAuth Precision Dark",
+      "colorMode": "DARK",
+      "primaryColor": "#4F7DF3",
+      "neutralColor": "#0B0C0F",
+      "headlineFont": "GEIST",
+      "bodyFont": "GEIST",
+      "labelFont": "JETBRAINS_MONO",
+      "roundness": "ROUND_EIGHT"
+    }
+  },
+  "screens": [
+    {
+      "id": "a810430c391545df8a334af02c245fe1",
+      "title": "MixrAuth Precision · 控件与卡片布局规范",
+      "mode": "LIGHT",
+      "deviceType": "DESKTOP",
+      "screenshot": ".stitch/designs/00_component_and_card_spec.png",
+      "html": ".stitch/designs/00_component_and_card_spec.html"
+    },
+    {
+      "id": "cfa7138429a248e5acecd4e063563975",
+      "title": "MixrAuth 概览仪表盘 v2 (纯净侧边栏与顶栏行内切换器)",
+      "mode": "LIGHT",
+      "deviceType": "DESKTOP",
+      "screenshot": ".stitch/designs/01_admin_dashboard_v2_light.png",
+      "html": ".stitch/designs/01_admin_dashboard_v2_light.html"
+    },
+    {
+      "id": "c95250b7a88e4f44b4799d4589d511d9",
+      "title": "MixrAuth 卡密管理 (含详情抽屉)",
+      "mode": "LIGHT",
+      "deviceType": "DESKTOP",
+      "screenshot": ".stitch/designs/02_admin_cards_drawer_light.png",
+      "html": ".stitch/designs/02_admin_cards_drawer_light.html"
+    },
+    {
+      "id": "09a9db1a6c7647c5aafd9969993be9b6",
+      "title": "MixrAuth 在线会话与安全态势",
+      "mode": "DARK",
+      "deviceType": "DESKTOP",
+      "screenshot": ".stitch/designs/03_admin_sessions_risk_dark.png",
+      "html": ".stitch/designs/03_admin_sessions_risk_dark.html"
+    },
+    {
+      "id": "a3d8e6a2c21648edbac0c0bc9f56ad21",
+      "title": "MixrAuth 代理工作台与快捷制卡看板",
+      "mode": "LIGHT",
+      "deviceType": "DESKTOP",
+      "screenshot": ".stitch/designs/04_agent_workbench_light.png",
+      "html": ".stitch/designs/04_agent_workbench_light.html"
+    },
+    {
+      "id": "2c2606eb14c34a9aa202e2465a0f3ad5",
+      "title": "MixrAuth 管理后台登录 (非对称双栏)",
+      "mode": "LIGHT",
+      "deviceType": "DESKTOP",
+      "screenshot": ".stitch/designs/05_admin_login_split_light.png",
+      "html": ".stitch/designs/05_admin_login_split_light.html"
+    }
+  ]
+}

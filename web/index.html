@@ -4,9 +4,16 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>MixrAuth</title>
-    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2318181b'/%3E%3Cpath d='M16 7l7 4v5c0 4.5-3 8-7 9-4-1-7-4.5-7-9v-5l7-4z' fill='none' stroke='%23ffffff' stroke-width='2.2' stroke-linejoin='round'/%3E%3C/svg%3E" />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232F5FD0'/%3E%3Cpath d='M16 7l7 4v5c0 4.5-3 8-7 9-4-1-7-4.5-7-9v-5l7-4z' fill='none' stroke='%23ffffff' stroke-width='2.2' stroke-linejoin='round'/%3E%3C/svg%3E" />
+    <script>
+      try {
+        if (localStorage.getItem('mixrauth_theme') === 'dark') {
+          document.documentElement.classList.add('dark');
+        }
+      } catch (e) {}
+    </script>
   </head>
-  <body class="bg-zinc-50 text-zinc-900 antialiased dark:bg-zinc-950 dark:text-zinc-100">
+  <body class="bg-[#F8F9FA] text-[#111318] antialiased dark:bg-[#0B0C0F] dark:text-[#F3F4F6]">
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

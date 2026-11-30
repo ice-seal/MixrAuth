@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { reactive } from 'vue';
+import { KeyRound } from 'lucide-vue-next';
 import { agentApi } from '@/lib/http';
 import { AGENT_CAP_LABELS } from '@/lib/format';
 import { useAppStore } from '@/stores/app';
@@ -23,31 +24,63 @@ async function changePassword() {
 </script>
 
 <template>
-  <div class="max-w-xl space-y-5">
-    <div>
-      <h1 class="text-lg font-semibold tracking-tight">账号安全</h1>
-      <p class="text-xs text-zinc-500">查看当前代理权限并修改登录密码</p>
+  <div class="max-w-2xl space-y-5">
+    <div class="min-h-[40px]">
+      <h1 class="text-[18px] font-semibold tracking-[-0.02em] text-[var(--mx-ink)]">账号安全</h1>
+      <p class="mt-0.5 text-xs text-[var(--mx-ink-secondary)]">查看当前代理身份权限并管理登录密码</p>
     </div>
 
-    <div class="ui-card space-y-3 p-5 text-xs">
-      <div class="flex justify-between"><span class="text-zinc-500">代理用户名</span><span class="font-mono font-semibold">{{ store.agent?.username }}</span></div>
-      <div class="flex justify-between"><span class="text-zinc-500">代理级别</span><span class="font-mono">L{{ store.agent?.level }}</span></div>
-      <div>
-        <p class="mb-2 text-zinc-500">已开通权限</p>
-        <div class="flex flex-wrap gap-1.5">
-          <UiBadge v-for="c in store.agent?.caps ?? []" :key="c" tone="blue">{{ AGENT_CAP_LABELS[c] || c }}</UiBadge>
-          <span v-if="!store.agent?.caps?.length" class="text-zinc-400">仅基础制卡与查卡</span>
+    <section class="ui-card">
+      <div class="ui-card-header">
+        <h2 class="ui-card-title">代理身份信息</h2>
+        <UiBadge tone="cobalt">L{{ store.agent?.level }} 级代理</UiBadge>
+      </div>
+      <div class="ui-card-body space-y-4 text-xs">
+        <div class="grid grid-cols-2 gap-3">
+          <div class="rounded-[8px] border border-[var(--mx-border-subtle)] bg-[var(--mx-surface-subtle)] p-3">
+            <p class="text-[11px] text-[var(--mx-ink-muted)]">代理用户名</p>
+            <p class="mt-1 font-mono text-[13px] font-semibold text-[var(--mx-ink)]">{{ store.agent?.username }}</p>
+          </div>
+          <div class="rounded-[8px] border border-[var(--mx-border-subtle)] bg-[var(--mx-surface-subtle)] p-3">
+            <p class="text-[11px] text-[var(--mx-ink-muted)]">昵称</p>
+            <p class="mt-1 text-[13px] font-medium text-[var(--mx-ink)]">{{ store.agent?.nickname || '未设置' }}</p>
+          </div>
+        </div>
+        <div>
+          <p class="ui-label">已开通操作权限</p>
+          <div class="flex flex-wrap gap-1.5">
+            <UiBadge v-for="c in store.agent?.caps ?? []" :key="c" tone="blue">{{ AGENT_CAP_LABELS[c] || c }}</UiBadge>
+            <span v-if="!store.agent?.caps?.length" class="text-xs text-[var(--mx-ink-muted)]">仅基础制卡与查卡</span>
+          </div>
         </div>
       </div>
-    </div>
+    </section>
 
-    <form class="ui-card space-y-3 p-5" @submit.prevent="changePassword">
-      <h2 class="text-sm font-semibold">修改登录密码</h2>
-      <input v-model="pwd.old_password" type="password" class="ui-input text-xs" placeholder="原密码" />
-      <input v-model="pwd.new_password" type="password" class="ui-input text-xs" placeholder="新密码（至少 8 位）" />
-      <input v-model="pwd.confirm" type="password" class="ui-input text-xs" placeholder="确认新密码" />
-      <div class="flex justify-end">
-        <button type="submit" class="ui-btn ui-btn-primary text-xs">更新密码</button>
+    <form class="ui-card" @submit.prevent="changePassword">
+      <div class="ui-card-header">
+        <div class="flex items-center gap-2">
+          <KeyRound class="h-4 w-4 text-[var(--mx-accent)]" />
+          <h2 class="ui-card-title">修改登录密码</h2>
+        </div>
+      </div>
+      <div class="ui-card-body space-y-3.5">
+        <div>
+          <label class="ui-label">原密码</label>
+          <input v-model="pwd.old_password" type="password" class="ui-input" placeholder="输入原密码" />
+        </div>
+        <div class="grid gap-3.5 sm:grid-cols-2">
+          <div>
+            <label class="ui-label">新密码（至少 8 位）</label>
+            <input v-model="pwd.new_password" type="password" class="ui-input" />
+          </div>
+          <div>
+            <label class="ui-label">确认新密码</label>
+            <input v-model="pwd.confirm" type="password" class="ui-input" />
+          </div>
+        </div>
+      </div>
+      <div class="ui-card-footer justify-end">
+        <button type="submit" class="ui-btn ui-btn-primary">更新密码</button>
       </div>
     </form>
   </div>

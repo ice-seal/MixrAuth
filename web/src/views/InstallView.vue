@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
-import { Shield, Check, Copy, ArrowRight, Sparkles } from 'lucide-vue-next';
+import { Shield, Check, ArrowRight, Sun, Moon, Database, KeyRound, Terminal } from 'lucide-vue-next';
 import { installApi, setToken } from '@/lib/http';
-import { buildCppSnippet, copyText } from '@/lib/format';
+import { buildCppSnippet } from '@/lib/format';
 import { markSystemInstalled } from '@/router';
 import { useAppStore } from '@/stores/app';
 import { notify } from '@/ui/toast';
+import UiSwitch from '@/ui/UiSwitch.vue';
+import UiCopyBtn from '@/ui/UiCopyBtn.vue';
 
 const router = useRouter();
 const store = useAppStore();
@@ -70,127 +72,199 @@ async function enterDashboard() {
 </script>
 
 <template>
-  <div class="flex min-h-screen flex-col items-center justify-center bg-zinc-50 px-4 py-10 dark:bg-zinc-950">
-    <div class="w-full max-w-xl">
-      <!-- 顶部标识 -->
-      <div class="mb-6 text-center">
-        <div class="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-zinc-900 text-white shadow-sm dark:bg-zinc-100 dark:text-zinc-900">
-          <Shield class="h-5 w-5" />
+  <div class="grid min-h-[100dvh] lg:grid-cols-12">
+    <!-- 左侧 45% 安装引导品牌面板 -->
+    <section class="ui-dot-grid relative hidden flex-col justify-between border-r border-[var(--mx-border)] bg-[var(--mx-rail)] p-10 lg:col-span-5 lg:flex xl:p-12">
+      <div class="flex items-center gap-2.5">
+        <div class="flex h-8 w-8 items-center justify-center rounded-[8px] bg-[var(--mx-accent)] text-white">
+          <Shield class="h-4.5 w-4.5" />
         </div>
-        <h1 class="mt-3 text-xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">{{ store.brandName }} 首次安装</h1>
-        <p class="mt-1 text-sm text-zinc-500">云端软件授权平台 · 初始化管理员账号即可开始使用</p>
+        <span class="text-[15px] font-semibold tracking-[-0.02em] text-[var(--mx-ink)]">{{ store.brandName }}</span>
       </div>
 
-      <!-- 极简 2 步指示 -->
-      <div class="mb-6 flex items-center justify-center gap-3 text-xs font-medium">
-        <div
-          v-for="s in [
-            { n: 1, label: '初始化账号' },
-            { n: 2, label: '完成接入' },
-          ]"
-          :key="s.n"
-          class="flex items-center gap-2"
-        >
-          <span
-            class="flex h-6 w-6 items-center justify-center rounded-full border text-[11px]"
-            :class="
-              step > s.n
-                ? 'border-emerald-600 bg-emerald-600 text-white'
-                : step === s.n
-                  ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900'
-                  : 'border-zinc-300 text-zinc-400 dark:border-zinc-700'
-            "
-          >
-            <Check v-if="step > s.n" class="h-3.5 w-3.5" />
-            <span v-else>{{ s.n }}</span>
+      <div class="max-w-md space-y-8">
+        <div>
+          <span class="inline-flex h-[24px] items-center gap-1.5 rounded-full border border-[var(--mx-border)] bg-[var(--mx-surface)] px-2.5 font-mono text-[11px] text-[var(--mx-ink-secondary)]">
+            Setup Wizard · 2 步完成初始化
           </span>
-          <span :class="step >= s.n ? 'text-zinc-900 dark:text-zinc-100' : 'text-zinc-400'">{{ s.label }}</span>
-          <span v-if="s.n < 2" class="mx-1 h-px w-8 bg-zinc-200 dark:bg-zinc-800" />
+          <h1 class="mt-4 text-[26px] font-semibold leading-tight tracking-[-0.025em] text-[var(--mx-ink)]">
+            首次初始化安装向导
+          </h1>
+          <p class="mt-2.5 text-[14px] leading-relaxed text-[var(--mx-ink-secondary)]">
+            单库 SQLite 零外部依赖部署，只需创建超级管理员账号即可立即进入控制台并对接客户端 SDK。
+          </p>
+        </div>
+
+        <div class="space-y-5 border-l border-[var(--mx-border)] pl-5">
+          <div class="space-y-1">
+            <div class="flex items-center gap-2 text-[13px] font-semibold text-[var(--mx-ink)]">
+              <Database class="h-3.5 w-3.5 text-[var(--mx-accent)]" /> 单文件 SQLite 持久化
+            </div>
+            <p class="text-xs leading-relaxed text-[var(--mx-ink-secondary)]">
+              所有配置、会话与审计日志集中存储，后台一键热备快照且修改即时生效。
+            </p>
+          </div>
+          <div class="space-y-1">
+            <div class="flex items-center gap-2 text-[13px] font-semibold text-[var(--mx-ink)]">
+              <KeyRound class="h-3.5 w-3.5 text-[var(--mx-accent)]" /> 自动生成演示应用密钥
+            </div>
+            <p class="text-xs leading-relaxed text-[var(--mx-ink-secondary)]">
+              开启演示应用后将自动签发独立 ECDSA P-256 密钥对、体验卡密与云函数。
+            </p>
+          </div>
+          <div class="space-y-1">
+            <div class="flex items-center gap-2 text-[13px] font-semibold text-[var(--mx-ink)]">
+              <Terminal class="h-3.5 w-3.5 text-[var(--mx-accent)]" /> 5 行代码对接 C SDK
+            </div>
+            <p class="text-xs leading-relaxed text-[var(--mx-ink-secondary)]">
+              安装完成即刻生成可直接复制的 SDK 初始化配置，开箱即测。
+            </p>
+          </div>
         </div>
       </div>
 
-      <!-- 卡片主体 -->
-      <div class="ui-card p-6 sm:p-7">
-        <!-- Step 1: 初始化账号 -->
-        <form v-if="step === 1" class="space-y-4" @submit.prevent="finishInstall">
-          <div class="grid gap-4 sm:grid-cols-2">
-            <div>
-              <label class="mb-1.5 block text-sm font-medium">超级管理员账号</label>
-              <input v-model="form.username" class="ui-input" required autofocus />
-            </div>
-            <div>
-              <label class="mb-1.5 block text-sm font-medium">站点访问域名（可选）</label>
-              <input v-model="form.site_url" class="ui-input" placeholder="如 https://auth.mixrnet.com" />
+      <div class="font-mono text-[11px] text-[var(--mx-ink-muted)]">{{ store.brandName }} v1.0.0 · First-Time Setup</div>
+    </section>
+
+    <!-- 右侧 55% 安装表单区 -->
+    <section class="flex flex-col bg-[var(--mx-surface)] lg:col-span-7">
+      <div class="flex h-[56px] items-center justify-between px-6 lg:justify-end">
+        <div class="flex items-center gap-2 lg:hidden">
+          <div class="flex h-7 w-7 items-center justify-center rounded-[7px] bg-[var(--mx-accent)] text-white">
+            <Shield class="h-4 w-4" />
+          </div>
+          <span class="text-sm font-semibold">{{ store.brandName }} 首次安装</span>
+        </div>
+        <button
+          type="button"
+          class="ui-btn ui-btn-ghost ui-btn-icon !h-[32px] !w-[32px]"
+          :title="store.dark ? '切换到浅色模式' : '切换到暗色模式'"
+          @click="store.toggleTheme"
+        >
+          <Sun v-if="store.dark" class="h-4 w-4" />
+          <Moon v-else class="h-4 w-4" />
+        </button>
+      </div>
+
+      <div class="flex flex-1 items-center justify-center px-6 py-8">
+        <div class="w-full max-w-[520px]">
+          <!-- 极简 2 步指示条 -->
+          <div class="mb-7 flex items-center gap-3 text-xs font-medium">
+            <div
+              v-for="s in [
+                { n: 1, label: '1. 初始化管理员账号' },
+                { n: 2, label: '2. 完成并获取接入代码' },
+              ]"
+              :key="s.n"
+              class="flex items-center gap-2"
+            >
+              <span
+                class="flex h-6 w-6 items-center justify-center rounded-full border font-mono text-[11px] transition-colors"
+                :class="
+                  step > s.n
+                    ? 'border-[#15803D] bg-[#15803D] text-white'
+                    : step === s.n
+                      ? 'border-[var(--mx-accent)] bg-[var(--mx-accent)] text-white'
+                      : 'border-[var(--mx-border)] text-[var(--mx-ink-muted)]'
+                "
+              >
+                <Check v-if="step > s.n" class="h-3.5 w-3.5" />
+                <span v-else>{{ s.n }}</span>
+              </span>
+              <span :class="step >= s.n ? 'text-[var(--mx-ink)]' : 'text-[var(--mx-ink-muted)]'">{{ s.label }}</span>
+              <span v-if="s.n < 2" class="mx-1 h-px w-8 bg-[var(--mx-border)]" />
             </div>
           </div>
 
-          <div class="grid gap-4 sm:grid-cols-2">
+          <!-- Step 1 -->
+          <form v-if="step === 1" class="space-y-4" @submit.prevent="finishInstall">
             <div>
-              <label class="mb-1.5 block text-sm font-medium">管理员密码</label>
-              <input v-model="form.password" type="password" class="ui-input" placeholder="至少 8 位" required />
+              <h2 class="text-[20px] font-semibold tracking-[-0.02em] text-[var(--mx-ink)]">创建超级管理员</h2>
+              <p class="mt-1 text-[13px] text-[var(--mx-ink-secondary)]">设置后台最高权限账号与访问域名，随时可在系统设置中修改。</p>
             </div>
-            <div>
-              <label class="mb-1.5 block text-sm font-medium">确认密码</label>
-              <input v-model="form.password_confirm" type="password" class="ui-input" placeholder="再次输入密码" required />
-            </div>
-          </div>
 
-          <!-- 预置演示应用开关 -->
-          <label class="flex cursor-pointer items-start gap-3 rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-900/50">
-            <input v-model="form.seed_demo" type="checkbox" class="mt-0.5 h-4 w-4 rounded accent-zinc-900 dark:accent-zinc-100" />
-            <div class="text-sm">
-              <div class="flex items-center gap-1.5 font-medium text-zinc-900 dark:text-zinc-100">
-                <Sparkles class="h-3.5 w-3.5 text-amber-500" />
-                预置演示应用 <code class="font-mono text-xs">demo</code>（推荐）
+            <div class="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label class="ui-label">超级管理员账号</label>
+                <input v-model="form.username" class="ui-input ui-input-lg" required autofocus />
               </div>
-              <p class="mt-0.5 text-xs text-zinc-500">
-                自动生成 100 点体验卡、示例云函数（add_fn / quote）、远程变量与测试资源，安装完直接复制 4 行代码即可跑通 C++ SDK。
+              <div>
+                <label class="ui-label">站点访问地址（可选）</label>
+                <input v-model="form.site_url" class="ui-input ui-input-lg" placeholder="如 https://auth.mixrnet.com" />
+              </div>
+            </div>
+
+            <div class="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label class="ui-label">管理员密码（至少 8 位）</label>
+                <input v-model="form.password" type="password" class="ui-input ui-input-lg" minlength="8" required />
+              </div>
+              <div>
+                <label class="ui-label">确认密码</label>
+                <input v-model="form.password_confirm" type="password" class="ui-input ui-input-lg" minlength="8" required />
+              </div>
+            </div>
+
+            <div class="rounded-[10px] border border-[var(--mx-border)] bg-[var(--mx-surface-subtle)] p-4">
+              <UiSwitch
+                v-model="form.seed_demo"
+                label="创建预置演示应用（demo）"
+                description="自动生成独立 ECDSA P-256 验签密钥、体验卡密、云函数与示例资源，方便立即联调 SDK"
+              />
+            </div>
+
+            <button type="submit" class="ui-btn ui-btn-primary ui-btn-lg w-full" :disabled="busy">
+              <span>{{ busy ? '正在初始化系统…' : '完成安装并进入下一步' }}</span>
+              <ArrowRight v-if="!busy" class="h-4 w-4" />
+            </button>
+          </form>
+
+          <!-- Step 2 -->
+          <div v-else class="space-y-5">
+            <div class="rounded-[10px] border border-[#15803D]/25 bg-[#ECFDF5] p-4 dark:border-emerald-400/25 dark:bg-emerald-500/10">
+              <div class="flex items-center gap-2 text-sm font-semibold text-[#15803D] dark:text-[#34D399]">
+                <Check class="h-4 w-4" /> {{ store.brandName }} 安装完成
+              </div>
+              <p class="mt-1 text-xs text-[#15803D]/80 dark:text-emerald-300/80">
+                超级管理员 <strong class="font-mono">{{ form.username }}</strong> 已就绪并自动登录。
               </p>
             </div>
-          </label>
 
-          <button type="submit" class="ui-btn ui-btn-primary w-full" :disabled="busy">
-            {{ busy ? '正在初始化…' : '完成安装' }}
-            <ArrowRight class="h-4 w-4" />
-          </button>
-        </form>
-
-        <!-- Step 2: 完成接入 -->
-        <div v-else class="space-y-5">
-          <div class="flex items-center gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 dark:border-emerald-900/60 dark:bg-emerald-950/30">
-            <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-white">
-              <Check class="h-4 w-4" />
-            </div>
-            <div>
-              <p class="text-sm font-semibold text-emerald-900 dark:text-emerald-200">安装成功！</p>
-              <p class="text-xs text-emerald-700 dark:text-emerald-400">安装入口已自动锁定，系统已为你签发登录态。</p>
-            </div>
-          </div>
-
-          <div v-if="result?.demo" class="space-y-3">
-            <div class="flex items-center justify-between">
-              <p class="text-sm font-semibold">C++ SDK 快速测试配置（直接粘贴到 sdk/cpp/main.cpp 顶部）</p>
-              <button class="ui-btn ui-btn-secondary !px-2.5 !py-1 text-xs" @click="copyText(cppSnippet, '已复制 4 行 C++ SDK 配置')">
-                <Copy class="h-3.5 w-3.5" /> 一键复制
-              </button>
-            </div>
-            <pre class="overflow-x-auto rounded-xl border border-zinc-200 bg-zinc-950 p-4 font-mono text-xs leading-relaxed text-zinc-100 dark:border-zinc-800">{{ cppSnippet }}</pre>
-            <div class="grid gap-2 text-xs text-zinc-500 sm:grid-cols-2">
-              <div class="rounded-lg bg-zinc-100/80 px-3 py-2 dark:bg-zinc-900">
-                演示点卡：<code class="font-mono font-medium text-zinc-900 dark:text-zinc-100">{{ result.demo.demo_card }}</code>
+            <div v-if="result?.demo" class="ui-card overflow-hidden">
+              <div class="ui-card-header">
+                <div class="min-w-0">
+                  <h3 class="ui-card-title">演示应用 C SDK 快速接入</h3>
+                  <p class="text-[11px] text-[var(--mx-ink-muted)]">复制到 sdk/cpp/main.cpp 顶部即可直接运行</p>
+                </div>
+                <UiCopyBtn :text="cppSnippet" label="复制配置" toast="已复制 C SDK 配置代码" variant="secondary" size="sm" />
               </div>
-              <div class="rounded-lg bg-zinc-100/80 px-3 py-2 dark:bg-zinc-900">
-                预置能力：<span class="text-zinc-700 dark:text-zinc-300">add_fn、quote、sample.bin、24h 试用</span>
+              <div class="ui-card-body space-y-3">
+                <div class="grid gap-2 text-xs sm:grid-cols-2">
+                  <div class="flex items-center justify-between rounded-[8px] border border-[var(--mx-border-subtle)] bg-[var(--mx-surface-subtle)] px-3 py-2">
+                    <span class="text-[var(--mx-ink-muted)]">体验卡密</span>
+                    <div class="flex items-center gap-1">
+                      <span class="font-mono font-medium">{{ result.demo.demo_card }}</span>
+                      <UiCopyBtn :text="result.demo.demo_card" toast="已复制体验卡密" size="xs" />
+                    </div>
+                  </div>
+                  <div class="flex items-center justify-between rounded-[8px] border border-[var(--mx-border-subtle)] bg-[var(--mx-surface-subtle)] px-3 py-2">
+                    <span class="text-[var(--mx-ink-muted)]">月卡示例</span>
+                    <div class="flex items-center gap-1">
+                      <span class="font-mono font-medium">{{ result.demo.month_card }}</span>
+                      <UiCopyBtn :text="result.demo.month_card" toast="已复制月卡卡密" size="xs" />
+                    </div>
+                  </div>
+                </div>
+                <pre class="overflow-x-auto rounded-[8px] border border-white/10 bg-[#0F1115] p-3.5 font-mono text-[11px] leading-relaxed text-[#E5E7EB]">{{ cppSnippet }}</pre>
               </div>
             </div>
-          </div>
 
-          <button class="ui-btn ui-btn-primary w-full" @click="enterDashboard">
-            进入管理后台
-            <ArrowRight class="h-4 w-4" />
-          </button>
+            <button type="button" class="ui-btn ui-btn-primary ui-btn-lg w-full" @click="enterDashboard">
+              进入管理后台 <ArrowRight class="h-4 w-4" />
+            </button>
+          </div>
         </div>
       </div>
-    </div>
+    </section>
   </div>
 </template>

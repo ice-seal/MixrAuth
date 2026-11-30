@@ -6,21 +6,31 @@ const props = defineProps<{ page: number; pageSize: number; total: number }>();
 const emit = defineEmits<{ change: [page: number] }>();
 
 const totalPages = computed(() => Math.max(1, Math.ceil(props.total / props.pageSize)));
+const rangeStart = computed(() => (props.page - 1) * props.pageSize + 1);
+const rangeEnd = computed(() => Math.min(props.total, props.page * props.pageSize));
 </script>
 
 <template>
-  <div v-if="total > 0" class="flex items-center justify-between border-t border-zinc-100 px-4 py-3 text-xs text-zinc-500 dark:border-zinc-800/80 dark:text-zinc-400">
-    <span>共 {{ total }} 条 · 第 {{ page }} / {{ totalPages }} 页</span>
+  <div v-if="total > 0" class="ui-card-footer text-xs text-[var(--mx-ink-secondary)]">
+    <span class="tabular-nums">
+      显示 <strong class="font-mono font-medium text-[var(--mx-ink)]">{{ rangeStart }}–{{ rangeEnd }}</strong> 条，共
+      <strong class="font-mono font-medium text-[var(--mx-ink)]">{{ total }}</strong> 条
+    </span>
     <div class="flex items-center gap-1.5">
       <button
-        class="ui-btn ui-btn-secondary !px-2 !py-1 text-xs"
+        type="button"
+        class="ui-btn ui-btn-secondary ui-btn-sm"
         :disabled="page <= 1"
         @click="emit('change', page - 1)"
       >
         <ChevronLeft class="h-3.5 w-3.5" /> 上一页
       </button>
+      <span class="px-2 font-mono text-xs text-[var(--mx-ink-secondary)]">
+        {{ page }} / {{ totalPages }}
+      </span>
       <button
-        class="ui-btn ui-btn-secondary !px-2 !py-1 text-xs"
+        type="button"
+        class="ui-btn ui-btn-secondary ui-btn-sm"
         :disabled="page >= totalPages"
         @click="emit('change', page + 1)"
       >

@@ -82,59 +82,84 @@ async function doTransfer() {
 </script>
 
 <template>
-  <div class="space-y-4">
-    <div class="flex items-center justify-between">
+  <div class="space-y-5">
+    <div class="flex min-h-[40px] flex-wrap items-center justify-between gap-3">
       <div>
-        <h1 class="text-lg font-semibold tracking-tight">下级代理</h1>
-        <p class="text-xs text-zinc-500">下级拿货价自动防倒挂（不得低于您的拿货价），余额支持 1:1 划转</p>
+        <h1 class="text-[18px] font-semibold tracking-[-0.02em] text-[var(--mx-ink)]">下级代理</h1>
+        <p class="mt-0.5 text-xs text-[var(--mx-ink-secondary)]">下级拿货价自动防倒挂（不得低于您的拿货价），余额支持 1:1 实时划转</p>
       </div>
-      <button class="ui-btn ui-btn-primary text-xs" @click="openCreate"><Plus class="h-3.5 w-3.5" /> 开设下级代理</button>
+      <button type="button" class="ui-btn ui-btn-primary" @click="openCreate">
+        <Plus class="h-3.5 w-3.5" /> 开设下级代理
+      </button>
     </div>
 
-    <div class="ui-card overflow-hidden">
-      <UiEmpty v-if="subs.length === 0" title="还没有直属下级代理" />
-      <table v-else class="w-full text-left text-xs">
-        <thead class="border-b border-zinc-100 bg-zinc-50/80 text-zinc-500 dark:border-zinc-800/80 dark:bg-zinc-900/80">
-          <tr>
-            <th class="px-4 py-2.5 font-medium">代理账号</th>
-            <th class="px-3 py-2.5 font-medium">当前余额</th>
-            <th class="px-3 py-2.5 font-medium">卡密数</th>
-            <th class="px-3 py-2.5 font-medium">状态</th>
-            <th class="px-4 py-2.5 text-right font-medium">操作</th>
-          </tr>
-        </thead>
-        <tbody class="divide-y divide-zinc-100 dark:divide-zinc-800/70">
-          <tr v-for="s in subs" :key="s.id">
-            <td class="px-4 py-3 font-medium">{{ s.username }} <span class="text-zinc-400">{{ s.nickname }}</span></td>
-            <td class="px-3 py-3 font-mono font-semibold text-emerald-600">{{ fmtYuan(s.balance) }}</td>
-            <td class="px-3 py-3 font-mono">{{ s.card_count }}</td>
-            <td class="px-3 py-3"><UiBadge :tone="s.status === 'enabled' ? 'emerald' : 'rose'">{{ s.status === 'enabled' ? '正常' : '冻结' }}</UiBadge></td>
-            <td class="px-4 py-3 text-right">
-              <button class="ui-btn ui-btn-secondary !px-2.5 !py-1 text-xs" @click="transferTarget = s; transferYuan = 50">
-                <Send class="h-3 w-3" /> 划转余额
-              </button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
+    <section class="ui-card overflow-hidden">
+      <UiEmpty v-if="subs.length === 0" title="还没有直属下级代理" description="点击右上角「开设下级代理」拓展渠道">
+        <button type="button" class="ui-btn ui-btn-primary" @click="openCreate">
+          <Plus class="h-3.5 w-3.5" /> 开设下级代理
+        </button>
+      </UiEmpty>
+      <div v-else class="overflow-x-auto">
+        <table class="ui-table">
+          <thead>
+            <tr>
+              <th>代理账号</th>
+              <th>当前余额</th>
+              <th>累计制卡</th>
+              <th>状态</th>
+              <th class="ui-sticky-col text-right">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="s in subs" :key="s.id">
+              <td class="whitespace-nowrap font-medium text-[var(--mx-ink)]">
+                {{ s.username }}
+                <span v-if="s.nickname" class="ml-1.5 text-xs font-normal text-[var(--mx-ink-muted)]">({{ s.nickname }})</span>
+              </td>
+              <td class="whitespace-nowrap font-mono text-xs font-semibold text-[#15803D] dark:text-[#34D399]">{{ fmtYuan(s.balance) }}</td>
+              <td class="whitespace-nowrap font-mono text-xs text-[var(--mx-ink-secondary)]">{{ s.card_count }} 张</td>
+              <td class="whitespace-nowrap">
+                <UiBadge :tone="s.status === 'enabled' ? 'emerald' : 'rose'">{{ s.status === 'enabled' ? '正常' : '冻结' }}</UiBadge>
+              </td>
+              <td class="ui-sticky-col whitespace-nowrap text-right">
+                <button type="button" class="ui-btn ui-btn-secondary ui-btn-sm" @click="transferTarget = s; transferYuan = 50">
+                  <Send class="h-3.5 w-3.5" /> 划转余额
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
 
     <UiModal :open="createOpen" title="开设下级代理" size="lg" @close="createOpen = false">
       <div class="space-y-4">
-        <div class="grid gap-3 sm:grid-cols-2">
-          <div><label class="mb-1 block text-xs text-zinc-500">用户名</label><input v-model="form.username" class="ui-input font-mono" /></div>
-          <div><label class="mb-1 block text-xs text-zinc-500">密码（至少 6 位）</label><input v-model="form.password" type="password" class="ui-input" /></div>
-          <div><label class="mb-1 block text-xs text-zinc-500">昵称</label><input v-model="form.nickname" class="ui-input" /></div>
-          <div><label class="mb-1 block text-xs text-zinc-500">初始划转余额（元，从您的余额扣除）</label><input v-model.number="form.balance_yuan" type="number" min="0" step="0.01" class="ui-input font-mono" /></div>
+        <div class="grid gap-3.5 sm:grid-cols-2">
+          <div>
+            <label class="ui-label">用户名</label>
+            <input v-model="form.username" class="ui-input font-mono" />
+          </div>
+          <div>
+            <label class="ui-label">登录密码（至少 6 位）</label>
+            <input v-model="form.password" type="password" class="ui-input" />
+          </div>
+          <div>
+            <label class="ui-label">昵称</label>
+            <input v-model="form.nickname" class="ui-input" />
+          </div>
+          <div>
+            <label class="ui-label">初始划转余额（元，从您的余额扣除）</label>
+            <input v-model.number="form.balance_yuan" type="number" min="0" step="0.01" class="ui-input font-mono" />
+          </div>
         </div>
         <div>
-          <p class="mb-2 text-xs font-semibold">分配卡种与下级拿货价（不得低于您的拿货价）</p>
-          <div class="space-y-1.5 rounded-lg border border-zinc-200 p-2.5 text-xs dark:border-zinc-800">
-            <div v-for="ct in myCardTypes" :key="ct.card_type_id" class="flex items-center justify-between gap-2">
+          <p class="ui-label">分配卡种与下级拿货价（不得低于您的底价）</p>
+          <div class="divide-y divide-[var(--mx-border-subtle)] rounded-[8px] border border-[var(--mx-border)]">
+            <div v-for="ct in myCardTypes" :key="ct.card_type_id" class="flex items-center justify-between gap-2 px-3 py-2 text-xs">
               <label class="flex cursor-pointer items-center gap-2">
-                <input v-model="form.permMap[ct.card_type_id]!.enabled" type="checkbox" class="accent-zinc-900 dark:accent-zinc-100" />
-                <span>[{{ ct.app_name }}] {{ ct.name }}</span>
-                <span class="text-zinc-400">(我的底价 {{ fmtYuan(ct.effective_price) }})</span>
+                <input v-model="form.permMap[ct.card_type_id]!.enabled" type="checkbox" class="ui-checkbox" />
+                <span class="font-medium text-[var(--mx-ink)]">[{{ ct.app_name }}] {{ ct.name }}</span>
+                <span class="font-mono text-[11px] text-[var(--mx-ink-muted)]">(底价 {{ fmtYuan(ct.effective_price) }})</span>
               </label>
               <input
                 v-if="form.permMap[ct.card_type_id]?.enabled"
@@ -142,26 +167,26 @@ async function doTransfer() {
                 type="number"
                 :min="form.permMap[ct.card_type_id]!.min_yuan"
                 step="0.01"
-                class="ui-input !w-28 !py-1 font-mono text-xs"
+                class="ui-input !h-[28px] !w-28 font-mono text-xs"
               />
             </div>
           </div>
         </div>
       </div>
       <template #footer>
-        <button class="ui-btn ui-btn-secondary" @click="createOpen = false">取消</button>
-        <button class="ui-btn ui-btn-primary" @click="createSub">创建下级</button>
+        <button type="button" class="ui-btn ui-btn-secondary" @click="createOpen = false">取消</button>
+        <button type="button" class="ui-btn ui-btn-primary" @click="createSub">创建下级</button>
       </template>
     </UiModal>
 
     <UiModal :open="!!transferTarget" :title="`划转余额给 ${transferTarget?.username}`" size="sm" @close="transferTarget = null">
       <div>
-        <label class="mb-1 block text-xs text-zinc-500">划转金额（元，1:1 从您的余额划扣）</label>
+        <label class="ui-label">划转金额（元，1:1 从您的余额划扣）</label>
         <input v-model.number="transferYuan" type="number" min="0.01" step="0.01" class="ui-input font-mono" />
       </div>
       <template #footer>
-        <button class="ui-btn ui-btn-secondary" @click="transferTarget = null">取消</button>
-        <button class="ui-btn ui-btn-primary" @click="doTransfer">确认划转</button>
+        <button type="button" class="ui-btn ui-btn-secondary" @click="transferTarget = null">取消</button>
+        <button type="button" class="ui-btn ui-btn-primary" @click="doTransfer">确认划转</button>
       </template>
     </UiModal>
   </div>

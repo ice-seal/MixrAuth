@@ -17,6 +17,7 @@ import {
 } from 'lucide-vue-next';
 import { useAppStore } from '@/stores/app';
 import { fmtYuan } from '@/lib/format';
+import UiBadge from '@/ui/UiBadge.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -35,6 +36,8 @@ const navItems = computed(() => {
   ];
 });
 
+const currentLabel = computed(() => navItems.value.find((i) => i.to === route.path)?.label ?? '代理工作台');
+
 function logout() {
   store.logoutAgent();
   router.push('/agent/login');
@@ -42,76 +45,107 @@ function logout() {
 </script>
 
 <template>
-  <div class="flex min-h-screen bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
+  <div class="flex min-h-[100dvh] bg-[var(--mx-canvas)] text-[var(--mx-ink)]">
+    <!-- 纯净代理端侧边栏（224px） -->
     <aside
-      class="fixed inset-y-0 left-0 z-40 flex w-60 flex-col border-r border-zinc-200/80 bg-white transition-transform lg:static lg:translate-x-0 dark:border-zinc-800/80 dark:bg-zinc-950"
+      class="fixed inset-y-0 left-0 z-40 flex w-[224px] shrink-0 flex-col border-r border-[var(--mx-border)] bg-[var(--mx-rail)] transition-transform duration-200 lg:static lg:translate-x-0"
       :class="mobileNavOpen ? 'translate-x-0' : '-translate-x-full'"
     >
-      <div class="flex h-14 items-center justify-between border-b border-zinc-100 px-4 dark:border-zinc-900">
-        <div class="flex min-w-0 items-center gap-2.5">
-          <div class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900">
+      <div class="flex h-[52px] items-center justify-between border-b border-[var(--mx-border-subtle)] px-4">
+        <RouterLink to="/agent/dashboard" class="flex min-w-0 items-center gap-2.5">
+          <div class="flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] bg-[var(--mx-accent)] text-white">
             <Shield class="h-4 w-4" />
           </div>
-          <span class="truncate text-sm font-semibold">{{ store.brandName }} 代理端</span>
-        </div>
-        <button class="rounded-lg p-1 text-zinc-400 lg:hidden" @click="mobileNavOpen = false">
+          <div class="min-w-0">
+            <span class="block truncate text-[14px] font-semibold leading-none tracking-[-0.02em]">{{ store.brandName }}</span>
+            <span class="mt-0.5 block text-[10px] font-medium text-[var(--mx-ink-muted)]">代理端</span>
+          </div>
+        </RouterLink>
+        <button
+          type="button"
+          class="ui-btn ui-btn-ghost ui-btn-sm ui-btn-icon lg:hidden"
+          aria-label="关闭菜单"
+          @click="mobileNavOpen = false"
+        >
           <X class="h-4 w-4" />
         </button>
       </div>
 
-      <nav class="flex-1 space-y-0.5 px-3 py-4">
+      <nav class="flex-1 space-y-0.5 overflow-y-auto px-3 py-4">
+        <p class="mb-1.5 px-2.5 text-[11px] font-medium tracking-[0.04em] text-[var(--mx-ink-muted)]">渠道工作台</p>
         <RouterLink
           v-for="item in navItems"
           :key="item.to"
           :to="item.to"
-          class="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium transition"
+          class="flex h-[34px] items-center gap-2.5 rounded-[8px] px-2.5 text-[13px] font-medium transition-colors"
           :class="
             route.path === item.to
-              ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
-              : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-900 dark:hover:text-zinc-100'
+              ? 'bg-[var(--mx-accent-wash)] text-[var(--mx-accent)]'
+              : 'text-[var(--mx-ink-secondary)] hover:bg-[var(--mx-surface-hover)] hover:text-[var(--mx-ink)]'
           "
           @click="mobileNavOpen = false"
         >
           <component :is="item.icon" class="h-4 w-4 shrink-0" />
-          <span>{{ item.label }}</span>
+          <span class="truncate">{{ item.label }}</span>
         </RouterLink>
       </nav>
 
-      <div class="border-t border-zinc-100 p-3 dark:border-zinc-900">
-        <div class="flex items-center justify-between gap-2 rounded-lg bg-zinc-50 px-2.5 py-2 dark:bg-zinc-900/80">
-          <div class="min-w-0">
-            <p class="truncate text-xs font-semibold">{{ store.agent?.nickname || store.agent?.username }}</p>
-            <p class="text-[11px] text-zinc-500">{{ store.agent?.level }} 级代理 · 余额 {{ fmtYuan(store.agent?.balance) }}</p>
+      <div class="flex h-[56px] items-center justify-between gap-2 border-t border-[var(--mx-border-subtle)] px-3.5">
+        <div class="flex min-w-0 items-center gap-2.5">
+          <div class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--mx-accent)] text-xs font-semibold text-white uppercase">
+            {{ (store.agent?.nickname || store.agent?.username || 'A').slice(0, 1) }}
           </div>
-          <button class="rounded-md p-1.5 text-zinc-400 hover:bg-zinc-200/70 hover:text-zinc-700 dark:hover:bg-zinc-800 cursor-pointer" @click="logout">
-            <LogOut class="h-4 w-4" />
-          </button>
+          <div class="min-w-0">
+            <p class="truncate text-xs font-semibold leading-tight text-[var(--mx-ink)]">{{ store.agent?.nickname || store.agent?.username }}</p>
+            <p class="mt-0.5 truncate font-mono text-[11px] leading-tight text-[var(--mx-ink-muted)]">L{{ store.agent?.level }} · {{ fmtYuan(store.agent?.balance) }}</p>
+          </div>
         </div>
+        <button type="button" class="ui-btn ui-btn-ghost ui-btn-sm ui-btn-icon" title="退出登录" @click="logout">
+          <LogOut class="h-3.5 w-3.5" />
+        </button>
       </div>
     </aside>
 
-    <div v-if="mobileNavOpen" class="fixed inset-0 z-30 bg-zinc-950/40 lg:hidden" @click="mobileNavOpen = false" />
+    <Transition name="fade">
+      <div v-if="mobileNavOpen" class="fixed inset-0 z-30 bg-[#0B0C0F]/40 lg:hidden" @click="mobileNavOpen = false" />
+    </Transition>
 
     <div class="flex min-w-0 flex-1 flex-col">
-      <header class="sticky top-0 z-20 flex h-14 items-center justify-between border-b border-zinc-200/80 bg-white/85 px-4 backdrop-blur-md lg:px-6 dark:border-zinc-800/80 dark:bg-zinc-950/85">
-        <div class="flex items-center gap-3">
-          <button class="rounded-lg p-1.5 text-zinc-500 lg:hidden" @click="mobileNavOpen = true">
-            <Menu class="h-5 w-5" />
+      <header class="sticky top-0 z-20 flex h-[52px] items-center justify-between gap-3 border-b border-[var(--mx-border)] bg-white/85 px-4 backdrop-blur-md lg:px-6 dark:bg-[#0B0C0F]/85">
+        <div class="flex min-w-0 items-center gap-2 text-[13px]">
+          <button
+            type="button"
+            class="ui-btn ui-btn-ghost ui-btn-sm ui-btn-icon lg:hidden"
+            aria-label="打开菜单"
+            @click="mobileNavOpen = true"
+          >
+            <Menu class="h-4.5 w-4.5" />
           </button>
-          <div class="flex items-center gap-2 text-sm">
-            <span class="text-zinc-500">当前余额</span>
-            <span class="font-mono font-semibold text-emerald-600 dark:text-emerald-400">{{ fmtYuan(store.agent?.balance) }}</span>
-          </div>
+          <span class="text-[var(--mx-ink-muted)]">代理工作台</span>
+          <span class="text-[var(--mx-border)]">/</span>
+          <span class="truncate font-medium text-[var(--mx-ink)]">{{ currentLabel }}</span>
+          <UiBadge tone="emerald" class="ml-2 hidden sm:inline-flex">
+            <span class="font-mono">可用余额 {{ fmtYuan(store.agent?.balance) }}</span>
+          </UiBadge>
         </div>
-        <button
-          class="rounded-lg p-2 text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-          @click="store.toggleTheme"
-        >
-          <Sun v-if="store.dark" class="h-4 w-4" />
-          <Moon v-else class="h-4 w-4" />
-        </button>
+
+        <div class="flex items-center gap-2">
+          <RouterLink to="/login" class="ui-btn ui-btn-ghost hidden !h-[32px] !px-2.5 !text-xs sm:inline-flex">
+            管理端入口
+          </RouterLink>
+          <button
+            type="button"
+            class="ui-btn ui-btn-ghost ui-btn-icon !h-[32px] !w-[32px]"
+            :title="store.dark ? '切换到浅色模式' : '切换到暗色模式'"
+            @click="store.toggleTheme"
+          >
+            <Sun v-if="store.dark" class="h-4 w-4" />
+            <Moon v-else class="h-4 w-4" />
+          </button>
+        </div>
       </header>
-      <main class="mx-auto w-full max-w-6xl flex-1 p-4 lg:p-6">
+
+      <main class="mx-auto w-full max-w-[1320px] flex-1 px-4 py-5 lg:px-6 lg:py-6">
         <RouterView />
       </main>
     </div>

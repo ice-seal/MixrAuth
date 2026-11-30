@@ -1,23 +1,39 @@
 <script setup lang="ts">
-defineProps<{
-  tone?: 'emerald' | 'amber' | 'rose' | 'zinc' | 'blue' | 'violet';
-}>();
+withDefaults(
+  defineProps<{
+    tone?: 'emerald' | 'amber' | 'rose' | 'zinc' | 'blue' | 'violet' | 'cobalt';
+    dot?: boolean;
+  }>(),
+  { tone: 'zinc', dot: true },
+);
 
-const map = {
-  emerald: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20 dark:bg-emerald-950/60 dark:text-emerald-300 dark:ring-emerald-500/30',
-  amber: 'bg-amber-50 text-amber-700 ring-amber-600/20 dark:bg-amber-950/60 dark:text-amber-300 dark:ring-amber-500/30',
-  rose: 'bg-rose-50 text-rose-700 ring-rose-600/20 dark:bg-rose-950/60 dark:text-rose-300 dark:ring-rose-500/30',
-  blue: 'bg-sky-50 text-sky-700 ring-sky-600/20 dark:bg-sky-950/60 dark:text-sky-300 dark:ring-sky-500/30',
-  violet: 'bg-violet-50 text-violet-700 ring-violet-600/20 dark:bg-violet-950/60 dark:text-violet-300 dark:ring-violet-500/30',
-  zinc: 'bg-zinc-100 text-zinc-700 ring-zinc-500/20 dark:bg-zinc-800 dark:text-zinc-300 dark:ring-zinc-600/40',
+const bgMap: Record<string, string> = {
+  emerald: 'bg-[#ECFDF5] text-[#15803D] ring-[#15803D]/15 dark:bg-emerald-500/12 dark:text-[#34D399] dark:ring-emerald-400/20',
+  amber: 'bg-[#FFFBEB] text-[#B45309] ring-[#B45309]/15 dark:bg-amber-500/12 dark:text-[#FBBF24] dark:ring-amber-400/20',
+  rose: 'bg-[#FFF1F2] text-[#BE123C] ring-[#BE123C]/15 dark:bg-rose-500/12 dark:text-[#FB7185] dark:ring-rose-400/20',
+  blue: 'bg-[#F0F9FF] text-[#0369A1] ring-[#0369A1]/15 dark:bg-sky-500/12 dark:text-[#38BDF8] dark:ring-sky-400/20',
+  cobalt: 'bg-[#EEF3FC] text-[#2F5FD0] ring-[#2F5FD0]/18 dark:bg-[#4F7DF3]/15 dark:text-[#7BA2FF] dark:ring-[#4F7DF3]/25',
+  violet: 'bg-[#EEF3FC] text-[#2F5FD0] ring-[#2F5FD0]/18 dark:bg-[#4F7DF3]/15 dark:text-[#7BA2FF] dark:ring-[#4F7DF3]/25',
+  zinc: 'bg-[#F3F4F6] text-[#5C6470] ring-[#111318]/8 dark:bg-white/[0.06] dark:text-[#9CA3AF] dark:ring-white/10',
+};
+
+const dotMap: Record<string, string> = {
+  emerald: 'bg-[#15803D] dark:bg-[#34D399]',
+  amber: 'bg-[#B45309] dark:bg-[#FBBF24]',
+  rose: 'bg-[#BE123C] dark:bg-[#FB7185]',
+  blue: 'bg-[#0369A1] dark:bg-[#38BDF8]',
+  cobalt: 'bg-[#2F5FD0] dark:bg-[#4F7DF3]',
+  violet: 'bg-[#2F5FD0] dark:bg-[#4F7DF3]',
+  zinc: 'bg-[#8B929E] dark:bg-[#6B7280]',
 };
 </script>
 
 <template>
   <span
-    class="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset"
-    :class="map[tone ?? 'zinc']"
+    class="inline-flex h-[22px] items-center gap-1.5 rounded-[6px] px-2 text-[11px] font-medium leading-none whitespace-nowrap ring-1 ring-inset"
+    :class="bgMap[tone] ?? bgMap.zinc"
   >
+    <span v-if="dot" class="h-1.5 w-1.5 shrink-0 rounded-full" :class="dotMap[tone] ?? dotMap.zinc" />
     <slot />
   </span>
 </template>

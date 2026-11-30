@@ -8,3 +8,4 @@ sdk/cpp/build/
 sdk/cpp/vs/.vs/
 sdk/cpp/vs/*.user
 release/
+.stitch/designs/

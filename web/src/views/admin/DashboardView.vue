@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
-import { Activity, KeyRound, Radio, ShieldAlert, Users, Copy, RefreshCw } from 'lucide-vue-next';
+import { Activity, KeyRound, Radio, ShieldAlert, Users, RefreshCw, Plus, ArrowRight } from 'lucide-vue-next';
 import { adminApi } from '@/lib/http';
-import { buildCppSnippet, copyText, fmtTime } from '@/lib/format';
+import { buildCppSnippet, fmtTime } from '@/lib/format';
 import { useAppStore } from '@/stores/app';
 import UiBadge from '@/ui/UiBadge.vue';
+import UiCopyBtn from '@/ui/UiCopyBtn.vue';
+import UiEmpty from '@/ui/UiEmpty.vue';
 
 const store = useAppStore();
 const loading = ref(false);
@@ -24,7 +26,15 @@ const data = ref<{
     risk_today: number;
   };
   trend: Array<{ date: string; activations: number; logins: number }>;
-  recent_logs: Array<{ id: number; action: string; app_id: string | null; card_key: string | null; ip: string | null; operator_name: string; created_at: number }>;
+  recent_logs: Array<{
+    id: number;
+    action: string;
+    app_id: string | null;
+    card_key: string | null;
+    ip: string | null;
+    operator_name: string;
+    created_at: number;
+  }>;
 } | null>(null);
 
 async function load() {
@@ -49,11 +59,11 @@ const statusSegments = computed(() => {
   const t = data.value?.totals;
   if (!t || t.cards === 0) return [];
   return [
-    { label: '使用中', value: t.active, cls: 'bg-emerald-500' },
-    { label: '未使用', value: t.unused, cls: 'bg-zinc-400 dark:bg-zinc-600' },
-    { label: '已到期', value: t.expired, cls: 'bg-amber-400' },
-    { label: '已冻结', value: t.frozen, cls: 'bg-sky-500' },
-    { label: '已封禁', value: t.banned, cls: 'bg-rose-500' },
+    { label: '使用中', value: t.active, cls: 'bg-[#2F5FD0] dark:bg-[#4F7DF3]' },
+    { label: '未使用', value: t.unused, cls: 'bg-[#9CA3AF] dark:bg-[#4B5563]' },
+    { label: '已到期', value: t.expired, cls: 'bg-[#D97706] dark:bg-[#FBBF24]' },
+    { label: '已冻结', value: t.frozen, cls: 'bg-[#0284C7] dark:bg-[#38BDF8]' },
+    { label: '已封禁', value: t.banned, cls: 'bg-[#BE123C] dark:bg-[#FB7185]' },
   ].filter((s) => s.value > 0);
 });
 
@@ -62,171 +72,277 @@ const sdkSnippet = computed(() => {
   if (!app) return '';
   return buildCppSnippet(store.siteUrl || window.location.origin, app.app_id, app.sign_pub);
 });
+
+function actionTone(action: string): 'emerald' | 'amber' | 'rose' | 'blue' | 'cobalt' | 'zinc' {
+  if (action.includes('ban') || action.includes('risk') || action.includes('report') || action.includes('kick')) return 'rose';
+  if (action.includes('freeze')) return 'blue';
+  if (action.includes('login') || action.includes('activate')) return 'emerald';
+  if (action.includes('create') || action.includes('generate')) return 'cobalt';
+  if (action.includes('unbind')) return 'amber';
+  return 'zinc';
+}
 </script>
 
 <template>
-  <div class="space-y-6">
-    <div class="flex items-center justify-between">
+  <div class="space-y-5">
+    <!-- Zone 1: 页头（统一 34px 控件基线） -->
+    <div class="flex min-h-[40px] flex-wrap items-center justify-between gap-3">
       <div>
-        <h1 class="text-lg font-semibold tracking-tight">概览</h1>
-        <p class="text-xs text-zinc-500">
-          当前应用：<span class="font-medium text-zinc-700 dark:text-zinc-300">{{ store.activeApp?.name || '全部应用' }}</span>
+        <h1 class="text-[18px] font-semibold tracking-[-0.02em] text-[var(--mx-ink)]">概览</h1>
+        <p class="mt-0.5 text-xs text-[var(--mx-ink-secondary)]">
+          当前应用：<span class="font-medium text-[var(--mx-ink)]">{{ store.activeApp?.name || '全部应用' }}</span>
+          <span v-if="store.activeApp" class="ml-1 font-mono text-[var(--mx-ink-muted)]">({{ store.activeApp.app_id }})</span>
         </p>
       </div>
-      <button class="ui-btn ui-btn-secondary !px-3 !py-1.5 text-xs" :disabled="loading" @click="load">
-        <RefreshCw class="h-3.5 w-3.5" :class="loading ? 'animate-spin' : ''" /> 刷新
-      </button>
-    </div>
-
-    <!-- 5 张极简核心指标卡 -->
-    <div v-if="data" class="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-      <div class="ui-card p-4">
-        <div class="flex items-center justify-between text-xs text-zinc-500">
-          <span>当前在线</span>
-          <Radio class="h-4 w-4 text-emerald-500" />
-        </div>
-        <p class="mt-2 font-mono text-2xl font-semibold">{{ data.totals.online }}</p>
-        <p class="mt-1 text-[11px] text-zinc-400">SQLite 持久化会话</p>
-      </div>
-      <div class="ui-card p-4">
-        <div class="flex items-center justify-between text-xs text-zinc-500">
-          <span>今日激活</span>
-          <Activity class="h-4 w-4 text-zinc-400" />
-        </div>
-        <p class="mt-2 font-mono text-2xl font-semibold">{{ data.totals.today_activations }}</p>
-        <p class="mt-1 text-[11px] text-zinc-400">有效卡 {{ data.totals.active }} 张</p>
-      </div>
-      <div class="ui-card p-4">
-        <div class="flex items-center justify-between text-xs text-zinc-500">
-          <span>卡密总数</span>
-          <KeyRound class="h-4 w-4 text-zinc-400" />
-        </div>
-        <p class="mt-2 font-mono text-2xl font-semibold">{{ data.totals.cards }}</p>
-        <p class="mt-1 text-[11px] text-zinc-400">未用 {{ data.totals.unused }} · 封禁 {{ data.totals.banned }}</p>
-      </div>
-      <div class="ui-card p-4">
-        <div class="flex items-center justify-between text-xs text-zinc-500">
-          <span>代理总数</span>
-          <Users class="h-4 w-4 text-zinc-400" />
-        </div>
-        <p class="mt-2 font-mono text-2xl font-semibold">{{ data.totals.agents }}</p>
-        <p class="mt-1 text-[11px] text-zinc-400">全平台 {{ data.totals.apps }} 个应用</p>
-      </div>
-      <div class="ui-card p-4">
-        <div class="flex items-center justify-between text-xs text-zinc-500">
-          <span>今日风控</span>
-          <ShieldAlert class="h-4 w-4" :class="data.totals.risk_today > 0 ? 'text-rose-500' : 'text-zinc-400'" />
-        </div>
-        <p class="mt-2 font-mono text-2xl font-semibold" :class="data.totals.risk_today > 0 ? 'text-rose-600 dark:text-rose-400' : ''">
-          {{ data.totals.risk_today }}
-        </p>
-        <p class="mt-1 text-[11px] text-zinc-400">调试/篡改/黑名单拦截</p>
+      <div class="flex items-center gap-2">
+        <button type="button" class="ui-btn ui-btn-secondary" :disabled="loading" @click="load">
+          <RefreshCw class="h-3.5 w-3.5" :class="loading ? 'animate-spin' : ''" /> 刷新
+        </button>
+        <RouterLink v-if="store.canWrite" to="/cards" class="ui-btn ui-btn-primary">
+          <Plus class="h-3.5 w-3.5" /> 管理卡密
+        </RouterLink>
       </div>
     </div>
 
-    <!-- 趋势图 + SDK 快速接入 -->
-    <div v-if="data" class="grid gap-4 lg:grid-cols-12">
-      <!-- 7 日趋势 -->
-      <div class="ui-card p-5 lg:col-span-7">
-        <div class="flex items-center justify-between">
-          <div>
-            <h2 class="text-sm font-semibold">近 7 日活跃趋势</h2>
-            <p class="text-xs text-zinc-500">每日卡密登录与新激活对比</p>
-          </div>
-          <div class="flex items-center gap-3 text-xs text-zinc-500">
-            <span class="flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-xs bg-zinc-900 dark:bg-zinc-100" /> 登录</span>
-            <span class="flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-xs bg-emerald-500" /> 激活</span>
-          </div>
+    <!-- 无应用引导态 -->
+    <div v-if="store.apps.length === 0 && !loading" class="ui-card">
+      <UiEmpty title="尚未创建应用" description="先创建一个应用以生成独立的 ECDSA P-256 验签密钥与默认卡种。">
+        <RouterLink to="/apps" class="ui-btn ui-btn-primary">
+          <Plus class="h-3.5 w-3.5" /> 前往创建应用
+        </RouterLink>
+      </UiEmpty>
+    </div>
+
+    <!-- 首次加载等高骨架屏（防止页面塌陷抖动） -->
+    <template v-else-if="!data">
+      <div class="ui-kpi-strip grid divide-y divide-[var(--mx-border-subtle)] sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-5 lg:divide-x">
+        <div v-for="i in 5" :key="i" class="ui-kpi-cell">
+          <div class="ui-skeleton h-3.5 w-20" />
+          <div class="ui-skeleton h-7 w-16" />
+          <div class="ui-skeleton h-3 w-28" />
         </div>
-        <div class="mt-5 grid h-40 grid-cols-7 items-end gap-2">
-          <div v-for="d in data.trend" :key="d.date" class="flex h-full flex-col items-center justify-end gap-1.5">
-            <div class="flex h-32 w-full items-end justify-center gap-1">
-              <div
-                class="w-3 rounded-t bg-zinc-900/90 transition-all dark:bg-zinc-100/90"
-                :style="{ height: `${Math.max(4, Math.round((d.logins / maxTrend) * 100))}%` }"
-                :title="`登录 ${d.logins}`"
-              />
-              <div
-                class="w-3 rounded-t bg-emerald-500 transition-all"
-                :style="{ height: `${Math.max(4, Math.round((d.activations / maxTrend) * 100))}%` }"
-                :title="`激活 ${d.activations}`"
-              />
-            </div>
-            <span class="font-mono text-[11px] text-zinc-400">{{ d.date }}</span>
+      </div>
+      <div class="grid items-stretch gap-4 lg:grid-cols-12">
+        <div class="ui-card h-[340px] lg:col-span-8 p-5">
+          <div class="ui-skeleton h-full w-full" />
+        </div>
+        <div class="ui-card h-[340px] lg:col-span-4 p-5">
+          <div class="ui-skeleton h-full w-full" />
+        </div>
+      </div>
+    </template>
+
+    <template v-else>
+      <!-- Zone 2: 统一 104px 5 列发丝分割指标带（严格 3 行结构） -->
+      <div class="ui-kpi-strip grid divide-y divide-[var(--mx-border-subtle)] sm:grid-cols-2 lg:grid-cols-5 lg:divide-x lg:divide-y-0">
+        <div class="ui-kpi-cell">
+          <div class="flex items-center justify-between text-xs text-[var(--mx-ink-secondary)]">
+            <span class="flex items-center gap-1.5">
+              <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-[#15803D] dark:bg-[#34D399]" />
+              当前在线
+            </span>
+            <Radio class="h-4 w-4 text-[#15803D] dark:text-[#34D399]" />
           </div>
+          <p class="font-mono text-[24px] font-semibold leading-none tracking-[-0.02em] text-[var(--mx-ink)]">
+            {{ data.totals.online }}
+          </p>
+          <p class="truncate text-xs text-[var(--mx-ink-muted)]">SQLite 持久化会话</p>
         </div>
 
-        <!-- 状态占比条 -->
-        <div v-if="statusSegments.length > 0" class="mt-5 border-t border-zinc-100 pt-4 dark:border-zinc-800/80">
-          <div class="flex h-2 overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
-            <div
-              v-for="s in statusSegments"
-              :key="s.label"
-              :class="s.cls"
-              :style="{ width: `${(s.value / data.totals.cards) * 100}%` }"
+        <div class="ui-kpi-cell">
+          <div class="flex items-center justify-between text-xs text-[var(--mx-ink-secondary)]">
+            <span>今日激活</span>
+            <Activity class="h-4 w-4 text-[var(--mx-ink-muted)]" />
+          </div>
+          <p class="font-mono text-[24px] font-semibold leading-none tracking-[-0.02em] text-[var(--mx-ink)]">
+            {{ data.totals.today_activations }}
+          </p>
+          <p class="truncate text-xs text-[var(--mx-ink-muted)]">有效使用中 {{ data.totals.active }} 张</p>
+        </div>
+
+        <div class="ui-kpi-cell">
+          <div class="flex items-center justify-between text-xs text-[var(--mx-ink-secondary)]">
+            <span>卡密总数</span>
+            <KeyRound class="h-4 w-4 text-[var(--mx-ink-muted)]" />
+          </div>
+          <p class="font-mono text-[24px] font-semibold leading-none tracking-[-0.02em] text-[var(--mx-ink)]">
+            {{ data.totals.cards }}
+          </p>
+          <p class="truncate text-xs text-[var(--mx-ink-muted)]">未用 {{ data.totals.unused }} · 封禁 {{ data.totals.banned }}</p>
+        </div>
+
+        <div class="ui-kpi-cell">
+          <div class="flex items-center justify-between text-xs text-[var(--mx-ink-secondary)]">
+            <span>代理总数</span>
+            <Users class="h-4 w-4 text-[var(--mx-ink-muted)]" />
+          </div>
+          <p class="font-mono text-[24px] font-semibold leading-none tracking-[-0.02em] text-[var(--mx-ink)]">
+            {{ data.totals.agents }}
+          </p>
+          <p class="truncate text-xs text-[var(--mx-ink-muted)]">全平台 {{ data.totals.apps }} 个应用</p>
+        </div>
+
+        <div class="ui-kpi-cell">
+          <div class="flex items-center justify-between text-xs text-[var(--mx-ink-secondary)]">
+            <span>今日风控</span>
+            <ShieldAlert
+              class="h-4 w-4"
+              :class="data.totals.risk_today > 0 ? 'text-[#BE123C] dark:text-[#FB7185]' : 'text-[var(--mx-ink-muted)]'"
             />
           </div>
-          <div class="mt-2.5 flex flex-wrap gap-x-4 gap-y-1 text-xs text-zinc-500">
-            <span v-for="s in statusSegments" :key="s.label" class="flex items-center gap-1.5">
-              <span class="h-2 w-2 rounded-full" :class="s.cls" />
-              {{ s.label }} <strong class="font-mono text-zinc-700 dark:text-zinc-300">{{ s.value }}</strong>
-            </span>
-          </div>
+          <p
+            class="font-mono text-[24px] font-semibold leading-none tracking-[-0.02em]"
+            :class="data.totals.risk_today > 0 ? 'text-[#BE123C] dark:text-[#FB7185]' : 'text-[var(--mx-ink)]'"
+          >
+            {{ data.totals.risk_today }}
+          </p>
+          <p class="truncate text-xs text-[var(--mx-ink-muted)]">调试与黑名单拦截</p>
         </div>
       </div>
 
-      <!-- C++ SDK 快速对接 -->
-      <div class="ui-card flex flex-col justify-between p-5 lg:col-span-5">
-        <div>
-          <div class="flex items-center justify-between">
-            <div>
-              <h2 class="text-sm font-semibold">C++ SDK 快速对接</h2>
-              <p class="text-xs text-zinc-500">按应用独立 ECDSA P-256 验签，零握手</p>
+      <!-- Zone 3: 等高 8:4 Bento 栅格（48px 顶栏 + flex-1 主体 + 44px 底栏严格像素齐平） -->
+      <div class="grid items-stretch gap-4 lg:grid-cols-12">
+        <!-- 左侧 8 列：7 日趋势 + 状态占比 -->
+        <section class="ui-card flex flex-col lg:col-span-8">
+          <div class="ui-card-header">
+            <div class="min-w-0">
+              <h2 class="ui-card-title">近 7 日活跃趋势</h2>
             </div>
-            <button
-              v-if="sdkSnippet"
-              class="ui-btn ui-btn-secondary !px-2.5 !py-1 text-xs"
-              @click="copyText(sdkSnippet, '已复制 C++ 配置代码')"
-            >
-              <Copy class="h-3.5 w-3.5" /> 复制
-            </button>
+            <div class="flex items-center gap-4 text-xs text-[var(--mx-ink-secondary)]">
+              <span class="inline-flex items-center gap-1.5 whitespace-nowrap">
+                <span class="h-2 w-2 rounded-[2px] bg-[var(--mx-accent)]" /> 登录
+              </span>
+              <span class="inline-flex items-center gap-1.5 whitespace-nowrap">
+                <span class="h-2 w-2 rounded-[2px] bg-[#15803D] dark:bg-[#34D399]" /> 新增激活
+              </span>
+            </div>
           </div>
-          <pre
-            v-if="sdkSnippet"
-            class="mt-3 overflow-x-auto rounded-xl border border-zinc-200 bg-zinc-950 p-3.5 font-mono text-[11px] leading-relaxed text-zinc-100 dark:border-zinc-800"
-          >{{ sdkSnippet }}</pre>
-        </div>
-        <div class="mt-4 flex items-center justify-between border-t border-zinc-100 pt-3 text-xs text-zinc-500 dark:border-zinc-800/80">
-          <span>{{ store.brandName }} v{{ data.version }}</span>
-          <RouterLink to="/apps" class="font-medium text-zinc-900 hover:underline dark:text-zinc-200">管理应用与密钥轮换 →</RouterLink>
-        </div>
-      </div>
-    </div>
 
-    <!-- 最近动态 -->
-    <div v-if="data" class="ui-card overflow-hidden">
-      <div class="flex items-center justify-between border-b border-zinc-100 px-5 py-3.5 dark:border-zinc-800/80">
-        <h2 class="text-sm font-semibold">最近活动</h2>
-        <RouterLink to="/security" class="text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200">查看全部日志 →</RouterLink>
+          <div class="ui-card-body flex flex-1 flex-col justify-between gap-5">
+            <div class="grid h-44 grid-cols-7 items-end gap-2 pt-2">
+              <div v-for="d in data.trend" :key="d.date" class="flex h-full flex-col items-center justify-end gap-2">
+                <div class="flex h-36 w-full items-end justify-center gap-1.5">
+                  <div
+                    class="w-3 rounded-t-[3px] bg-[var(--mx-accent)] transition-all duration-300"
+                    :style="{ height: `${Math.max(4, Math.round((d.logins / maxTrend) * 100))}%` }"
+                    :title="`${d.date} 登录 ${d.logins}`"
+                  />
+                  <div
+                    class="w-3 rounded-t-[3px] bg-[#15803D] transition-all duration-300 dark:bg-[#34D399]"
+                    :style="{ height: `${Math.max(4, Math.round((d.activations / maxTrend) * 100))}%` }"
+                    :title="`${d.date} 激活 ${d.activations}`"
+                  />
+                </div>
+                <span class="font-mono text-[11px] text-[var(--mx-ink-muted)]">{{ d.date }}</span>
+              </div>
+            </div>
+
+            <div v-if="statusSegments.length > 0" class="space-y-2">
+              <div class="flex h-1.5 overflow-hidden rounded-full bg-[var(--mx-rail)]">
+                <div
+                  v-for="s in statusSegments"
+                  :key="s.label"
+                  :class="s.cls"
+                  :style="{ width: `${(s.value / data.totals.cards) * 100}%` }"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div class="ui-card-footer flex-wrap text-xs text-[var(--mx-ink-secondary)]">
+            <div v-if="statusSegments.length > 0" class="flex flex-wrap items-center gap-x-4 gap-y-1">
+              <span v-for="s in statusSegments" :key="s.label" class="inline-flex items-center gap-1.5 whitespace-nowrap">
+                <span class="h-1.5 w-1.5 rounded-full" :class="s.cls" />
+                <span>{{ s.label }}</span>
+                <strong class="font-mono font-medium text-[var(--mx-ink)]">{{ s.value }}</strong>
+              </span>
+            </div>
+            <span v-else class="text-[var(--mx-ink-muted)]">暂无卡密分布数据</span>
+            <span class="font-mono text-[11px] text-[var(--mx-ink-muted)]">总计 {{ data.totals.cards }} 张</span>
+          </div>
+        </section>
+
+        <!-- 右侧 4 列：C SDK 快速对接 -->
+        <section class="ui-card flex flex-col lg:col-span-4">
+          <div class="ui-card-header">
+            <div class="min-w-0">
+              <h2 class="ui-card-title truncate">C SDK 快速对接</h2>
+            </div>
+            <UiCopyBtn
+              v-if="sdkSnippet"
+              :text="sdkSnippet"
+              label="复制代码"
+              toast="已复制 C SDK 配置代码"
+              variant="secondary"
+              size="sm"
+            />
+          </div>
+
+          <div class="ui-card-body flex flex-1 flex-col justify-between">
+            <pre
+              v-if="sdkSnippet"
+              class="flex-1 overflow-x-auto rounded-[8px] border border-white/10 bg-[#0F1115] p-3.5 font-mono text-[11px] leading-[1.65] text-[#E5E7EB]"
+            >{{ sdkSnippet }}</pre>
+            <div v-else class="flex flex-1 items-center justify-center text-xs text-[var(--mx-ink-muted)]">
+              选择应用后自动生成对接代码
+            </div>
+          </div>
+
+          <div class="ui-card-footer text-xs">
+            <UiCopyBtn
+              v-if="store.activeApp"
+              :text="store.activeApp.sign_pub"
+              label="复制验签公钥"
+              toast="已复制应用 ECDSA P-256 公钥"
+              variant="secondary"
+              size="sm"
+            />
+            <span v-else class="font-mono text-[11px] text-[var(--mx-ink-muted)]">{{ store.brandName }} v{{ data.version }}</span>
+            <RouterLink to="/cloud" class="inline-flex items-center gap-1 font-medium text-[var(--mx-accent)] hover:underline whitespace-nowrap">
+              云端配置 <ArrowRight class="h-3.5 w-3.5" />
+            </RouterLink>
+          </div>
+        </section>
       </div>
-      <div class="divide-y divide-zinc-100 dark:divide-zinc-800/70">
-        <div
-          v-for="l in data.recent_logs"
-          :key="l.id"
-          class="flex flex-wrap items-center justify-between gap-2 px-5 py-2.5 text-xs"
-        >
-          <div class="flex items-center gap-2.5">
-            <UiBadge tone="zinc">{{ l.action }}</UiBadge>
-            <span v-if="l.card_key" class="font-mono text-zinc-700 dark:text-zinc-300">{{ l.card_key }}</span>
-            <span v-else-if="l.operator_name" class="text-zinc-600 dark:text-zinc-400">{{ l.operator_name }}</span>
-          </div>
-          <div class="flex items-center gap-3 font-mono text-zinc-400">
-            <span>{{ l.ip || '—' }}</span>
-            <span>{{ fmtTime(l.created_at) }}</span>
-          </div>
+
+      <!-- Zone 4: 最近审计记录（40/46px 标准数据表） -->
+      <section class="ui-card overflow-hidden">
+        <div class="ui-card-header">
+          <h2 class="ui-card-title">最近审计记录</h2>
+          <RouterLink to="/security" class="inline-flex items-center gap-1 text-xs font-medium text-[var(--mx-accent)] hover:underline">
+            查看全部日志 <ArrowRight class="h-3.5 w-3.5" />
+          </RouterLink>
         </div>
-        <div v-if="data.recent_logs.length === 0" class="py-8 text-center text-xs text-zinc-400">暂无活动记录</div>
-      </div>
-    </div>
+
+        <UiEmpty v-if="data.recent_logs.length === 0" title="暂无活动记录" />
+        <div v-else class="overflow-x-auto">
+          <table class="ui-table">
+            <thead>
+              <tr>
+                <th>操作类型</th>
+                <th>关联应用</th>
+                <th>卡密 / 目标</th>
+                <th>操作者 / 来源 IP</th>
+                <th class="text-right">时间</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="l in data.recent_logs" :key="l.id">
+                <td class="whitespace-nowrap">
+                  <UiBadge :tone="actionTone(l.action)">{{ l.action }}</UiBadge>
+                </td>
+                <td class="whitespace-nowrap font-mono text-xs text-[var(--mx-ink-secondary)]">{{ l.app_id || '全局' }}</td>
+                <td class="whitespace-nowrap font-mono text-xs">{{ l.card_key || '—' }}</td>
+                <td class="whitespace-nowrap text-xs text-[var(--mx-ink-secondary)]">
+                  <span>{{ l.operator_name || '客户端' }}</span>
+                  <span v-if="l.ip" class="ml-2 font-mono text-[var(--mx-ink-muted)]">{{ l.ip }}</span>
+                </td>
+                <td class="whitespace-nowrap text-right font-mono text-xs text-[var(--mx-ink-muted)]">{{ fmtTime(l.created_at) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </template>
   </div>
 </template>
