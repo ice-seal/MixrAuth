@@ -66,17 +66,16 @@ int main() {
   SetConsoleCtrlHandler(onConsoleCtrl, TRUE);
 #endif
 
-  // 1. 初始化 SDK：直接传入服务端地址、应用标识、公钥和当前版本号，一次拉取该应用全部公共策略
-  title("1. 初始化应用配置（心跳间隔 / 解绑扣时 / 试用 / 更新 / 公告）");
+  // 1. 初始化 SDK：直接传入服务端地址、应用标识、公钥、版本号（第 5 参 hwid 留空时在 init 内自动采集本机指纹）
+  title("1. 初始化应用配置（硬件指纹 / 心跳间隔 / 解绑扣时 / 试用 / 更新 / 公告）");
   mixrauth::Client client;
-  std::cout << "本机硬件指纹 (HWID): " << client.hwid() << "\n";
-
   auto init = client.init(kServerUrl, kAppId, kSignPub, "1.0.0");
   if (!init) {
     std::cout << "初始化失败 [" << init.code << "]: " << init.msg << "\n";
     return 1;
   }
   const auto& info = init.data;
+  std::cout << "本机硬件指纹 (HWID): " << info.hwid << "\n";
   std::cout << "品牌 / 应用: " << info.brand_name << " / " << info.app_name << " (" << info.app_id << ")"
             << " | 状态: " << info.status << (info.frozen ? " [已冻结]" : "") << "\n";
   if (info.status == "maintenance" && !info.maintenance_msg.empty()) {

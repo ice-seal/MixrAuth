@@ -21,8 +21,8 @@ static const char* kCardKey   = "DEMO-XXXX-XXXX-XXXX-XXXX";
 
 ```cpp
 mixrauth::Client client;
+// 第 5 参数 hwid 可省略（省略时在 init 内部自动采集本机硬件指纹，结果同步返回在 init.data.hwid）
 auto init = client.init(kServerUrl, kAppId, kSignPub, "1.0.0");
-// init.data 直接包含：品牌名、应用状态、心跳间隔、最大解绑次数、解绑扣时、试用策略、版本更新与公告
 ```
 
 3. 构建方式：
@@ -37,7 +37,7 @@ auto init = client.init(kServerUrl, kAppId, kSignPub, "1.0.0");
 
 | 能力 | 方法 |
 | --- | --- |
-| 初始化拉取应用公共配置 | `client.init(serverUrl, appId, signPub, "1.0.0")`（也支持 `client.init(cfg)`） |
+| 初始化拉取应用公共配置 | `client.init(serverUrl, appId, signPub, "1.0.0", hwid)`（`hwid` 可省略自动采集，也支持 `client.init(cfg)`） |
 | 卡密登录 / 免费试用 | `client.login(cardKey)` / `client.trial()` |
 | 后台自动心跳 & 踢下线/每跳回调 | `client.startHeartbeat(onInvalid, 0, onBeat)` |
 | 查询卡密 & 预估下次解绑扣时 | `auto q = client.query(cardKey); q.data.nextUnbindDeductHours();` |

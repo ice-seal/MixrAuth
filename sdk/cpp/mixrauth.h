@@ -143,6 +143,7 @@ struct Announcement {
 
 /** 服务端按应用下发的初始化配置（由 client.init(...) 一次拉齐） */
 struct AppInfo {
+  std::string hwid;             // 本次初始化生效的设备指纹（未传自定义 hwid 时由 init 自动采集）
   std::string brand_name;
   std::string app_id;
   std::string app_name;
@@ -269,12 +270,13 @@ class Client {
   Client(const Client&) = delete;
   Client& operator=(const Client&) = delete;
 
-  // 无状态初始化：传入服务端地址、应用标识、公钥与版本号，一次拉取该应用的心跳间隔、解绑扣时、试用策略、更新与公告
+  // 无状态初始化：传入服务端地址、应用标识、公钥、版本号与可选设备码（hwid 留空则在 init 内自动采集本机指纹）
   Result<AppInfo> init(
       const std::string& server_url,
       const std::string& app_id,
       const std::string& sign_pub,
-      const std::string& version = "1.0.0");
+      const std::string& version = "1.0.0",
+      const std::string& hwid = "");
   Result<AppInfo> init(Config cfg);
 
   // 认证与会话

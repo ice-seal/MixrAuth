@@ -47,9 +47,11 @@ int main(int argc, char** argv) {
     return 0;
   }
 
-  // 1. init（传入应用配置并一次拉齐心跳间隔、解绑扣时、试用开关、更新与公告）
-  auto initRes = client.init(cfg);
-  if (!initRes || initRes.data.app_id != cfg.app_id || initRes.data.heartbeat_interval <= 0) {
+  // 1. init（传入应用配置与 hwid，一次拉齐心跳间隔、解绑扣时、试用开关、更新与公告）
+  auto initRes = cfg.sign_pub_backup.empty()
+      ? client.init(cfg.server_url, cfg.app_id, cfg.sign_pub, cfg.version, cfg.hwid)
+      : client.init(cfg);
+  if (!initRes || initRes.data.app_id != cfg.app_id || initRes.data.heartbeat_interval <= 0 || initRes.data.hwid != cfg.hwid) {
     return fail("init", initRes.code, initRes.msg);
   }
   if (std::fabs(initRes.data.unbind_deduct_hours - 2.0) > 1e-6 || !initRes.data.trial_enabled) {

@@ -870,7 +870,7 @@ struct Client::Impl {
   std::thread hb_thread;
   std::atomic<bool> hb_stop{true};
 
-  Impl() { hwid = GetHWID(); }
+  Impl() = default;
 
   explicit Impl(Config c) { applyConfig(std::move(c)); }
 
@@ -975,27 +975,32 @@ Result<AppInfo> Client::init(
     const std::string& server_url,
     const std::string& app_id,
     const std::string& sign_pub,
-    const std::string& version) {
+    const std::string& version,
+    const std::string& hwid) {
   Config cfg;
   cfg.server_url = server_url;
   cfg.app_id = app_id;
   cfg.sign_pub = sign_pub;
   cfg.version = version.empty() ? "1.0.0" : version;
+  cfg.hwid = hwid;
   return init(std::move(cfg));
 }
 
 Result<AppInfo> Client::init(Config cfg) {
   impl_->applyConfig(std::move(cfg));
   Json body = Json::object();
+  std::string resolvedHwid;
   {
     std::lock_guard<std::mutex> lk(impl_->mu);
     body["version"] = impl_->cfg.version;
     body["hwid"] = impl_->hwid;
+    resolvedHwid = impl_->hwid;
   }
   auto raw = impl_->postSigned("/api/v1/init", body, false);
   Result<AppInfo> out{raw.code, raw.msg, {}};
   if (!raw) return out;
   out.data = parseAppInfo(raw.data);
+  out.data.hwid = resolvedHwid;
   {
     std::lock_guard<std::mutex> lk(impl_->mu);
     impl_->app_info = out.data;
