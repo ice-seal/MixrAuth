@@ -2,7 +2,7 @@
 
 面向 Windows 桌面程序的零依赖授权客户端 SDK（文件为 `mixrauth.h` / `mixrauth.cpp`，内部完全采用**通俗易懂的纯 C 语言风格函数与结构体**，无类、无模板、无复杂 C++ 语法，C 与 C++ 项目均可直接接入）：
 
-- **零第三方库**：仅依赖 Windows 系统库 `winhttp.lib`、`bcrypt.lib`。
+- **零第三方库**：仅依赖 Windows 系统库 `winhttp.lib`、`bcrypt.lib`（适配 Visual Studio MSVC / Clang-CL）。
 - **纯 C 风格函数式 API**：无需创建类对象，直接按 `mixrauth_xxx(...)` 函数调用，线程安全。
 - **机器码完全自主掌控**：SDK 不做任何隐式硬件采集，由开发者按自身业务策略获取 `hwid` 后显式传入 `mixrauth_init(...)`。
 - **头文件干净**：`mixrauth.h` 不引入 `<windows.h>`，直接包含无宏污染，且带 `extern "C"` 保护。

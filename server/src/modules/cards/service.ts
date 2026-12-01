@@ -1351,16 +1351,18 @@ export function clientHeartbeat(input: {
   isTrial: boolean;
   varsVersion?: number;
   ip: string;
-  preVerified?: { expireAt: number | null; points: number | null };
+  preVerified?: { expireAt: number | null; points: number | null; pointsTotal?: number | null };
 }) {
   const { app, ip } = input;
   const now = Date.now();
   let expireAt: number | null = null;
   let points: number | null = null;
+  let pointsTotal: number | null = null;
 
   if (input.preVerified) {
     expireAt = input.preVerified.expireAt;
     points = input.preVerified.points;
+    pointsTotal = input.preVerified.pointsTotal ?? null;
   } else {
     if (isBlacklisted(app.app_id, 'ip', ip) || isBlacklisted(app.app_id, 'hwid', input.hwid)) {
       addLogSurviving('blacklist_hit', { appId: app.app_id, ip, detail: { hwid: input.hwid } });
@@ -1385,6 +1387,7 @@ export function clientHeartbeat(input: {
       if (!bound) throw new ApiError(E.HWID_MISMATCH);
       expireAt = card.expire_at;
       points = card.points;
+      pointsTotal = card.points_total;
     }
   }
 
@@ -1394,6 +1397,7 @@ export function clientHeartbeat(input: {
     expire_at: expireAt,
     remaining_seconds: expireAt === null ? null : Math.max(0, Math.floor((expireAt - now) / 1000)),
     points,
+    points_total: pointsTotal,
     heartbeat_interval: app.heartbeat_interval,
     vars_version: app.vars_version,
     ...(varsChanged ? { vars: getVars(app.app_id, input.isTrial) } : {}),

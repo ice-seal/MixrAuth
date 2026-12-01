@@ -468,10 +468,10 @@ int mixrauth_download_resource_mem(
     void*                userdata);
 
 /**
- * 通用 HTTP/HTTPS 文件流式下载（可用于下载版本更新包）。
+ * 通用 HTTP/HTTPS 文件流式下载（可用于下载版本更新包；允许安全的 3xx 重定向，严禁 HTTPS 降级为 HTTP）。
  * @param url          完整下载地址（http:// 或 https://）
  * @param save_path    UTF-8 本地保存路径
- * @param expected_md5 [可选] 期望的 32 位 MD5（传 NULL/空串则自动读取响应头 X-Content-MD5，均无则跳过校验）
+ * @param expected_md5 [可选] 期望的 32 位 MD5（强烈建议传入已验签 MixrUpdateInfo.update_md5 防篡改；传 NULL/空串时若响应带 X-Content-SHA256 / X-Content-MD5 仅作传输完整性校验，均无则跳过）
  * @param on_progress  [可选] 进度回调，可传 NULL
  * @param userdata     [可选] 透传指针，可传 NULL
  * @return MIXRAUTH_OK (0) 表示成功
@@ -484,11 +484,11 @@ int mixrauth_download_file(
     void*                userdata);
 
 /**
- * 通用 HTTP/HTTPS 流式下载到内存。
+ * 通用 HTTP/HTTPS 流式下载到内存（允许安全的 3xx 重定向，严禁 HTTPS 降级为 HTTP，上限 128 MB）。
  * @param url          完整下载地址
  * @param out_data     [输出] 堆分配内存指针，成功后必须用 mixrauth_free(*out_data) 释放
  * @param out_len      [输出] 字节长度
- * @param expected_md5 [可选] 期望 MD5，可传 NULL
+ * @param expected_md5 [可选] 期望 MD5（建议传入已验签摘要），可传 NULL
  * @param on_progress  [可选] 进度回调，可传 NULL
  * @param userdata     [可选] 透传指针，可传 NULL
  * @return MIXRAUTH_OK (0) 表示成功

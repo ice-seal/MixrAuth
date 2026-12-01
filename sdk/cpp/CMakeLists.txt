@@ -14,7 +14,7 @@ add_library(mixrauth STATIC
     mixrauth.cpp
 )
 target_include_directories(mixrauth PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_compile_definitions(mixrauth PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_definitions(mixrauth PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 if(MSVC)
     target_compile_options(mixrauth PRIVATE /utf-8 /W4 /WX)
 endif()
@@ -23,6 +23,7 @@ target_link_libraries(mixrauth PUBLIC winhttp bcrypt)
 # 单文件全功能控制台示例
 add_executable(mixrauth_demo main.cpp)
 target_link_libraries(mixrauth_demo PRIVATE mixrauth)
+target_compile_definitions(mixrauth_demo PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 if(MSVC)
     target_compile_options(mixrauth_demo PRIVATE /utf-8 /W4 /WX)
 endif()

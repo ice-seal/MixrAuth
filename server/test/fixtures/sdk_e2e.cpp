@@ -11,6 +11,8 @@
 #include <windows.h>
 
 static volatile LONG g_self_stop_beat_seen = 0;
+static volatile LONG g_v2_invalid_count = 0;
+static volatile LONG g_v2_ok_beat_count = 0;
 
 static void on_self_stop_beat(int code, const char* msg, const MixrSession* sess, void* userdata) {
   (void)msg;
@@ -20,6 +22,34 @@ static void on_self_stop_beat(int code, const char* msg, const MixrSession* sess
     mixrauth_stop_heartbeat(); /* 验证回调线程内自停不死锁且可安全自回收 */
     InterlockedExchange(&g_self_stop_beat_seen, 1);
   }
+}
+
+static void on_v2_invalid(int code, const char* msg, void* userdata) {
+  (void)code;
+  (void)msg;
+  (void)userdata;
+  InterlockedIncrement(&g_v2_invalid_count);
+}
+
+static void on_v2_beat(int code, const char* msg, const MixrSession* sess, void* userdata) {
+  (void)msg;
+  (void)sess;
+  (void)userdata;
+  if (code == MIXRAUTH_OK) {
+    InterlockedIncrement(&g_v2_ok_beat_count);
+  }
+}
+
+typedef struct ConcurrentDlArg {
+  const char* url;
+  const char* save_path;
+  int         rc;
+} ConcurrentDlArg;
+
+static DWORD WINAPI concurrent_dl_thread(LPVOID param) {
+  ConcurrentDlArg* a = (ConcurrentDlArg*)param;
+  a->rc = mixrauth_download_file(a->url, a->save_path, NULL, NULL, NULL);
+  return 0;
 }
 
 static int fail(const char* step, int code, const char* msg) {
@@ -99,6 +129,230 @@ int main(int argc, char** argv) {
     rc = mixrauth_login(card_key, &lg);
     if (rc != MIXRAUTH_OK) return fail("integrity_ok_login", rc, mixrauth_last_msg());
     printf("INTEGRITY_PASS_OK\n");
+    return 0;
+  }
+
+  /* 二审回归模式 1：入参边界(M1)、严格 Base64(L3)、64KB params 拦截(M4)、trim 登录/查卡、0 字节资源(M3)、重定向与长 URL + 并发落盘(H2/M2/H5) */
+  if (strcmp(mode, "audit_v2_dl") == 0) {
+    const char* redir_url = (argc >= 7) ? argv[6] : "";
+    const char* long_url = (argc >= 8) ? argv[7] : "";
+    char        over_hwid[140];
+    char        over_app[72];
+    char        bad_b64_pub[160];
+    char        padded_key[160];
+    char*       big_params;
+    char        dl_path[MAX_PATH];
+    ConcurrentDlArg dl_args[4];
+    HANDLE          dl_threads[4];
+    int             i;
+
+    memset(over_hwid, 'A', 129);
+    over_hwid[129] = '\0';
+    memset(over_app, 'a', 65);
+    over_app[65] = '\0';
+
+    if (mixrauth_init("ftp://127.0.0.1:8080", app_id, sign_pub, version, hwid, &app_info) != MIXRAUTH_BAD_REQUEST) {
+      return fail("v2_reject_ftp_scheme", mixrauth_last_code(), mixrauth_last_msg());
+    }
+    if (mixrauth_init(server_url, over_app, sign_pub, version, hwid, &app_info) != MIXRAUTH_BAD_REQUEST) {
+      return fail("v2_reject_overlen_app", mixrauth_last_code(), mixrauth_last_msg());
+    }
+    if (mixrauth_init(server_url, app_id, sign_pub, version, over_hwid, &app_info) != MIXRAUTH_BAD_REQUEST) {
+      return fail("v2_reject_overlen_hwid", mixrauth_last_code(), mixrauth_last_msg());
+    }
+    /* L3: URL-safe '-'/'_' 不得混入标准 Base64 公钥 */
+    snprintf(bad_b64_pub, sizeof(bad_b64_pub), "%s", sign_pub);
+    bad_b64_pub[2] = '-';
+    if (mixrauth_init(server_url, app_id, bad_b64_pub, version, hwid, &app_info) != MIXRAUTH_BAD_REQUEST) {
+      return fail("v2_reject_urlsafe_b64", mixrauth_last_code(), mixrauth_last_msg());
+    }
+
+    rc = mixrauth_init(server_url, app_id, sign_pub, version, "  C-V2-HWID-01  ", &app_info);
+    if (rc != MIXRAUTH_OK) return fail("v2_init_trimmed", rc, mixrauth_last_msg());
+    if (strcmp(mixrauth_hwid(buf, sizeof(buf)), "C-V2-HWID-01") != 0) {
+      return fail("v2_hwid_trimmed", 0, buf);
+    }
+
+    /* M1: 卡密前后空白自动裁剪 */
+    snprintf(padded_key, sizeof(padded_key), "  %s  ", card_key);
+    rc = mixrauth_query(padded_key, &q0);
+    if (rc != MIXRAUTH_OK) return fail("v2_query_trimmed", rc, mixrauth_last_msg());
+    rc = mixrauth_login(padded_key, &lg);
+    if (rc != MIXRAUTH_OK) return fail("v2_login_trimmed", rc, mixrauth_last_msg());
+
+    /* M4: >64KB params_json 本地前置拦截 */
+    big_params = (char*)malloc(70000);
+    if (!big_params) return fail("v2_alloc_big", 0, "oom");
+    big_params[0] = '{';
+    big_params[1] = '"';
+    big_params[2] = 'a';
+    big_params[3] = '"';
+    big_params[4] = ':';
+    big_params[5] = '"';
+    memset(big_params + 6, 'x', 66000);
+    big_params[66006] = '"';
+    big_params[66007] = '}';
+    big_params[66008] = '\0';
+    rc = mixrauth_call("add_fn", big_params, buf, sizeof(buf));
+    free(big_params);
+    if (rc != MIXRAUTH_BAD_REQUEST) return fail("v2_call_over_64kb", rc, mixrauth_last_msg());
+
+    /* M3: 0 字节云端资源下载（内存 + 落盘） */
+    rc = mixrauth_download_resource_mem("empty.dat", &bytes, &bytes_len, NULL, NULL);
+    if (rc != MIXRAUTH_OK || !bytes || bytes_len != 0) {
+      return fail("v2_zero_byte_res_mem", rc, mixrauth_last_msg());
+    }
+    mixrauth_free(bytes);
+    bytes = NULL;
+    if (GetTempPathA(sizeof(dl_path) - 40, dl_path) == 0) return fail("v2_temp_path", 0, "GetTempPathA");
+    strcat_s(dl_path, sizeof(dl_path), "mixr_v2_empty.dat");
+    rc = mixrauth_download_resource("empty.dat", dl_path, NULL, NULL);
+    if (rc != MIXRAUTH_OK) return fail("v2_zero_byte_res_file", rc, mixrauth_last_msg());
+    DeleteFileA(dl_path);
+
+    /* H2 + M2: 通用下载支持 302 重定向、大写 HTTP:// 与 >1500 字节预签名长 URL */
+    rc = mixrauth_download_mem(long_url, &bytes, &bytes_len, NULL, NULL, NULL);
+    if (rc != MIXRAUTH_OK || !bytes || bytes_len == 0) {
+      return fail("v2_long_url_mem", rc, mixrauth_last_msg());
+    }
+    mixrauth_free(bytes);
+    bytes = NULL;
+
+    /* H5: 4 线程并发下载到同一路径（302 重定向 + 原子临时序号零冲突） */
+    if (GetTempPathA(sizeof(dl_path) - 40, dl_path) == 0) return fail("v2_temp_path2", 0, "GetTempPathA");
+    strcat_s(dl_path, sizeof(dl_path), "mixr_v2_concurrent.bin");
+    for (i = 0; i < 4; ++i) {
+      dl_args[i].url = redir_url;
+      dl_args[i].save_path = dl_path;
+      dl_args[i].rc = -999;
+      dl_threads[i] = CreateThread(NULL, 0, concurrent_dl_thread, &dl_args[i], 0, NULL);
+    }
+    WaitForMultipleObjects(4, dl_threads, TRUE, 15000);
+    for (i = 0; i < 4; ++i) {
+      CloseHandle(dl_threads[i]);
+      if (dl_args[i].rc != MIXRAUTH_OK && dl_args[i].rc != MIXRAUTH_ERR_IO) {
+        DeleteFileA(dl_path);
+        return fail("v2_concurrent_dl", dl_args[i].rc, "unexpected download failure");
+      }
+    }
+    /* 至少有成功落盘且绝不能是临时文件创建冲突导致全部失败 */
+    {
+      int ok_cnt = 0;
+      for (i = 0; i < 4; ++i) {
+        if (dl_args[i].rc == MIXRAUTH_OK) ok_cnt++;
+      }
+      if (ok_cnt == 0) {
+        DeleteFileA(dl_path);
+        return fail("v2_concurrent_dl_none_ok", dl_args[0].rc, "all 4 concurrent downloads failed");
+      }
+    }
+    DeleteFileA(dl_path);
+
+    /* H4: 指向会挂起心跳的代理时，mixrauth_stop_heartbeat() 必须在 1 秒内中断返回 */
+    mixrauth_cleanup();
+    printf("AUDIT_V2_DL_OK\n");
+    return 0;
+  }
+
+  /* 二审回归模式 2：H1 重登与在途心跳竞态 + H4 可中断异步心跳 + M5 points_total 同步 + H3 非心跳即时清会话 */
+  if (strcmp(mode, "audit_v2_hb") == 0) {
+    const char* hang_url = (argc >= 7) ? argv[6] : "";
+    const char* kick_url = (argc >= 8) ? argv[7] : "";
+    const char* add_pts_url = (argc >= 9) ? argv[8] : "";
+    ULONGLONG   t0;
+    ULONGLONG   elapsed;
+    uint8_t*    tmp_b = NULL;
+    size_t      tmp_l = 0;
+
+    /* 1. H1: 通过延迟代理验证“心跳在途期间重登”绝不误触发 on_invalid 且不杀死心跳线程 */
+    rc = mixrauth_init(server_url, app_id, sign_pub, version, "C-V2-HWID-01", &app_info);
+    if (rc != MIXRAUTH_OK) return fail("v2_hb_init", rc, mixrauth_last_msg());
+    rc = mixrauth_login(card_key, &lg);
+    if (rc != MIXRAUTH_OK) return fail("v2_hb_login1", rc, mixrauth_last_msg());
+
+    InterlockedExchange(&g_v2_invalid_count, 0);
+    InterlockedExchange(&g_v2_ok_beat_count, 0);
+    mixrauth_start_heartbeat(on_v2_invalid, 1, on_v2_beat, NULL);
+    /* 等 1.15s 让第 1 次心跳发往代理并在代理中延迟 700ms，期间立刻重登（服务端顶掉第 1 个会话） */
+    Sleep(1150);
+    rc = mixrauth_login(card_key, &lg);
+    if (rc != MIXRAUTH_OK) {
+      mixrauth_stop_heartbeat();
+      return fail("v2_hb_relogin", rc, mixrauth_last_msg());
+    }
+    /* 等待第 1 次过时心跳（返回 KICKED）被静默丢弃，并等到第 2 次新会话心跳成功 */
+    {
+      int w;
+      for (w = 0; w < 50 && InterlockedCompareExchange(&g_v2_ok_beat_count, 0, 0) < 1; ++w) {
+        Sleep(100);
+      }
+    }
+    mixrauth_stop_heartbeat();
+    if (InterlockedCompareExchange(&g_v2_invalid_count, 0, 0) != 0) {
+      return fail("v2_h1_spurious_on_invalid", 0, "stale heartbeat fired on_invalid after relogin");
+    }
+    if (InterlockedCompareExchange(&g_v2_ok_beat_count, 0, 0) < 1) {
+      return fail("v2_h1_hb_thread_died", 0, "heartbeat thread stopped after relogin");
+    }
+    if (!mixrauth_is_logged_in()) {
+      return fail("v2_h1_logged_in_lost", 0, "new session was invalidated by stale heartbeat");
+    }
+
+    /* 2. M5: 后台加点后，mixrauth_heartbeat 同步更新 points 与 points_total */
+    if (add_pts_url[0]) {
+      int64_t before_pts = lg.points;
+      int64_t before_total = lg.points_total;
+      if (mixrauth_download_mem(add_pts_url, &tmp_b, &tmp_l, NULL, NULL, NULL) != MIXRAUTH_OK) {
+        return fail("v2_m5_trigger_add_pts", mixrauth_last_code(), mixrauth_last_msg());
+      }
+      mixrauth_free(tmp_b);
+      tmp_b = NULL;
+      rc = mixrauth_heartbeat(&hb);
+      if (rc != MIXRAUTH_OK || hb.points != before_pts + 50 || hb.points_total != before_total + 50) {
+        return fail("v2_m5_points_total_sync", rc, "points or points_total did not sync on heartbeat");
+      }
+    }
+
+    /* 2b. M3: 当签发 size=0 的资源令牌被恶意代理返回非空响应体时，max_bytes=0 必须在流式阶段立即拦截（MIXRAUTH_ERR_NETWORK） */
+    rc = mixrauth_download_resource_mem("empty.dat", &bytes, &bytes_len, NULL, NULL);
+    if (rc != MIXRAUTH_ERR_NETWORK) {
+      if (bytes) mixrauth_free(bytes);
+      return fail("v2_m3_zero_cap_enforced", rc, mixrauth_last_msg());
+    }
+
+    /* 3. H3: 非心跳接口收到被踢/失效码时，本地 mixrauth_is_logged_in() 立刻清零 */
+    if (kick_url[0]) {
+      if (mixrauth_download_mem(kick_url, &tmp_b, &tmp_l, NULL, NULL, NULL) != MIXRAUTH_OK) {
+        return fail("v2_h3_trigger_kick", mixrauth_last_code(), mixrauth_last_msg());
+      }
+      mixrauth_free(tmp_b);
+      tmp_b = NULL;
+      rc = mixrauth_refresh_vars();
+      if (rc == MIXRAUTH_OK || mixrauth_is_logged_in() != 0) {
+        return fail("v2_h3_non_hb_invalidate", rc, "expected local session cleared immediately after kicked non-hb call");
+      }
+    }
+
+    /* 4. H4: 服务端挂起心跳不响应时，mixrauth_stop_heartbeat() 在 <1500ms 内毫秒级中断返回（而非卡死 15s） */
+    if (hang_url[0]) {
+      rc = mixrauth_init(hang_url, app_id, sign_pub, version, "C-V2-HWID-01", &app_info);
+      if (rc != MIXRAUTH_OK) return fail("v2_h4_init", rc, mixrauth_last_msg());
+      rc = mixrauth_login(card_key, &lg);
+      if (rc != MIXRAUTH_OK) return fail("v2_h4_login", rc, mixrauth_last_msg());
+      mixrauth_start_heartbeat(NULL, 1, NULL, NULL);
+      Sleep(1300); /* 此时后台异步心跳已发出并卡在挂起的 TCP 连接上 */
+      t0 = GetTickCount64();
+      mixrauth_stop_heartbeat();
+      elapsed = GetTickCount64() - t0;
+      if (elapsed >= 1500ULL) {
+        char em[96];
+        snprintf(em, sizeof(em), "stop_heartbeat took %llu ms (expected < 1500ms)", (unsigned long long)elapsed);
+        return fail("v2_h4_cancel_too_slow", 0, em);
+      }
+    }
+
+    mixrauth_cleanup();
+    printf("AUDIT_V2_HB_OK\n");
     return 0;
   }
 

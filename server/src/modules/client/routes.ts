@@ -341,10 +341,10 @@ export function registerClientRoutes(fastify: FastifyInstance): void {
     const isTrial = Boolean(session!.is_trial);
     const preVerified = isTrial
       ? trial
-        ? { expireAt: trial.expire_at, points: null }
+        ? { expireAt: trial.expire_at, points: null, pointsTotal: null }
         : undefined
       : card
-        ? { expireAt: card.expire_at, points: card.points }
+        ? { expireAt: card.expire_at, points: card.points, pointsTotal: card.points_total }
         : undefined;
     return clientHeartbeat({
       app,
