@@ -1,5 +1,6 @@
 /**
- * 系统与平台级路由：仪表盘、风控事件、管理员、黑白名单、日志、系统设置（直写 SQLite 实时生效）、单库快照备份。
+ * 系统与平台级统一控制台路由（/console/api/*）：
+ * 角色自适应仪表盘、风控事件、管理员、黑白名单、审计日志、系统设置、单库热备份。
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -10,15 +11,13 @@ import { config } from '../../config.js';
 import { all, count, db, likeArg, one, run } from '../../db/index.js';
 import { getSystemSettings, updateSystemSettings } from '../../db/settings.js';
 import type { AdminRow, BlacklistRow, LogRow } from '../../db/types.js';
-import { addLog } from '../../core/audit.js';
+import { addLog, getActiveAgentNotices } from '../../core/audit.js';
 import { hashPassword } from '../../crypto/index.js';
 import { ApiError, E } from '../../errors.js';
-import { requireAdmin } from '../auth/index.js';
+import { getDirectChildrenCount, getSubtreeIds } from '../agents/service.js';
+import { requireConsole } from '../auth/index.js';
 import { onlineBreakdown } from '../cards/sessions.js';
 import { csvCell, idParam, nullableTs, ok, opOf, paging, parseOr400 } from '../shared.js';
-
-const writeRoles = ['super_admin', 'admin'] as ('super_admin' | 'admin')[];
-const superOnly = ['super_admin'] as ['super_admin'];
 
 const createAdminSchema = z.object({
   username: z.string().trim().regex(/^[a-zA-Z0-9_.-]{3,32}$/, '用户名仅允许 3-32 位字母、数字或 _ . -'),
@@ -49,8 +48,51 @@ const settingsSchema = z.object({
 });
 
 export function registerSystemRoutes(app: FastifyInstance): void {
-  // ---------- 仪表盘总览 ----------
-  app.get('/admin/api/dashboard', { preHandler: requireAdmin() }, async (req, reply) => {
+  // ---------- 角色自适应仪表盘总览 ----------
+  app.get('/console/api/dashboard', { preHandler: requireConsole('dashboard:view') }, async (req, reply) => {
+    const principal = req.principal!;
+
+    if (principal.kind === 'agent') {
+      const ag = principal.agent!;
+      const ids = getSubtreeIds(ag);
+      const placeholders = ids.map(() => '?').join(',');
+      const totalCards = count(`SELECT COUNT(*) AS c FROM cards WHERE owner_agent_id IN (${placeholders})`, ...ids);
+      const activeCards = count(
+        `SELECT COUNT(*) AS c FROM cards WHERE owner_agent_id IN (${placeholders}) AND activated_at IS NOT NULL`,
+        ...ids,
+      );
+      const unusedCards = count(
+        `SELECT COUNT(*) AS c FROM cards WHERE owner_agent_id IN (${placeholders}) AND activated_at IS NULL`,
+        ...ids,
+      );
+      const todayStart = new Date();
+      todayStart.setHours(0, 0, 0, 0);
+      const todayMs = todayStart.getTime();
+      const todayCards = count(
+        `SELECT COUNT(*) AS c FROM cards WHERE owner_agent_id IN (${placeholders}) AND created_at >= ?`,
+        ...ids,
+        todayMs,
+      );
+      const todayActivated = count(
+        `SELECT COUNT(*) AS c FROM cards WHERE owner_agent_id IN (${placeholders}) AND activated_at IS NOT NULL AND activated_at >= ?`,
+        ...ids,
+        todayMs,
+      );
+      return ok(reply, {
+        kind: 'agent',
+        balance: ag.balance,
+        level: ag.level,
+        max_sub_agents: ag.max_sub_agents,
+        sub_agent_count: getDirectChildrenCount(ag.id),
+        total_cards: totalCards,
+        active_cards: activeCards,
+        unused_cards: unusedCards,
+        today_cards: todayCards,
+        today_activated: todayActivated,
+        notices: getActiveAgentNotices(),
+      });
+    }
+
     const appId = ((req.query ?? {}) as { app_id?: string }).app_id || undefined;
     const now = Date.now();
     const todayStart = new Date();
@@ -95,7 +137,6 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       ...appArg,
     );
 
-    // 近 7 日每日激活与登录趋势
     const trend: Array<{ date: string; activations: number; logins: number }> = [];
     for (let i = 6; i >= 0; i--) {
       const d = new Date(t0 - i * 86400_000);
@@ -113,7 +154,6 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     }
     const todayLogins = trend[trend.length - 1]?.logins ?? 0;
 
-    // 各卡种库存与消耗明细
     const ctWhere = appId ? ' WHERE ct.app_id = ?' : '';
     const rawCtStats = all<{
       id: number;
@@ -174,6 +214,7 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     );
 
     return ok(reply, {
+      kind: 'admin',
       version: config.version,
       totals: {
         apps: totalApps,
@@ -200,7 +241,7 @@ export function registerSystemRoutes(app: FastifyInstance): void {
   });
 
   // ---------- 风控风险事件 ----------
-  app.get('/admin/api/risk-events', { preHandler: requireAdmin() }, async (req, reply) => {
+  app.get('/console/api/risk-events', { preHandler: requireConsole('security:read') }, async (req, reply) => {
     const q = (req.query ?? {}) as Record<string, string | undefined>;
     const p = paging(q);
     const where = ["action IN ('client_warn','client_report','integrity_fail','blacklist_hit','func_limit','card_type_limit')"];
@@ -221,15 +262,18 @@ export function registerSystemRoutes(app: FastifyInstance): void {
   });
 
   // ---------- 管理员管理（super_admin） ----------
-  app.get('/admin/api/admins', { preHandler: requireAdmin(superOnly) }, async (_req, reply) => {
+  app.get('/console/api/admins', { preHandler: requireConsole('admins:manage') }, async (_req, reply) => {
     const rows = all<AdminRow>('SELECT id, username, role, last_login_at, created_at FROM admins ORDER BY id ASC');
     return ok(reply, rows);
   });
 
-  app.post('/admin/api/admins', { preHandler: requireAdmin(superOnly) }, async (req, reply) => {
+  app.post('/console/api/admins', { preHandler: requireConsole('admins:manage') }, async (req, reply) => {
     const body = parseOr400(createAdminSchema, req.body);
     if (one('SELECT id FROM admins WHERE username = ?', body.username)) {
       throw new ApiError(E.BAD_REQUEST, `管理员 "${body.username}" 已存在`);
+    }
+    if (one("SELECT id FROM agents WHERE username = ? AND status != 'deleted'", body.username)) {
+      throw new ApiError(E.BAD_REQUEST, `用户名 "${body.username}" 已被代理账号占用`);
     }
     const now = Date.now();
     const r = run(
@@ -244,7 +288,7 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     return ok(reply, { id, username: body.username, role: body.role, created_at: now });
   });
 
-  app.put('/admin/api/admins/:id', { preHandler: requireAdmin(superOnly) }, async (req, reply) => {
+  app.put('/console/api/admins/:id', { preHandler: requireConsole('admins:manage') }, async (req, reply) => {
     const id = idParam((req.params as { id: string }).id, '管理员 ID');
     const cur = one<AdminRow>('SELECT * FROM admins WHERE id = ?', id);
     if (!cur) throw new ApiError(E.BAD_REQUEST, '管理员不存在', undefined, 404);
@@ -270,9 +314,9 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     return ok(reply, one('SELECT id, username, role, last_login_at, created_at FROM admins WHERE id = ?', id));
   });
 
-  app.delete('/admin/api/admins/:id', { preHandler: requireAdmin(superOnly) }, async (req, reply) => {
+  app.delete('/console/api/admins/:id', { preHandler: requireConsole('admins:manage') }, async (req, reply) => {
     const id = idParam((req.params as { id: string }).id, '管理员 ID');
-    if (id === req.admin!.id) throw new ApiError(E.BAD_REQUEST, '不能删除当前登录账号');
+    if (id === req.principal!.id) throw new ApiError(E.BAD_REQUEST, '不能删除当前登录账号');
     const cur = one<AdminRow>('SELECT * FROM admins WHERE id = ?', id);
     if (!cur) throw new ApiError(E.BAD_REQUEST, '管理员不存在', undefined, 404);
     if (cur.role === 'super_admin' && count("SELECT COUNT(*) AS c FROM admins WHERE role = 'super_admin'") <= 1) {
@@ -284,7 +328,7 @@ export function registerSystemRoutes(app: FastifyInstance): void {
   });
 
   // ---------- 黑白名单 ----------
-  app.get('/admin/api/blacklist', { preHandler: requireAdmin() }, async (req, reply) => {
+  app.get('/console/api/blacklist', { preHandler: requireConsole('security:read') }, async (req, reply) => {
     const q = (req.query ?? {}) as Record<string, string | undefined>;
     const p = paging(q);
     const where: string[] = ['1=1'];
@@ -313,7 +357,7 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     return ok(reply, { total, items });
   });
 
-  app.post('/admin/api/blacklist', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+  app.post('/console/api/blacklist', { preHandler: requireConsole('security:write') }, async (req, reply) => {
     const body = parseOr400(blacklistSchema, req.body);
     const r = run(
       'INSERT INTO blacklist (app_id, list, type, value, note, expire_at, created_at) VALUES (?,?,?,?,?,?,?)',
@@ -330,7 +374,7 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     return ok(reply, one<BlacklistRow>('SELECT * FROM blacklist WHERE id = ?', id));
   });
 
-  app.delete('/admin/api/blacklist/:id', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+  app.delete('/console/api/blacklist/:id', { preHandler: requireConsole('security:write') }, async (req, reply) => {
     const id = idParam((req.params as { id: string }).id, '名单 ID');
     const row = one<BlacklistRow>('SELECT * FROM blacklist WHERE id = ?', id);
     if (!row) throw new ApiError(E.BAD_REQUEST, '记录不存在', undefined, 404);
@@ -340,7 +384,7 @@ export function registerSystemRoutes(app: FastifyInstance): void {
   });
 
   // ---------- 审计日志 ----------
-  app.get('/admin/api/logs', { preHandler: requireAdmin() }, async (req, reply) => {
+  app.get('/console/api/logs', { preHandler: requireConsole('security:read') }, async (req, reply) => {
     const q = (req.query ?? {}) as Record<string, string | undefined>;
     const p = paging(q);
     const where: string[] = ['1=1'];
@@ -369,7 +413,7 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     return ok(reply, { total, items });
   });
 
-  app.get('/admin/api/logs/export', { preHandler: requireAdmin() }, async (req, reply) => {
+  app.get('/console/api/logs/export', { preHandler: requireConsole('security:read') }, async (req, reply) => {
     const q = (req.query ?? {}) as Record<string, string | undefined>;
     const where: string[] = ['1=1'];
     const params: (string | number)[] = [];
@@ -403,15 +447,15 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     return reply.send(lines.join('\r\n'));
   });
 
-  // ---------- 极简系统设置（直写 SQLite，实时生效、零重启） ----------
-  app.get('/admin/api/settings', { preHandler: requireAdmin() }, async (_req, reply) => {
+  // ---------- 系统设置（直写 SQLite，实时生效） ----------
+  app.get('/console/api/settings', { preHandler: requireConsole('settings:read') }, async (_req, reply) => {
     return ok(reply, {
       ...getSystemSettings(),
       version: config.version,
     });
   });
 
-  app.put('/admin/api/settings', { preHandler: requireAdmin(superOnly) }, async (req, reply) => {
+  app.put('/console/api/settings', { preHandler: requireConsole('settings:write') }, async (req, reply) => {
     const body = parseOr400(settingsSchema, req.body);
     const next = updateSystemSettings(body);
     addLog('settings_update', { ip: req.ip, detail: next, operator: opOf(req) });
@@ -419,7 +463,7 @@ export function registerSystemRoutes(app: FastifyInstance): void {
   });
 
   // ---------- 一键在线数据库快照备份（VACUUM INTO 零锁热备） ----------
-  app.post('/admin/api/backup/download', { preHandler: requireAdmin(superOnly) }, async (req, reply) => {
+  app.post('/console/api/backup/download', { preHandler: requireConsole('settings:write') }, async (req, reply) => {
     const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
     const tmpFile = path.join(os.tmpdir(), `mixrauth-backup-${process.pid}-${Date.now()}.db`);
     try {

@@ -111,8 +111,7 @@ export async function buildApp(opts?: { logger?: boolean }): Promise<FastifyInst
     app.setNotFoundHandler((req, reply) => {
       if (
         req.url.startsWith('/api/') ||
-        req.url.startsWith('/admin/api/') ||
-        req.url.startsWith('/agent/api/') ||
+        req.url.startsWith('/console/api/') ||
         req.url.startsWith('/install/api/') ||
         req.url.startsWith('/assets/')
       ) {

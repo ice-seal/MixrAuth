@@ -130,7 +130,7 @@ export function captchaInfo(): { mode: string; required: boolean; id?: string; s
   return { mode, required: mode === 'always', ...createCaptcha() };
 }
 
-export type LoginRealm = 'admin' | 'agent';
+export type LoginRealm = 'admin' | 'agent' | 'console';
 const FAIL_WINDOW_MS = 15 * 60_000;
 const FAIL_THRESHOLD = 3;
 const USER_FAIL_THRESHOLD = 10;

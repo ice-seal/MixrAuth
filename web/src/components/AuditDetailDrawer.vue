@@ -13,7 +13,7 @@ import {
   NPopconfirm,
 } from 'naive-ui';
 import { Plus, Code2, RotateCcw } from 'lucide-vue-next';
-import { adminApi } from '@/lib/http';
+import { consoleApi } from '@/service';
 import { fmtTime } from '@/lib/format';
 import {
   auditActionLabel,
@@ -21,7 +21,7 @@ import {
   auditDetailEntries,
   parseAuditDetail,
 } from '@/lib/audit';
-import { useAppStore } from '@/stores/app';
+import { useAuthStore } from '@/store';
 import { notify } from '@/ui/toast';
 import CopyBtn from '@/components/CopyBtn.vue';
 
@@ -47,7 +47,7 @@ const emit = defineEmits<{
   (e: 'hash-added'): void;
 }>();
 
-const store = useAppStore();
+const store = useAuthStore();
 const showRawJson = ref(false);
 const addingHash = ref(false);
 const resettingLimit = ref(false);
@@ -105,7 +105,7 @@ async function quickAddWhitelist() {
   if (!props.row?.app_id || !reportedBinaryHash.value) return;
   addingHash.value = true;
   try {
-    await adminApi.post(`/apps/${encodeURIComponent(props.row.app_id)}/hashes`, {
+    await consoleApi.post(`/apps/${encodeURIComponent(props.row.app_id)}/hashes`, {
       sha256: reportedBinaryHash.value,
       version: '',
       note: `由风控事件 #${props.row.id} 登记`,
@@ -124,7 +124,7 @@ async function quickResetCardTypeLimit() {
   if (!t) return;
   resettingLimit.value = true;
   try {
-    const res = await adminApi.post<{ deleted: number }>(`/card-types/${t.cardTypeId}/hwid-uses/reset`, {
+    const res = await consoleApi.post<{ deleted: number }>(`/card-types/${t.cardTypeId}/hwid-uses/reset`, {
       hwid: t.hwid,
     });
     notify.success(

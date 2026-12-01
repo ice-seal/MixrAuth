@@ -126,7 +126,7 @@ describe('C++ SDK <-> 服务端真实 Socket 互操作测试', { skip: !vcvars }
     // 4. 按应用独立签名密钥一键重置（重置后旧公钥拒绝、新公钥通过）
     const rst = await app.inject({
       method: 'POST',
-      url: '/admin/api/apps/demo/sign-key/reset',
+      url: '/console/api/apps/demo/sign-key/reset',
       headers: { authorization: `Bearer ${adminToken}` },
       payload: { password: 'AdminPassword123' },
     });
@@ -149,7 +149,7 @@ describe('C++ SDK <-> 服务端真实 Socket 互操作测试', { skip: !vcvars }
     // 5. 程序指纹自动上报与服务端强制拦截（无需客户端传额外开关，mixrauth_init 默认自动上报自身 EXE 的 SHA-256）
     const enRes = await app.inject({
       method: 'PUT',
-      url: '/admin/api/apps/demo',
+      url: '/console/api/apps/demo',
       headers: { authorization: `Bearer ${adminToken}` },
       payload: { integrity_mode: 'enforce' },
     });
@@ -158,7 +158,7 @@ describe('C++ SDK <-> 服务端真实 Socket 互操作测试', { skip: !vcvars }
     // 登记一条不匹配的假指纹 -> 强制拦截必须返回 MIXRAUTH_INTEGRITY_FAILED (1027)
     const fakeHashRes = await app.inject({
       method: 'POST',
-      url: '/admin/api/apps/demo/hashes',
+      url: '/console/api/apps/demo/hashes',
       headers: { authorization: `Bearer ${adminToken}` },
       payload: { sha256: '0'.repeat(64), version: '1.0.0', note: 'mismatch' },
     });
@@ -172,7 +172,7 @@ describe('C++ SDK <-> 服务端真实 Socket 互操作测试', { skip: !vcvars }
     const realSha256 = crypto.createHash('sha256').update(fs.readFileSync(exePath)).digest('hex');
     const realHashRes = await app.inject({
       method: 'POST',
-      url: '/admin/api/apps/demo/hashes',
+      url: '/console/api/apps/demo/hashes',
       headers: { authorization: `Bearer ${adminToken}` },
       payload: { sha256: realSha256, version: '1.0.0', note: 'sdk_e2e' },
     });

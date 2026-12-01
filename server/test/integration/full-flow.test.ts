@@ -103,13 +103,13 @@ describe('MixrAuth 全链路集成测试', () => {
   });
 
   it('2. 系统设置直写 SQLite 实时生效 + 单库快照热备', async () => {
-    const s0 = await app.inject({ method: 'GET', url: '/admin/api/settings', headers: { authorization: `Bearer ${adminToken}` } });
+    const s0 = await app.inject({ method: 'GET', url: '/console/api/settings', headers: { authorization: `Bearer ${adminToken}` } });
     assert.equal(s0.json().data.brand_name, 'MixrAuth');
     assert.equal(s0.json().data.site_url, 'https://auth.mixrnet.com');
 
     const s1 = await app.inject({
       method: 'PUT',
-      url: '/admin/api/settings',
+      url: '/console/api/settings',
       headers: { authorization: `Bearer ${adminToken}` },
       payload: { brand_name: 'NovaAuth', login_captcha: 'off', log_retention_days: 45 },
     });
@@ -121,12 +121,12 @@ describe('MixrAuth 全链路集成测试', () => {
     const pubStatus = await app.inject({ method: 'GET', url: '/install/api/status' });
     assert.equal(pubStatus.json().data.brand_name, 'NovaAuth');
 
-    const cap = await app.inject({ method: 'GET', url: '/admin/api/captcha' });
+    const cap = await app.inject({ method: 'GET', url: '/console/api/auth/captcha' });
     assert.equal(cap.json().data.mode, 'off');
 
     const bk = await app.inject({
       method: 'POST',
-      url: '/admin/api/backup/download',
+      url: '/console/api/backup/download',
       headers: { authorization: `Bearer ${adminToken}` },
     });
     assert.equal(bk.statusCode, 200);
@@ -170,7 +170,7 @@ describe('MixrAuth 全链路集成测试', () => {
     const oldVarsVer = login.data.vars_version;
     const updVar = await app.inject({
       method: 'POST',
-      url: '/admin/api/apps/demo/variables',
+      url: '/console/api/apps/demo/variables',
       headers: { authorization: `Bearer ${adminToken}` },
       payload: { key: 'hello', value: '热更新后的欢迎语', trial_visible: true },
     });
@@ -178,7 +178,7 @@ describe('MixrAuth 全链路集成测试', () => {
 
     const updApp = await app.inject({
       method: 'PUT',
-      url: '/admin/api/apps/demo',
+      url: '/console/api/apps/demo',
       headers: { authorization: `Bearer ${adminToken}` },
       payload: { heartbeat_interval: 15 },
     });
@@ -265,7 +265,7 @@ describe('MixrAuth 全链路集成测试', () => {
   it('6. 按应用独立 P-256 签名密钥一键重置', async () => {
     const rReset = await app.inject({
       method: 'POST',
-      url: '/admin/api/apps/demo/sign-key/reset',
+      url: '/console/api/apps/demo/sign-key/reset',
       headers: { authorization: `Bearer ${adminToken}` },
       payload: { password: 'SuperPassword123' },
     });
@@ -278,10 +278,10 @@ describe('MixrAuth 全链路集成测试', () => {
     demoPub = nextPub;
   });
 
-  it('7. 多级代理防价格倒挂、余额划转与自助制卡', async () => {
+  it('7. 多级代理防价格倒挂、余额划转、统一接口查卡与越权拦截', async () => {
     const ctsRes = await app.inject({
       method: 'GET',
-      url: '/admin/api/apps/demo/card-types',
+      url: '/console/api/apps/demo/card-types',
       headers: { authorization: `Bearer ${adminToken}` },
     });
     const monthCt = ctsRes.json().data.find((c: any) => c.name === '月卡');
@@ -290,7 +290,7 @@ describe('MixrAuth 全链路集成测试', () => {
     // 管理员创建一级代理（月卡拿货价 3000 分 = 30 元，余额 10000 分）
     const ag1Res = await app.inject({
       method: 'POST',
-      url: '/admin/api/agents',
+      url: '/console/api/agents',
       headers: { authorization: `Bearer ${adminToken}` },
       payload: {
         username: 'agent1',
@@ -305,16 +305,18 @@ describe('MixrAuth 全链路集成测试', () => {
 
     const ag1Login = await app.inject({
       method: 'POST',
-      url: '/agent/api/login',
+      url: '/console/api/auth/login',
       payload: { username: 'agent1', password: 'AgentPassword1' },
     });
-    assert.equal(ag1Login.statusCode, 200);
+    assert.equal(ag1Login.statusCode, 200, ag1Login.body);
     const ag1Token = ag1Login.json().data.token;
+    assert.equal(ag1Login.json().data.user.kind, 'agent');
+    assert.ok(ag1Login.json().data.user.permissions.includes('agents:manage'));
 
     // 试图以 2000 分（低于自己 3000 分拿货价）建下级 -> 防价格倒挂拒绝
     const badSub = await app.inject({
       method: 'POST',
-      url: '/agent/api/sub-agents',
+      url: '/console/api/agents',
       headers: { authorization: `Bearer ${ag1Token}` },
       payload: {
         username: 'agent2_bad',
@@ -327,7 +329,7 @@ describe('MixrAuth 全链路集成测试', () => {
     // 以 3500 分建下级并划转 4000 分初始余额
     const goodSub = await app.inject({
       method: 'POST',
-      url: '/agent/api/sub-agents',
+      url: '/console/api/agents',
       headers: { authorization: `Bearer ${ag1Token}` },
       payload: {
         username: 'agent2',
@@ -342,13 +344,14 @@ describe('MixrAuth 全链路集成测试', () => {
     // 二级代理登录并制 1 张月卡（扣 3500 分，余 500 分）
     const ag2Login = await app.inject({
       method: 'POST',
-      url: '/agent/api/login',
+      url: '/console/api/auth/login',
       payload: { username: 'agent2', password: 'AgentPassword2' },
     });
+    assert.equal(ag2Login.statusCode, 200);
     const ag2Token = ag2Login.json().data.token;
     const makeRes = await app.inject({
       method: 'POST',
-      url: '/agent/api/cards/make',
+      url: '/console/api/cards/make',
       headers: { authorization: `Bearer ${ag2Token}` },
       payload: { card_type_id: monthCt.id, count: 1 },
     });
@@ -362,7 +365,7 @@ describe('MixrAuth 全链路集成测试', () => {
     const ag2Id = goodSub.json().data.id;
     const ag1Own = await app.inject({
       method: 'GET',
-      url: `/admin/api/cards?owner_agent_id=${ag1Id}&with_stats=1`,
+      url: `/console/api/cards?owner_agent_id=${ag1Id}&with_stats=1`,
       headers: { authorization: `Bearer ${adminToken}` },
     });
     assert.equal(ag1Own.statusCode, 200);
@@ -373,7 +376,7 @@ describe('MixrAuth 全链路集成测试', () => {
     todayStart.setHours(0, 0, 0, 0);
     const ag1Sub = await app.inject({
       method: 'GET',
-      url: `/admin/api/cards?owner_agent_id=${ag1Id}&include_sub=1&with_stats=1&start_at=${todayStart.getTime()}&end_at=${Date.now() + 60_000}`,
+      url: `/console/api/cards?owner_agent_id=${ag1Id}&include_sub=1&with_stats=1&start_at=${todayStart.getTime()}&end_at=${Date.now() + 60_000}`,
       headers: { authorization: `Bearer ${adminToken}` },
     });
     assert.equal(ag1Sub.statusCode, 200, ag1Sub.body);
@@ -389,7 +392,7 @@ describe('MixrAuth 全链路集成测试', () => {
     // 全部代理卡密汇总 + 时间区间筛选排除未来数据
     const allAgentsCards = await app.inject({
       method: 'GET',
-      url: `/admin/api/cards?agents_only=1&with_stats=1&card_type=${encodeURIComponent('月卡')}`,
+      url: `/console/api/cards?agents_only=1&with_stats=1&card_type=${encodeURIComponent('月卡')}`,
       headers: { authorization: `Bearer ${adminToken}` },
     });
     assert.equal(allAgentsCards.statusCode, 200);
@@ -399,7 +402,7 @@ describe('MixrAuth 全链路集成测试', () => {
 
     const futureOnly = await app.inject({
       method: 'GET',
-      url: `/admin/api/cards?agents_only=1&with_stats=1&start_at=${Date.now() + 86400_000}`,
+      url: `/console/api/cards?agents_only=1&with_stats=1&start_at=${Date.now() + 86400_000}`,
       headers: { authorization: `Bearer ${adminToken}` },
     });
     assert.equal(futureOnly.statusCode, 200);
@@ -408,7 +411,7 @@ describe('MixrAuth 全链路集成测试', () => {
 
     const ag2Own = await app.inject({
       method: 'GET',
-      url: `/admin/api/cards?owner_agent_id=${ag2Id}`,
+      url: `/console/api/cards?owner_agent_id=${ag2Id}`,
       headers: { authorization: `Bearer ${adminToken}` },
     });
     assert.equal(ag2Own.statusCode, 200);
@@ -416,7 +419,7 @@ describe('MixrAuth 全链路集成测试', () => {
 
     const agentCardsCsv = await app.inject({
       method: 'GET',
-      url: `/admin/api/cards/export?format=csv&agents_only=1&start_at=${todayStart.getTime()}`,
+      url: `/console/api/cards/export?format=csv&agents_only=1&start_at=${todayStart.getTime()}`,
       headers: { authorization: `Bearer ${adminToken}` },
     });
     assert.equal(agentCardsCsv.statusCode, 200);
@@ -431,7 +434,7 @@ describe('MixrAuth 全链路集成测试', () => {
 
     const actBefore = await app.inject({
       method: 'GET',
-      url: `/admin/api/cards?owner_agent_id=${ag1Id}&include_sub=1&time_field=activated&with_stats=1`,
+      url: `/console/api/cards?owner_agent_id=${ag1Id}&include_sub=1&time_field=activated&with_stats=1`,
       headers: { authorization: `Bearer ${adminToken}` },
     });
     assert.equal(actBefore.statusCode, 200);
@@ -439,7 +442,7 @@ describe('MixrAuth 全链路集成测试', () => {
 
     const unactBefore = await app.inject({
       method: 'GET',
-      url: `/admin/api/cards?owner_agent_id=${ag1Id}&include_sub=1&status=unactivated&with_stats=1`,
+      url: `/console/api/cards?owner_agent_id=${ag1Id}&include_sub=1&status=unactivated&with_stats=1`,
       headers: { authorization: `Bearer ${adminToken}` },
     });
     assert.equal(unactBefore.statusCode, 200);
@@ -454,7 +457,7 @@ describe('MixrAuth 全链路集成测试', () => {
 
     const unactAfter = await app.inject({
       method: 'GET',
-      url: `/admin/api/cards?owner_agent_id=${ag1Id}&include_sub=1&status=unactivated&with_stats=1`,
+      url: `/console/api/cards?owner_agent_id=${ag1Id}&include_sub=1&status=unactivated&with_stats=1`,
       headers: { authorization: `Bearer ${adminToken}` },
     });
     assert.equal(unactAfter.statusCode, 200);
@@ -462,7 +465,7 @@ describe('MixrAuth 全链路集成测试', () => {
 
     const todayCreated = await app.inject({
       method: 'GET',
-      url: `/admin/api/cards?owner_agent_id=${ag1Id}&include_sub=1&time_field=created&start_at=${todayStart.getTime()}&with_stats=1`,
+      url: `/console/api/cards?owner_agent_id=${ag1Id}&include_sub=1&time_field=created&start_at=${todayStart.getTime()}&with_stats=1`,
       headers: { authorization: `Bearer ${adminToken}` },
     });
     assert.equal(todayCreated.statusCode, 200);
@@ -470,7 +473,7 @@ describe('MixrAuth 全链路集成测试', () => {
 
     const todayActivated = await app.inject({
       method: 'GET',
-      url: `/admin/api/cards?owner_agent_id=${ag1Id}&include_sub=1&time_field=activated&start_at=${todayStart.getTime()}&with_stats=1`,
+      url: `/console/api/cards?owner_agent_id=${ag1Id}&include_sub=1&time_field=activated&start_at=${todayStart.getTime()}&with_stats=1`,
       headers: { authorization: `Bearer ${adminToken}` },
     });
     assert.equal(todayActivated.statusCode, 200);
@@ -479,10 +482,10 @@ describe('MixrAuth 全链路集成测试', () => {
     assert.equal(todayActivated.json().data.stats.valid_cards, 1);
     assert.equal(todayActivated.json().data.stats.total_amount, 3500);
 
-    // 代理独立端 /agent/api/cards 同样支持激活时间、卡种、指定下级过滤与越权拦截
+    // 代理复用统一 /console/api/cards 同样支持激活时间、卡种、指定下级过滤与越权拦截
     const ag1PortalAct = await app.inject({
       method: 'GET',
-      url: `/agent/api/cards?owner_agent_id=${ag2Id}&time_field=activated&start_at=${todayStart.getTime()}&with_stats=1&card_type=${encodeURIComponent('月卡')}`,
+      url: `/console/api/cards?owner_agent_id=${ag2Id}&time_field=activated&start_at=${todayStart.getTime()}&with_stats=1&card_type=${encodeURIComponent('月卡')}`,
       headers: { authorization: `Bearer ${ag1Token}` },
     });
     assert.equal(ag1PortalAct.statusCode, 200, ag1PortalAct.body);
@@ -492,7 +495,7 @@ describe('MixrAuth 全链路集成测试', () => {
     // 越权校验：二级代理不可查询上级代理的卡密
     const ag2Forbidden = await app.inject({
       method: 'GET',
-      url: `/agent/api/cards?owner_agent_id=${ag1Id}`,
+      url: `/console/api/cards?owner_agent_id=${ag1Id}`,
       headers: { authorization: `Bearer ${ag2Token}` },
     });
     assert.equal(ag2Forbidden.statusCode, 403);
@@ -500,7 +503,7 @@ describe('MixrAuth 全链路集成测试', () => {
     // 管理员直属卡密（owner_agent_id IS NULL）筛选排除代理卡密
     const adminDirect = await app.inject({
       method: 'GET',
-      url: '/admin/api/cards?admin_only=1&with_stats=1',
+      url: '/console/api/cards?admin_only=1&with_stats=1',
       headers: { authorization: `Bearer ${adminToken}` },
     });
     assert.equal(adminDirect.statusCode, 200);
@@ -512,7 +515,7 @@ describe('MixrAuth 全链路集成测试', () => {
     // 创建一个会抛错且扣 5 点的云函数
     const saveFn = await app.inject({
       method: 'POST',
-      url: '/admin/api/apps/demo/functions',
+      url: '/console/api/apps/demo/functions',
       headers: { authorization: `Bearer ${adminToken}` },
       payload: {
         name: 'boom_fn',
@@ -535,7 +538,7 @@ describe('MixrAuth 全链路集成测试', () => {
     // 在线测试拦截 async 函数
     const asyncTest = await app.inject({
       method: 'POST',
-      url: '/admin/api/apps/demo/functions/test',
+      url: '/console/api/apps/demo/functions/test',
       headers: { authorization: `Bearer ${adminToken}` },
       payload: { code: 'async function main() { return 1; }' },
     });
@@ -544,7 +547,7 @@ describe('MixrAuth 全链路集成测试', () => {
     // 在线测试支持 console.log 调试输出与自定义模拟 ctx
     const dbgTest = await app.inject({
       method: 'POST',
-      url: '/admin/api/apps/demo/functions/test',
+      url: '/console/api/apps/demo/functions/test',
       headers: { authorization: `Bearer ${adminToken}` },
       payload: {
         code: `function main(params, ctx) {
@@ -575,7 +578,7 @@ describe('MixrAuth 全链路集成测试', () => {
     // 创建「7天限用1次」的体验日卡
     const ctRes = await app.inject({
       method: 'POST',
-      url: '/admin/api/apps/demo/card-types',
+      url: '/console/api/apps/demo/card-types',
       headers: { authorization: `Bearer ${adminToken}` },
       payload: {
         name: '特惠日卡',
@@ -597,7 +600,7 @@ describe('MixrAuth 全链路集成测试', () => {
     // 批量生成 3 张该卡种卡密
     const genRes = await app.inject({
       method: 'POST',
-      url: '/admin/api/cards/generate',
+      url: '/console/api/cards/generate',
       headers: { authorization: `Bearer ${adminToken}` },
       payload: { app_id: 'demo', card_type_id: ct.id, count: 3 },
     });
@@ -631,7 +634,7 @@ describe('MixrAuth 全链路集成测试', () => {
     // 风控拦截事件列表应记录 card_type_limit
     const riskRes = await app.inject({
       method: 'GET',
-      url: '/admin/api/risk-events?app_id=demo&pageSize=10',
+      url: '/console/api/risk-events?app_id=demo&pageSize=10',
       headers: { authorization: `Bearer ${adminToken}` },
     });
     assert.equal(riskRes.statusCode, 200);
@@ -653,7 +656,7 @@ describe('MixrAuth 全链路集成测试', () => {
     // 7. 将卡种改为「终身限用 1 次」（hwid_use_period_days = 0）并把所有历史记录回拨 1 年 -> 新卡仍被拦截
     const updCt = await app.inject({
       method: 'PUT',
-      url: `/admin/api/card-types/${ct.id}`,
+      url: `/console/api/card-types/${ct.id}`,
       headers: { authorization: `Bearer ${adminToken}` },
       payload: { hwid_use_limit: 1, hwid_use_period_days: 0 },
     });
@@ -662,7 +665,7 @@ describe('MixrAuth 全链路集成测试', () => {
 
     const gen4 = await app.inject({
       method: 'POST',
-      url: '/admin/api/cards/generate',
+      url: '/console/api/cards/generate',
       headers: { authorization: `Bearer ${adminToken}` },
       payload: { app_id: 'demo', card_type_id: ct.id, count: 1 },
     });
@@ -679,7 +682,7 @@ describe('MixrAuth 全链路集成测试', () => {
     // 8. 后台查询该卡种的机器限用记录并单独重置设备 A（不影响设备 B）
     const usesBefore = await app.inject({
       method: 'GET',
-      url: `/admin/api/card-types/${ct.id}/hwid-uses?q=${encodeURIComponent(hwidA)}`,
+      url: `/console/api/card-types/${ct.id}/hwid-uses?q=${encodeURIComponent(hwidA)}`,
       headers: { authorization: `Bearer ${adminToken}` },
     });
     assert.equal(usesBefore.statusCode, 200, usesBefore.body);
@@ -689,7 +692,7 @@ describe('MixrAuth 全链路集成测试', () => {
 
     const resetOne = await app.inject({
       method: 'POST',
-      url: `/admin/api/card-types/${ct.id}/hwid-uses/reset`,
+      url: `/console/api/card-types/${ct.id}/hwid-uses/reset`,
       headers: { authorization: `Bearer ${adminToken}` },
       payload: { hwid: hwidA },
     });
@@ -702,7 +705,7 @@ describe('MixrAuth 全链路集成测试', () => {
 
     const usesAfterOne = await app.inject({
       method: 'GET',
-      url: `/admin/api/card-types/${ct.id}/hwid-uses`,
+      url: `/console/api/card-types/${ct.id}/hwid-uses`,
       headers: { authorization: `Bearer ${adminToken}` },
     });
     assert.equal(usesAfterOne.json().data.total, 2); // hwidA (k4) + hwidB (k2)
@@ -710,7 +713,7 @@ describe('MixrAuth 全链路集成测试', () => {
     // 9. 重置全部机器记录
     const resetAll = await app.inject({
       method: 'POST',
-      url: `/admin/api/card-types/${ct.id}/hwid-uses/reset`,
+      url: `/console/api/card-types/${ct.id}/hwid-uses/reset`,
       headers: { authorization: `Bearer ${adminToken}` },
       payload: {},
     });
@@ -719,12 +722,111 @@ describe('MixrAuth 全链路集成测试', () => {
 
     const usesAfterAll = await app.inject({
       method: 'GET',
-      url: `/admin/api/card-types/${ct.id}/hwid-uses`,
+      url: `/console/api/card-types/${ct.id}/hwid-uses`,
       headers: { authorization: `Bearer ${adminToken}` },
     });
     assert.equal(usesAfterAll.json().data.total, 0);
 
     // 10. 重复调用 migrate() 保持幂等
     migrate();
+  });
+
+  it('10. 统一控制台 RBAC 权限矩阵、自适应看板与跨角色越权拦截', async () => {
+    // 管理员创建只读运营账号 viewer1
+    const mkViewer = await app.inject({
+      method: 'POST',
+      url: '/console/api/admins',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { username: 'viewer1', password: 'ViewerPassword1', role: 'viewer' },
+    });
+    assert.equal(mkViewer.statusCode, 200, mkViewer.body);
+
+    // 跨表重名拦截：不能创建与现有代理同名的管理员，也不能创建与管理员同名的代理
+    const dupAdmin = await app.inject({
+      method: 'POST',
+      url: '/console/api/admins',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { username: 'agent1', password: 'ViewerPassword1', role: 'viewer' },
+    });
+    assert.equal(dupAdmin.statusCode, 400);
+
+    const dupAgent = await app.inject({
+      method: 'POST',
+      url: '/console/api/agents',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { username: 'super', password: 'AgentPassword1' },
+    });
+    assert.equal(dupAgent.statusCode, 400);
+
+    // 只读管理员通过统一入口登录
+    const vLogin = await app.inject({
+      method: 'POST',
+      url: '/console/api/auth/login',
+      payload: { username: 'viewer1', password: 'ViewerPassword1' },
+    });
+    assert.equal(vLogin.statusCode, 200);
+    const viewerToken = vLogin.json().data.token;
+    assert.equal(vLogin.json().data.user.role, 'viewer');
+
+    // viewer 可读看板/设置/代理，但全部写接口返回 403
+    const vDash = await app.inject({ method: 'GET', url: '/console/api/dashboard', headers: { authorization: `Bearer ${viewerToken}` } });
+    assert.equal(vDash.statusCode, 200);
+    assert.equal(vDash.json().data.kind, 'admin');
+
+    const vWriteSet = await app.inject({
+      method: 'PUT',
+      url: '/console/api/settings',
+      headers: { authorization: `Bearer ${viewerToken}` },
+      payload: { brand_name: 'Hacked' },
+    });
+    assert.equal(vWriteSet.statusCode, 403);
+
+    const vGen = await app.inject({
+      method: 'POST',
+      url: '/console/api/cards/generate',
+      headers: { authorization: `Bearer ${viewerToken}` },
+      payload: { app_id: 'demo', count: 1 },
+    });
+    assert.equal(vGen.statusCode, 403);
+
+    // 代理登录并验证：自适应看板 kind=agent、代理树只读、全部平台管理接口返回 403
+    const ag2Login = await app.inject({
+      method: 'POST',
+      url: '/console/api/auth/login',
+      payload: { username: 'agent2', password: 'AgentPassword2' },
+    });
+    const ag2Token = ag2Login.json().data.token;
+
+    const aDash = await app.inject({ method: 'GET', url: '/console/api/dashboard', headers: { authorization: `Bearer ${ag2Token}` } });
+    assert.equal(aDash.statusCode, 200);
+    assert.equal(aDash.json().data.kind, 'agent');
+
+    const aAgents = await app.inject({ method: 'GET', url: '/console/api/agents', headers: { authorization: `Bearer ${ag2Token}` } });
+    assert.equal(aAgents.statusCode, 200);
+    assert.equal(aAgents.json().data.kind, 'agent');
+    assert.equal(aAgents.json().data.self.username, 'agent2');
+
+    for (const url of ['/console/api/settings', '/console/api/apps', '/console/api/admins']) {
+      const denied = await app.inject({ method: 'GET', url, headers: { authorization: `Bearer ${ag2Token}` } });
+      assert.equal(denied.statusCode, 403, `agent must be denied ${url}`);
+    }
+
+    // 未开通 ban 权限的 agent2 执行封禁必须被 403 拒绝
+    const ag2Ban = await app.inject({
+      method: 'POST',
+      url: '/console/api/cards/batch',
+      headers: { authorization: `Bearer ${ag2Token}` },
+      payload: { ids: [1], action: 'ban' },
+    });
+    assert.equal(ag2Ban.statusCode, 403);
+
+    // 未开通 sub_agent 权限的 agent2 不能创建下级代理
+    const ag2MkSub = await app.inject({
+      method: 'POST',
+      url: '/console/api/agents',
+      headers: { authorization: `Bearer ${ag2Token}` },
+      payload: { username: 'agent3_denied', password: 'AgentPassword3' },
+    });
+    assert.equal(ag2MkSub.statusCode, 403);
   });
 });

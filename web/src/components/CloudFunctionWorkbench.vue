@@ -14,7 +14,7 @@ import {
   NCollapseTransition,
 } from 'naive-ui';
 import { Play, Plus, BookOpen, ShieldCheck, Code2, Sparkles, Terminal } from 'lucide-vue-next';
-import { adminApi, HttpError } from '@/lib/http';
+import { consoleApi, HttpError } from '@/service';
 import { notify } from '@/ui/toast';
 import CopyBtn from '@/components/CopyBtn.vue';
 
@@ -283,7 +283,7 @@ async function runTest() {
   testing.value = true;
   debugTab.value = 'output';
   try {
-    const out = await adminApi.post<{
+    const out = await consoleApi.post<{
       result: unknown;
       ms: number;
       logs?: string[];
@@ -327,9 +327,9 @@ async function save() {
   saving.value = true;
   try {
     if (form.id) {
-      await adminApi.put(`/functions/${form.id}`, form);
+      await consoleApi.put(`/functions/${form.id}`, form);
     } else {
-      await adminApi.post(`/apps/${encodeURIComponent(props.appId)}/functions`, form);
+      await consoleApi.post(`/apps/${encodeURIComponent(props.appId)}/functions`, form);
     }
     notify.success('云函数已保存');
     emit('update:show', false);

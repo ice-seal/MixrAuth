@@ -1,10 +1,12 @@
 /**
- * 管理员与代理商鉴权中间件 + 登录 / 验证码 / 个人信息 / 修改密码路由。
+ * 统一控制台鉴权与 RBAC 权限模块（/console/api/auth/*）。
+ * 管理员（admins）与代理商（agents）共用单登录入口、统一 Principal、细粒度 Permission 码与 DataScope。
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { config } from '../../config.js';
 import { one, run } from '../../db/index.js';
+import { getSystemSettings } from '../../db/settings.js';
 import type { AdminRole, AdminRow, AgentCap, AgentRow } from '../../db/types.js';
 import { DUMMY_PASS_HASH, hashPassword, signJwt, verifyJwt, verifyPassword } from '../../crypto/index.js';
 import {
@@ -20,8 +22,64 @@ import { addLog } from '../../core/audit.js';
 import { ApiError, E } from '../../errors.js';
 import { fail, LOGIN_RATE_CONFIG, ok, parseOr400 } from '../shared.js';
 
+export type Permission =
+  | 'dashboard:view'
+  | 'apps:read'
+  | 'apps:write'
+  | 'apps:delete'
+  | 'card_types:read'
+  | 'card_types:write'
+  | 'cards:read'
+  | 'cards:generate'
+  | 'cards:make'
+  | 'cards:freeze'
+  | 'cards:ban'
+  | 'cards:unbind'
+  | 'cards:delete'
+  | 'cards:manage_advanced'
+  | 'agents:read'
+  | 'agents:manage'
+  | 'agents:delete'
+  | 'agents:balance_adjust'
+  | 'agents:transfer'
+  | 'agents:notices:read'
+  | 'agents:notices:write'
+  | 'balance_logs:read'
+  | 'sessions:read'
+  | 'sessions:kick'
+  | 'cloud:read'
+  | 'cloud:write'
+  | 'functions:write'
+  | 'security:read'
+  | 'security:write'
+  | 'admins:manage'
+  | 'settings:read'
+  | 'settings:write';
+
+export interface ConsoleScope {
+  type: 'all' | 'subtree';
+  agentId?: number;
+  agentPath?: string;
+  level?: number;
+  maxSubAgents?: number;
+}
+
+export interface ConsolePrincipal {
+  kind: 'admin' | 'agent';
+  id: number;
+  username: string;
+  nickname: string;
+  role: AdminRole | 'agent';
+  permissions: Permission[];
+  permSet: Set<Permission>;
+  scope: ConsoleScope;
+  admin?: AdminRow;
+  agent?: AgentRow & { capSet: Set<AgentCap> };
+}
+
 declare module 'fastify' {
   interface FastifyRequest {
+    principal?: ConsolePrincipal;
     admin?: AdminRow;
     agent?: AgentRow & { capSet: Set<AgentCap> };
   }
@@ -44,48 +102,176 @@ export function parseAgentCaps(raw: string): Set<AgentCap> {
   return new Set();
 }
 
-export function requireAdmin(roles?: AdminRole[]) {
-  return async (req: FastifyRequest, reply: FastifyReply) => {
-    const token = bearerToken(req);
-    if (!token) return fail(reply, E.NOT_LOGGED_IN, '请先登录管理后台', 401);
-    const claims = verifyJwt(token);
-    if (!claims || claims.kind !== 'admin') return fail(reply, E.NOT_LOGGED_IN, '登录已失效，请重新登录', 401);
-    const admin = one<AdminRow>('SELECT * FROM admins WHERE id = ?', claims.uid);
-    if (!admin) return fail(reply, E.NOT_LOGGED_IN, '账号不存在或已被删除', 401);
-    if (admin.pass_changed_at && claims.iat * 1000 < admin.pass_changed_at - 1000) {
-      return fail(reply, E.NOT_LOGGED_IN, '密码已修改，请重新登录', 401);
-    }
-    if (roles && !roles.includes(admin.role)) {
-      return fail(reply, 403, '当前角色无权限执行此操作', 403);
-    }
-    req.admin = admin;
+const VIEWER_PERMS: Permission[] = [
+  'dashboard:view',
+  'apps:read',
+  'card_types:read',
+  'cards:read',
+  'agents:read',
+  'agents:notices:read',
+  'balance_logs:read',
+  'sessions:read',
+  'cloud:read',
+  'security:read',
+  'settings:read',
+];
+
+const ADMIN_WRITE_PERMS: Permission[] = [
+  ...VIEWER_PERMS,
+  'apps:write',
+  'card_types:write',
+  'cards:generate',
+  'cards:freeze',
+  'cards:ban',
+  'cards:unbind',
+  'cards:delete',
+  'cards:manage_advanced',
+  'agents:manage',
+  'agents:delete',
+  'agents:balance_adjust',
+  'agents:notices:write',
+  'sessions:kick',
+  'cloud:write',
+  'security:write',
+];
+
+const SUPER_ADMIN_PERMS: Permission[] = [
+  ...ADMIN_WRITE_PERMS,
+  'apps:delete',
+  'functions:write',
+  'admins:manage',
+  'settings:write',
+];
+
+export function computeAdminPermissions(role: AdminRole): Permission[] {
+  if (role === 'super_admin') return [...SUPER_ADMIN_PERMS];
+  if (role === 'admin') return [...ADMIN_WRITE_PERMS];
+  return [...VIEWER_PERMS];
+}
+
+export function computeAgentPermissions(caps: Set<AgentCap>): Permission[] {
+  const perms: Permission[] = [
+    'dashboard:view',
+    'card_types:read',
+    'cards:read',
+    'cards:make',
+    'agents:read',
+    'balance_logs:read',
+  ];
+  if (caps.has('freeze')) perms.push('cards:freeze');
+  if (caps.has('ban')) perms.push('cards:ban');
+  if (caps.has('unbind')) perms.push('cards:unbind');
+  if (caps.has('delete_unused')) perms.push('cards:delete');
+  if (caps.has('online')) perms.push('sessions:read', 'sessions:kick');
+  if (caps.has('sub_agent')) perms.push('agents:manage', 'agents:transfer');
+  return perms;
+}
+
+export function buildAdminPrincipal(admin: AdminRow): ConsolePrincipal {
+  const permissions = computeAdminPermissions(admin.role);
+  return {
+    kind: 'admin',
+    id: admin.id,
+    username: admin.username,
+    nickname: admin.username,
+    role: admin.role,
+    permissions,
+    permSet: new Set(permissions),
+    scope: { type: 'all' },
+    admin,
   };
 }
 
-export function requireAgent(requiredCap?: AgentCap) {
+export function buildAgentPrincipal(agent: AgentRow): ConsolePrincipal {
+  const capSet = parseAgentCaps(agent.caps);
+  const permissions = computeAgentPermissions(capSet);
+  return {
+    kind: 'agent',
+    id: agent.id,
+    username: agent.username,
+    nickname: agent.nickname || agent.username,
+    role: 'agent',
+    permissions,
+    permSet: new Set(permissions),
+    scope: {
+      type: 'subtree',
+      agentId: agent.id,
+      agentPath: agent.path,
+      level: agent.level,
+      maxSubAgents: agent.max_sub_agents,
+    },
+    agent: { ...agent, capSet },
+  };
+}
+
+export function principalToPublic(p: ConsolePrincipal) {
+  return {
+    id: p.id,
+    kind: p.kind,
+    username: p.username,
+    nickname: p.nickname,
+    role: p.role,
+    permissions: p.permissions,
+    scope: p.scope,
+    last_login_at: p.admin?.last_login_at ?? p.agent?.last_login_at ?? null,
+    agent_profile: p.agent
+      ? {
+          balance: p.agent.balance,
+          level: p.agent.level,
+          max_sub_agents: p.agent.max_sub_agents,
+          expire_at: p.agent.expire_at,
+          caps: [...p.agent.capSet],
+        }
+      : undefined,
+    brand_name: getSystemSettings().brand_name,
+  };
+}
+
+/**
+ * 统一控制台鉴权守卫：校验 Bearer JWT、账号实时状态以及细粒度权限码。
+ */
+export function requireConsole(required?: Permission | Permission[]) {
+  const reqList = required ? (Array.isArray(required) ? required : [required]) : [];
   return async (req: FastifyRequest, reply: FastifyReply) => {
     const token = bearerToken(req);
-    if (!token) return fail(reply, E.NOT_LOGGED_IN, '请先登录代理后台', 401);
+    if (!token) return fail(reply, E.NOT_LOGGED_IN, '请先登录控制台', 401);
     const claims = verifyJwt(token);
-    if (!claims || claims.kind !== 'agent') return fail(reply, E.NOT_LOGGED_IN, '登录已失效，请重新登录', 401);
-    const agent = one<AgentRow>('SELECT * FROM agents WHERE id = ?', claims.uid);
-    if (!agent || agent.status === 'deleted') return fail(reply, E.NOT_LOGGED_IN, '代理账号不存在', 401);
-    if (agent.status === 'frozen') return fail(reply, E.FROZEN, '代理账号已被冻结', 403);
-    if (agent.expire_at && agent.expire_at <= Date.now()) return fail(reply, E.CARD_EXPIRED, '代理账号已到期', 403);
-    if (agent.pass_changed_at && claims.iat * 1000 < agent.pass_changed_at - 1000) {
-      return fail(reply, E.NOT_LOGGED_IN, '密码已修改，请重新登录', 401);
+    if (!claims || (claims.kind !== 'admin' && claims.kind !== 'agent')) {
+      return fail(reply, E.NOT_LOGGED_IN, '登录已失效，请重新登录', 401);
     }
-    const capSet = parseAgentCaps(agent.caps);
-    if (requiredCap && !capSet.has(requiredCap)) {
-      return fail(reply, 403, '当前代理未开通此权限', 403);
+
+    let principal: ConsolePrincipal;
+    if (claims.kind === 'admin') {
+      const admin = one<AdminRow>('SELECT * FROM admins WHERE id = ?', claims.uid);
+      if (!admin) return fail(reply, E.NOT_LOGGED_IN, '账号不存在或已被删除', 401);
+      if (admin.pass_changed_at && claims.iat * 1000 < admin.pass_changed_at - 1000) {
+        return fail(reply, E.NOT_LOGGED_IN, '密码已修改，请重新登录', 401);
+      }
+      principal = buildAdminPrincipal(admin);
+      req.admin = admin;
+    } else {
+      const agent = one<AgentRow>('SELECT * FROM agents WHERE id = ?', claims.uid);
+      if (!agent || agent.status === 'deleted') return fail(reply, E.NOT_LOGGED_IN, '代理账号不存在', 401);
+      if (agent.status === 'frozen') return fail(reply, E.FROZEN, '代理账号已被冻结', 403);
+      if (agent.expire_at && agent.expire_at <= Date.now()) return fail(reply, E.CARD_EXPIRED, '代理账号已到期', 403);
+      if (agent.pass_changed_at && claims.iat * 1000 < agent.pass_changed_at - 1000) {
+        return fail(reply, E.NOT_LOGGED_IN, '密码已修改，请重新登录', 401);
+      }
+      principal = buildAgentPrincipal(agent);
+      req.agent = principal.agent;
     }
-    req.agent = { ...agent, capSet };
+
+    if (reqList.length > 0 && !reqList.every((p) => principal.permSet.has(p))) {
+      return fail(reply, 403, '当前账号无权限执行此操作', 403);
+    }
+    req.principal = principal;
   };
 }
 
 const loginSchema = z.object({
   username: z.string().trim().min(1, '请输入用户名').max(64),
   password: z.string().min(1, '请输入密码').max(128),
+  account_type: z.enum(['auto', 'admin', 'agent']).optional(),
   captcha_id: z.string().optional(),
   captcha_code: z.string().optional(),
 });
@@ -96,126 +282,98 @@ const changePasswordSchema = z.object({
 });
 
 export function registerAuthRoutes(app: FastifyInstance): void {
-  // ---------- 管理员认证 ----------
-  app.get('/admin/api/captcha', async (_req, reply) => ok(reply, captchaInfo()));
+  app.get('/console/api/auth/captcha', async (_req, reply) => ok(reply, captchaInfo()));
 
-  app.post('/admin/api/login', { config: LOGIN_RATE_CONFIG(config.rateLoginPerMin) }, async (req, reply) => {
+  app.post('/console/api/auth/login', { config: LOGIN_RATE_CONFIG(config.rateLoginPerMin) }, async (req, reply) => {
     const body = parseOr400(loginSchema, req.body);
     const ip = req.ip;
-    if (loginThrottled('admin', ip, body.username)) {
+    const mode = body.account_type ?? 'auto';
+
+    if (loginThrottled('console', ip, body.username)) {
       return fail(reply, E.RATE_LIMIT, '密码错误次数过多，请 15 分钟后再试', 429);
     }
-    const capErr = checkLoginCaptcha('admin', ip, body.username, body.captcha_id, body.captcha_code);
+    const capErr = checkLoginCaptcha('console', ip, body.username, body.captcha_id, body.captcha_code);
     if (capErr) {
       return fail(reply, E.BAD_REQUEST, capErr, 400, { captcha_required: true });
     }
-    const admin = one<AdminRow>('SELECT * FROM admins WHERE username = ?', body.username);
-    const valid = verifyPassword(body.password, admin?.pass_hash ?? DUMMY_PASS_HASH) && !!admin;
-    if (!valid) {
-      recordLoginFail('admin', ip, body.username);
-      addLog('admin_login_fail', { ip, detail: { username: body.username }, operator: { type: 'system', name: body.username } });
-      return fail(reply, E.BAD_REQUEST, '用户名或密码错误', 401, {
-        captcha_required: captchaRequired('admin', ip, body.username),
+
+    const admin = mode !== 'agent' ? one<AdminRow>('SELECT * FROM admins WHERE username = ?', body.username) : undefined;
+    const agent =
+      mode !== 'admin'
+        ? one<AgentRow>("SELECT * FROM agents WHERE username = ? AND status != 'deleted'", body.username)
+        : undefined;
+
+    const adminOk = verifyPassword(body.password, admin?.pass_hash ?? DUMMY_PASS_HASH) && !!admin;
+    const agentOk = verifyPassword(body.password, agent?.pass_hash ?? DUMMY_PASS_HASH) && !!agent;
+
+    if (adminOk && agentOk) {
+      return fail(reply, E.BAD_REQUEST, '检测到同名管理员与代理账号，请选择登录身份', 409, {
+        ambiguous_account: true,
       });
     }
-    clearLoginFail('admin', ip, body.username);
-    rememberGoodIp('admin', ip, body.username);
-    const now = Date.now();
-    run('UPDATE admins SET last_login_at = ? WHERE id = ?', now, admin.id);
-    const token = signJwt({ kind: 'admin', uid: admin.id, username: admin.username, role: admin.role });
-    addLog('admin_login', { ip, operator: { type: 'admin', id: admin.id, name: admin.username } });
-    return ok(reply, {
-      token,
-      admin: { id: admin.id, username: admin.username, role: admin.role, last_login_at: now },
-    });
-  });
 
-  app.get('/admin/api/me', { preHandler: requireAdmin() }, async (req, reply) => {
-    const a = req.admin!;
-    return ok(reply, { id: a.id, username: a.username, role: a.role, last_login_at: a.last_login_at });
-  });
-
-  app.post('/admin/api/password', { preHandler: requireAdmin() }, async (req, reply) => {
-    const body = parseOr400(changePasswordSchema, req.body);
-    const a = req.admin!;
-    if (!verifyPassword(body.old_password, a.pass_hash)) {
-      throw new ApiError(E.BAD_REQUEST, '原密码不正确');
-    }
-    const now = Date.now();
-    run('UPDATE admins SET pass_hash = ?, pass_changed_at = ? WHERE id = ?', hashPassword(body.new_password), now, a.id);
-    addLog('admin_change_password', { ip: req.ip, operator: { type: 'admin', id: a.id, name: a.username } });
-    return ok(reply, { changed: true });
-  });
-
-  // ---------- 代理认证 ----------
-  app.get('/agent/api/captcha', async (_req, reply) => ok(reply, captchaInfo()));
-
-  app.post('/agent/api/login', { config: LOGIN_RATE_CONFIG(config.rateLoginPerMin) }, async (req, reply) => {
-    const body = parseOr400(loginSchema, req.body);
-    const ip = req.ip;
-    if (loginThrottled('agent', ip, body.username)) {
-      return fail(reply, E.RATE_LIMIT, '密码错误次数过多，请 15 分钟后再试', 429);
-    }
-    const capErr = checkLoginCaptcha('agent', ip, body.username, body.captcha_id, body.captcha_code);
-    if (capErr) {
-      return fail(reply, E.BAD_REQUEST, capErr, 400, { captcha_required: true });
-    }
-    const agent = one<AgentRow>("SELECT * FROM agents WHERE username = ? AND status != 'deleted'", body.username);
-    const valid = verifyPassword(body.password, agent?.pass_hash ?? DUMMY_PASS_HASH) && !!agent;
-    if (!valid) {
-      recordLoginFail('agent', ip, body.username);
-      return fail(reply, E.BAD_REQUEST, '用户名或密码错误', 401, {
-        captcha_required: captchaRequired('agent', ip, body.username),
+    if (adminOk && admin) {
+      clearLoginFail('console', ip, body.username);
+      rememberGoodIp('console', ip, body.username);
+      const now = Date.now();
+      run('UPDATE admins SET last_login_at = ? WHERE id = ?', now, admin.id);
+      const updated = { ...admin, last_login_at: now };
+      const principal = buildAdminPrincipal(updated);
+      const token = signJwt({ kind: 'admin', uid: admin.id, username: admin.username, role: admin.role });
+      addLog('admin_login', { ip, operator: { type: 'admin', id: admin.id, name: admin.username } });
+      return ok(reply, {
+        token,
+        user: principalToPublic(principal),
       });
     }
-    if (agent.status === 'frozen') return fail(reply, E.FROZEN, '代理账号已被冻结', 403);
-    if (agent.expire_at && agent.expire_at <= Date.now()) return fail(reply, E.CARD_EXPIRED, '代理账号已到期', 403);
 
-    clearLoginFail('agent', ip, body.username);
-    rememberGoodIp('agent', ip, body.username);
-    const now = Date.now();
-    run('UPDATE agents SET last_login_at = ?, last_ip = ? WHERE id = ?', now, ip, agent.id);
-    const token = signJwt({ kind: 'agent', uid: agent.id, username: agent.username });
-    addLog('agent_login', { ip, operator: { type: 'agent', id: agent.id, name: agent.username } });
-    return ok(reply, {
-      token,
-      agent: {
-        id: agent.id,
-        username: agent.username,
-        nickname: agent.nickname,
-        level: agent.level,
-        balance: agent.balance,
-        max_sub_agents: agent.max_sub_agents,
-        expire_at: agent.expire_at,
-        caps: [...parseAgentCaps(agent.caps)],
-      },
-    });
-  });
-
-  app.get('/agent/api/me', { preHandler: requireAgent() }, async (req, reply) => {
-    const ag = req.agent!;
-    return ok(reply, {
-      id: ag.id,
-      username: ag.username,
-      nickname: ag.nickname,
-      level: ag.level,
-      balance: ag.balance,
-      max_sub_agents: ag.max_sub_agents,
-      expire_at: ag.expire_at,
-      caps: [...ag.capSet],
-      last_login_at: ag.last_login_at,
-    });
-  });
-
-  app.post('/agent/api/password', { preHandler: requireAgent() }, async (req, reply) => {
-    const body = parseOr400(changePasswordSchema, req.body);
-    const ag = req.agent!;
-    if (!verifyPassword(body.old_password, ag.pass_hash)) {
-      throw new ApiError(E.BAD_REQUEST, '原密码不正确');
+    if (agentOk && agent) {
+      if (agent.status === 'frozen') return fail(reply, E.FROZEN, '代理账号已被冻结', 403);
+      if (agent.expire_at && agent.expire_at <= Date.now()) return fail(reply, E.CARD_EXPIRED, '代理账号已到期', 403);
+      clearLoginFail('console', ip, body.username);
+      rememberGoodIp('console', ip, body.username);
+      const now = Date.now();
+      run('UPDATE agents SET last_login_at = ?, last_ip = ? WHERE id = ?', now, ip, agent.id);
+      const updated = { ...agent, last_login_at: now, last_ip: ip };
+      const principal = buildAgentPrincipal(updated);
+      const token = signJwt({ kind: 'agent', uid: agent.id, username: agent.username });
+      addLog('agent_login', { ip, operator: { type: 'agent', id: agent.id, name: agent.username } });
+      return ok(reply, {
+        token,
+        user: principalToPublic(principal),
+      });
     }
+
+    recordLoginFail('console', ip, body.username);
+    addLog('console_login_fail', { ip, detail: { username: body.username }, operator: { type: 'system', name: body.username } });
+    return fail(reply, E.BAD_REQUEST, '用户名或密码错误', 401, {
+      captcha_required: captchaRequired('console', ip, body.username),
+    });
+  });
+
+  app.get('/console/api/auth/me', { preHandler: requireConsole() }, async (req, reply) => {
+    return ok(reply, principalToPublic(req.principal!));
+  });
+
+  app.post('/console/api/auth/password', { preHandler: requireConsole() }, async (req, reply) => {
+    const body = parseOr400(changePasswordSchema, req.body);
+    const p = req.principal!;
     const now = Date.now();
-    run('UPDATE agents SET pass_hash = ?, pass_changed_at = ? WHERE id = ?', hashPassword(body.new_password), now, ag.id);
-    addLog('agent_change_password', { ip: req.ip, operator: { type: 'agent', id: ag.id, name: ag.username } });
+    if (p.kind === 'admin') {
+      const a = p.admin!;
+      if (!verifyPassword(body.old_password, a.pass_hash)) {
+        throw new ApiError(E.BAD_REQUEST, '原密码不正确');
+      }
+      run('UPDATE admins SET pass_hash = ?, pass_changed_at = ? WHERE id = ?', hashPassword(body.new_password), now, a.id);
+      addLog('admin_change_password', { ip: req.ip, operator: { type: 'admin', id: a.id, name: a.username } });
+    } else {
+      const ag = p.agent!;
+      if (!verifyPassword(body.old_password, ag.pass_hash)) {
+        throw new ApiError(E.BAD_REQUEST, '原密码不正确');
+      }
+      run('UPDATE agents SET pass_hash = ?, pass_changed_at = ? WHERE id = ?', hashPassword(body.new_password), now, ag.id);
+      addLog('agent_change_password', { ip: req.ip, operator: { type: 'agent', id: ag.id, name: ag.username } });
+    }
     return ok(reply, { changed: true });
   });
 }

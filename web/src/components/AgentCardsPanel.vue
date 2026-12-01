@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, h, onMounted, ref, watch } from 'vue';
+import type { DataTableColumns } from 'naive-ui'
+import { RotateCcw, Search } from 'lucide-vue-next'
 import {
   NButton,
   NDataTable,
@@ -12,67 +13,61 @@ import {
   NRadioGroup,
   NSelect,
   NTag,
-  type DataTableColumns,
-} from 'naive-ui';
-import { RotateCcw, Search } from 'lucide-vue-next';
-import { adminApi, agentApi } from '@/lib/http';
-import { fmtDuration, fmtTime, fmtYuan } from '@/lib/format';
-import { CARD_STATUS_TAG } from '@/theme/yingqing';
-import { useAppStore } from '@/stores/app';
-import { notify } from '@/ui/toast';
-import CopyBtn from '@/components/CopyBtn.vue';
+} from 'naive-ui'
+import CopyBtn from '@/components/CopyBtn.vue'
+import { fmtDuration, fmtTime, fmtYuan } from '@/lib/format'
+import { consoleApi } from '@/service'
+import { useAppStore, useAuthStore } from '@/store'
+import { CARD_STATUS_TAG } from '@/theme/yingqing'
+import { notify } from '@/ui/toast'
 
 interface CardTypeSalesRow {
-  app_id: string;
-  card_type: string;
-  cards: number;
-  active: number;
-  unused: number;
-  amount: number;
+  app_id: string
+  card_type: string
+  cards: number
+  active: number
+  unused: number
+  amount: number
 }
 
 interface CardSalesStats {
-  total_cards: number;
-  active_cards: number;
-  valid_cards: number;
-  unused_cards: number;
-  activation_rate: number;
-  total_amount: number;
-  by_card_type: CardTypeSalesRow[];
+  total_cards: number
+  active_cards: number
+  valid_cards: number
+  unused_cards: number
+  activation_rate: number
+  total_amount: number
+  by_card_type: CardTypeSalesRow[]
 }
 
-type TimePreset = 'all' | 'today' | '7d' | '30d' | 'month' | 'custom';
-type ActivationState = 'all' | 'activated' | 'unactivated';
+type TimePreset = 'all' | 'today' | '7d' | '30d' | 'month' | 'custom'
+type ActivationState = 'all' | 'activated' | 'unactivated'
 
 const props = withDefaults(
   defineProps<{
-    portal?: 'admin' | 'agent';
-    adminOnly?: boolean;
-    agentId?: number;
-    agentName?: string;
-    hasSub?: boolean;
-    cardTypes?: Array<{ id?: number; card_type_id?: number; app_id: string; name: string }>;
+    adminOnly?: boolean
+    agentId?: number
+    agentName?: string
+    hasSub?: boolean
+    cardTypes?: Array<{ id?: number, card_type_id?: number, app_id: string, name: string }>
   }>(),
   {
-    portal: 'admin',
     adminOnly: false,
   },
-);
+)
 
 const emit = defineEmits<{
-  'select-agent': [agentId: number];
-  'cards-changed': [];
-}>();
+  'select-agent': [agentId: number]
+  'cards-changed': []
+}>()
 
-const store = useAppStore();
-const isAgentPortal = computed(() => props.portal === 'agent');
-const api = computed(() => (isAgentPortal.value ? agentApi : adminApi));
-const agentCaps = computed(() => new Set(store.agent?.caps ?? []));
+const appStore = useAppStore()
+const authStore = useAuthStore()
 
-const loading = ref(false);
-const cards = ref<any[]>([]);
-const total = ref(0);
-const page = ref(1);
+const loading = ref(false)
+const cards = ref<any[]>([])
+const total = ref(0)
+const page = ref(1)
 const stats = ref<CardSalesStats>({
   total_cards: 0,
   active_cards: 0,
@@ -81,246 +76,263 @@ const stats = ref<CardSalesStats>({
   activation_rate: 0,
   total_amount: 0,
   by_card_type: [],
-});
+})
 
-const scope = ref<'mine' | 'subtree'>('mine');
-const timePreset = ref<TimePreset>('all');
-const customRange = ref<[number, number] | null>(null);
-const activationState = ref<ActivationState>('all');
-const selectedAppId = ref('');
-const selectedCardType = ref('');
-const query = ref('');
+const scope = ref<'mine' | 'subtree'>('mine')
+const timePreset = ref<TimePreset>('all')
+const customRange = ref<[number, number] | null>(null)
+const activationState = ref<ActivationState>('all')
+const selectedAppId = ref('')
+const selectedCardType = ref('')
+const query = ref('')
 
 const activationStateOptions = [
   { label: '全部状态', value: 'all' },
   { label: '已激活', value: 'activated' },
   { label: '未激活', value: 'unactivated' },
-];
+]
 
 const distinctAgentApps = computed(() => {
-  const m = new Map<string, string>();
+  const set = new Set<string>()
   for (const ct of props.cardTypes ?? []) {
-    if (ct.app_id) m.set(ct.app_id, ct.app_id);
+    if (ct.app_id)
+      set.add(ct.app_id)
   }
   for (const item of stats.value.by_card_type) {
-    if (item.app_id) m.set(item.app_id, item.app_id);
+    if (item.app_id)
+      set.add(item.app_id)
   }
-  return [...m.keys()];
-});
+  return [...set]
+})
 
-const showAppCol = computed(() => (isAgentPortal.value ? distinctAgentApps.value.length > 1 : store.apps.length > 1));
+const showAppCol = computed(() => (authStore.isAgent ? distinctAgentApps.value.length > 1 : appStore.apps.length > 1))
 
 const appOptions = computed(() => {
-  if (isAgentPortal.value) {
+  if (authStore.isAgent) {
     return [
       { label: '全部应用', value: '' },
-      ...distinctAgentApps.value.map((id) => ({ label: id, value: id })),
-    ];
+      ...distinctAgentApps.value.map(id => ({ label: id, value: id })),
+    ]
   }
   return [
     { label: '全部应用', value: '' },
-    ...store.apps.map((a) => ({ label: a.name || a.app_id, value: a.app_id })),
-  ];
-});
+    ...appStore.apps.map(a => ({ label: a.name || a.app_id, value: a.app_id })),
+  ]
+})
 
 const cardTypeOptions = computed(() => {
-  const names = new Set<string>();
+  const names = new Set<string>()
   for (const ct of props.cardTypes ?? []) {
-    if (!selectedAppId.value || ct.app_id === selectedAppId.value) {
-      names.add(ct.name);
-    }
+    if (!selectedAppId.value || ct.app_id === selectedAppId.value)
+      names.add(ct.name)
   }
   for (const item of stats.value.by_card_type) {
-    if (!selectedAppId.value || item.app_id === selectedAppId.value) {
-      names.add(item.card_type);
-    }
+    if (!selectedAppId.value || item.app_id === selectedAppId.value)
+      names.add(item.card_type)
   }
   return [
     { label: '全部卡类型', value: '' },
-    ...[...names].map((name) => ({ label: name, value: name })),
-  ];
-});
+    ...[...names].map(name => ({ label: name, value: name })),
+  ]
+})
 
-const showScopeToggle = computed(() => !props.adminOnly && Boolean(props.hasSub) && (isAgentPortal.value || props.agentId !== undefined));
-const showCost = computed(() => !props.adminOnly);
+const showScopeToggle = computed(() => !props.adminOnly && Boolean(props.hasSub) && (authStore.isAgent || props.agentId !== undefined))
+const showCost = computed(() => !props.adminOnly)
 const showOwnerCol = computed(() => {
-  if (props.adminOnly) return false;
-  if (isAgentPortal.value) return scope.value === 'subtree' && Boolean(props.hasSub);
-  return props.agentId === undefined || (scope.value === 'subtree' && Boolean(props.hasSub));
-});
+  if (props.adminOnly)
+    return false
+  if (authStore.isAgent)
+    return scope.value === 'subtree' && Boolean(props.hasSub)
+  return props.agentId === undefined || (scope.value === 'subtree' && Boolean(props.hasSub))
+})
 
-const hasAnyRowAction = computed(() => {
-  if (!isAgentPortal.value) return true;
-  return (
-    agentCaps.value.has('freeze') ||
-    agentCaps.value.has('ban') ||
-    agentCaps.value.has('unbind') ||
-    agentCaps.value.has('delete_unused')
-  );
-});
+const allowFreeze = computed(() => authStore.hasPerm('cards:freeze'))
+const allowBan = computed(() => authStore.hasPerm('cards:ban'))
+const allowUnbind = computed(() => authStore.hasPerm('cards:unbind'))
+const allowDelete = computed(() => authStore.hasPerm('cards:delete'))
+
+const hasAnyRowAction = computed(() => allowFreeze.value || allowBan.value || allowUnbind.value || allowDelete.value)
 
 const tableScrollX = computed(
   () =>
-    540 +
-    (showAppCol.value ? 72 : 0) +
-    (showCost.value ? 74 : 0) +
-    (showOwnerCol.value ? 78 : 0) +
-    (hasAnyRowAction.value ? 136 : 0),
-);
+    540
+    + (showAppCol.value ? 72 : 0)
+    + (showCost.value ? 74 : 0)
+    + (showOwnerCol.value ? 78 : 0)
+    + (hasAnyRowAction.value ? 136 : 0),
+)
 
 const hasActiveFilters = computed(
   () =>
-    timePreset.value !== 'all' ||
-    activationState.value !== 'all' ||
-    Boolean(selectedAppId.value) ||
-    Boolean(selectedCardType.value) ||
-    Boolean(query.value.trim()),
-);
+    timePreset.value !== 'all'
+    || activationState.value !== 'all'
+    || Boolean(selectedAppId.value)
+    || Boolean(selectedCardType.value)
+    || Boolean(query.value.trim()),
+)
 
 function startOfDay(ts: number): number {
-  const d = new Date(ts);
-  d.setHours(0, 0, 0, 0);
-  return d.getTime();
+  const d = new Date(ts)
+  d.setHours(0, 0, 0, 0)
+  return d.getTime()
 }
 
 function endOfDay(ts: number): number {
-  return startOfDay(ts) + 86400_000 - 1;
+  return startOfDay(ts) + 86400_000 - 1
 }
 
 function computePresetRange(preset: Exclude<TimePreset, 'all' | 'custom'>): [number, number] {
-  const now = Date.now();
-  const today0 = startOfDay(now);
-  const todayEnd = endOfDay(now);
-  if (preset === 'today') return [today0, todayEnd];
-  if (preset === '7d') return [today0 - 6 * 86400_000, todayEnd];
-  if (preset === '30d') return [today0 - 29 * 86400_000, todayEnd];
-  const d = new Date(today0);
-  d.setDate(1);
-  return [d.getTime(), todayEnd];
+  const now = Date.now()
+  const today0 = startOfDay(now)
+  const todayEnd = endOfDay(now)
+  if (preset === 'today')
+    return [today0, todayEnd]
+  if (preset === '7d')
+    return [today0 - 6 * 86400_000, todayEnd]
+  if (preset === '30d')
+    return [today0 - 29 * 86400_000, todayEnd]
+  const d = new Date(today0)
+  d.setDate(1)
+  return [d.getTime(), todayEnd]
 }
 
-function resolveTimeBounds(): { start_at?: number; end_at?: number } {
-  if (timePreset.value === 'all' || !customRange.value) return {};
-  const [s, e] = customRange.value;
-  return { start_at: Math.min(s, e), end_at: Math.max(s, e) };
+function resolveTimeBounds(): { start_at?: number, end_at?: number } {
+  if (timePreset.value === 'all' || !customRange.value)
+    return {}
+  const [s, e] = customRange.value
+  return { start_at: Math.min(s, e), end_at: Math.max(s, e) }
 }
 
 function buildQueryParams(forExport = false): URLSearchParams {
-  const qs = new URLSearchParams();
+  const qs = new URLSearchParams()
 
-  if (isAgentPortal.value) {
-    const myId = store.agent?.id;
+  if (authStore.isAgent) {
+    const myId = authStore.userInfo?.id
     if (props.agentId !== undefined && props.agentId !== myId) {
-      qs.set('owner_agent_id', String(props.agentId));
-      if (scope.value === 'subtree' && props.hasSub) qs.set('include_sub', '1');
-    } else {
-      qs.set('scope', scope.value === 'subtree' && props.hasSub ? 'subtree' : 'mine');
+      qs.set('owner_agent_id', String(props.agentId))
+      if (scope.value === 'subtree' && props.hasSub)
+        qs.set('include_sub', '1')
     }
-  } else if (props.adminOnly) {
-    qs.set('admin_only', '1');
-  } else if (props.agentId !== undefined) {
-    qs.set('owner_agent_id', String(props.agentId));
-    if (scope.value === 'subtree' && props.hasSub) qs.set('include_sub', '1');
-  } else {
-    qs.set('agents_only', '1');
+    else {
+      qs.set('scope', scope.value === 'subtree' && props.hasSub ? 'subtree' : 'mine')
+    }
+  }
+  else if (props.adminOnly) {
+    qs.set('admin_only', '1')
+  }
+  else if (props.agentId !== undefined) {
+    qs.set('owner_agent_id', String(props.agentId))
+    if (scope.value === 'subtree' && props.hasSub)
+      qs.set('include_sub', '1')
+  }
+  else {
+    qs.set('agents_only', '1')
   }
 
-  // 「已激活」按激活时间筛（含已到期卡）；「全部 / 未激活」按制卡时间筛
   if (activationState.value === 'activated') {
-    qs.set('time_field', 'activated');
-  } else {
-    qs.set('time_field', 'created');
-    if (activationState.value === 'unactivated') {
-      qs.set('status', 'unactivated');
-    }
+    qs.set('time_field', 'activated')
+  }
+  else {
+    qs.set('time_field', 'created')
+    if (activationState.value === 'unactivated')
+      qs.set('status', 'unactivated')
   }
 
-  const { start_at, end_at } = resolveTimeBounds();
-  if (start_at !== undefined) qs.set('start_at', String(start_at));
-  if (end_at !== undefined) qs.set('end_at', String(end_at));
-  if (selectedAppId.value) qs.set('app_id', selectedAppId.value);
-  if (selectedCardType.value) qs.set('card_type', selectedCardType.value);
-  if (query.value.trim()) qs.set('q', query.value.trim());
+  const { start_at, end_at } = resolveTimeBounds()
+  if (start_at !== undefined)
+    qs.set('start_at', String(start_at))
+  if (end_at !== undefined)
+    qs.set('end_at', String(end_at))
+  if (selectedAppId.value)
+    qs.set('app_id', selectedAppId.value)
+  if (selectedCardType.value)
+    qs.set('card_type', selectedCardType.value)
+  if (query.value.trim())
+    qs.set('q', query.value.trim())
   if (!forExport) {
-    qs.set('page', String(page.value));
-    qs.set('pageSize', '20');
-    qs.set('with_stats', '1');
+    qs.set('page', String(page.value))
+    qs.set('pageSize', '20')
+    qs.set('with_stats', '1')
   }
-  return qs;
+  return qs
 }
 
 async function loadCards() {
-  loading.value = true;
+  loading.value = true
   try {
-    const r = await api.value.get<{ total: number; items: any[]; stats?: CardSalesStats }>(
+    const r = await consoleApi.get<{ total: number, items: any[], stats?: CardSalesStats }>(
       `/cards?${buildQueryParams(false)}`,
-    );
-    cards.value = r.items;
-    total.value = r.total;
-    if (r.stats) {
-      stats.value = r.stats;
-    }
-  } catch (e: any) {
-    notify.error(e.message);
-  } finally {
-    loading.value = false;
+    )
+    cards.value = r.items
+    total.value = r.total
+    if (r.stats)
+      stats.value = r.stats
+  }
+  catch (e: any) {
+    notify.error(e.message)
+  }
+  finally {
+    loading.value = false
   }
 }
 
 function reloadFromFirstPage() {
-  page.value = 1;
-  loadCards();
+  page.value = 1
+  loadCards()
 }
 
 function selectPreset(val: TimePreset) {
-  timePreset.value = val;
+  timePreset.value = val
   if (val === 'all') {
-    customRange.value = null;
-  } else if (val !== 'custom') {
-    customRange.value = computePresetRange(val);
+    customRange.value = null
   }
-  reloadFromFirstPage();
+  else if (val !== 'custom') {
+    customRange.value = computePresetRange(val)
+  }
+  reloadFromFirstPage()
 }
 
 function onCustomRangeChange(val: [number, number] | null) {
-  customRange.value = val;
-  timePreset.value = val ? 'custom' : 'all';
-  reloadFromFirstPage();
+  customRange.value = val
+  timePreset.value = val ? 'custom' : 'all'
+  reloadFromFirstPage()
 }
 
 function resetFilters() {
-  timePreset.value = 'all';
-  customRange.value = null;
-  activationState.value = 'all';
-  selectedAppId.value = '';
-  selectedCardType.value = '';
-  query.value = '';
-  reloadFromFirstPage();
+  timePreset.value = 'all'
+  customRange.value = null
+  activationState.value = 'all'
+  selectedAppId.value = ''
+  selectedCardType.value = ''
+  query.value = ''
+  reloadFromFirstPage()
 }
 
 async function exportCards(format: 'csv' | 'txt') {
-  const qs = buildQueryParams(true);
-  qs.set('format', format);
+  const qs = buildQueryParams(true)
+  qs.set('format', format)
   const prefix = props.adminOnly
     ? 'admin-direct-cards'
     : props.agentName
       ? `${props.agentName}-cards`
-      : 'all-agent-cards';
+      : 'all-agent-cards'
   try {
-    await api.value.download('GET', `/cards/export?${qs}`, `${prefix}.${format}`);
-  } catch (e: any) {
-    notify.error(e.message);
+    await consoleApi.download('GET', `/cards/export?${qs}`, `${prefix}.${format}`)
+  }
+  catch (e: any) {
+    notify.error(e.message)
   }
 }
 
 async function execCardAction(card: any, action: 'freeze' | 'unfreeze' | 'ban' | 'unban' | 'unbind_all' | 'delete') {
   try {
-    await api.value.post('/cards/batch', { ids: [card.id], action });
-    notify.success('操作已生效');
-    await loadCards();
-    emit('cards-changed');
-  } catch (e: any) {
-    notify.error(e.message);
+    await consoleApi.post('/cards/batch', { ids: [card.id], action })
+    notify.success('操作已生效')
+    await loadCards()
+    emit('cards-changed')
+  }
+  catch (e: any) {
+    notify.error(e.message)
   }
 }
 
@@ -329,7 +341,7 @@ const columns = computed<DataTableColumns<any>>(() => [
     title: '卡密凭证',
     key: 'card_key',
     minWidth: 186,
-    render: (c) =>
+    render: c =>
       h('div', { style: 'display:flex;flex-direction:column;gap:2px;' }, [
         h('div', { style: 'display:flex;align-items:center;gap:4px;white-space:nowrap;' }, [
           h(
@@ -366,15 +378,15 @@ const columns = computed<DataTableColumns<any>>(() => [
     key: 'display_status',
     width: 68,
     render: (c) => {
-      const m = CARD_STATUS_TAG[c.display_status] ?? { label: c.display_status, type: 'default' as const };
-      return h(NTag, { size: 'small', bordered: false, type: m.type }, () => m.label);
+      const m = CARD_STATUS_TAG[c.display_status] ?? { label: c.display_status, type: 'default' as const }
+      return h(NTag, { size: 'small', bordered: false, type: m.type }, () => m.label)
     },
   },
   {
     title: '激活时间',
     key: 'activated_at',
     width: 126,
-    render: (c) =>
+    render: c =>
       c.activated_at
         ? h('span', { class: 'mono text-secondary', style: 'font-size:11.5px;white-space:nowrap;' }, fmtTime(c.activated_at))
         : h('span', { class: 'mono muted' }, '—'),
@@ -383,7 +395,7 @@ const columns = computed<DataTableColumns<any>>(() => [
     title: '剩余时长',
     key: 'remaining',
     width: 88,
-    render: (c) =>
+    render: c =>
       h(
         'span',
         { class: 'mono', style: 'font-size:12px;white-space:nowrap;' },
@@ -433,18 +445,9 @@ const columns = computed<DataTableColumns<any>>(() => [
           width: 136,
           fixed: 'right' as const,
           render: (c: any) => {
-            if (!isAgentPortal.value && !store.canWrite) {
-              return h('span', { class: 'muted' }, '只读');
-            }
-            const allowFreeze = isAgentPortal.value ? agentCaps.value.has('freeze') : true;
-            const allowBan = isAgentPortal.value ? agentCaps.value.has('ban') : true;
-            const allowUnbind = isAgentPortal.value ? agentCaps.value.has('unbind') : true;
-            const allowDelete = isAgentPortal.value
-              ? agentCaps.value.has('delete_unused') && c.status === 'unused'
-              : true;
-
+            const canDeleteRow = allowDelete.value && (!authStore.isAgent || c.status === 'unused')
             const btns = [
-              allowFreeze && c.display_status !== 'banned'
+              allowFreeze.value && c.display_status !== 'banned'
                 ? h(
                     NButton,
                     {
@@ -456,7 +459,7 @@ const columns = computed<DataTableColumns<any>>(() => [
                     () => (c.frozen_by ? '解冻' : '冻结'),
                   )
                 : null,
-              allowBan
+              allowBan.value
                 ? h(
                     NButton,
                     {
@@ -468,14 +471,14 @@ const columns = computed<DataTableColumns<any>>(() => [
                     () => (c.status === 'banned' ? '解封' : '封禁'),
                   )
                 : null,
-              allowUnbind && c.bound_devices > 0
+              allowUnbind.value && c.bound_devices > 0
                 ? h(
                     NButton,
                     { text: true, size: 'small', type: 'primary', onClick: () => execCardAction(c, 'unbind_all') },
                     () => '解绑',
                   )
                 : null,
-              allowDelete
+              canDeleteRow
                 ? h(
                     NPopconfirm,
                     { onPositiveClick: () => execCardAction(c, 'delete') },
@@ -485,39 +488,41 @@ const columns = computed<DataTableColumns<any>>(() => [
                     },
                   )
                 : null,
-            ].filter(Boolean);
+            ].filter(Boolean)
 
             return btns.length > 0
               ? h('div', { style: 'display:inline-flex;align-items:center;gap:6px;white-space:nowrap;' }, btns)
-              : h('span', { class: 'muted' }, '—');
+              : h('span', { class: 'muted' }, '—')
           },
         },
       ]
     : []),
-]);
+])
 
 const scopeFooterHint = computed(() => {
-  if (props.adminOnly) return '（管理员直属生成）';
-  if (!isAgentPortal.value && props.agentId === undefined) return '（全部代理商制作）';
-  return scope.value === 'subtree' && props.hasSub ? '（含全部下级代理）' : '（仅该代理本人制作）';
-});
+  if (props.adminOnly)
+    return '（管理员直属生成）'
+  if (authStore.isAdmin && props.agentId === undefined)
+    return '（全部代理商制作）'
+  return scope.value === 'subtree' && props.hasSub ? '（含全部下级代理）' : '（仅该代理本人制作）'
+})
 
 watch([() => props.agentId, () => props.adminOnly], () => {
-  scope.value = 'mine';
-  selectedCardType.value = '';
-  query.value = '';
-  page.value = 1;
-  loadCards();
-});
+  scope.value = 'mine'
+  selectedCardType.value = ''
+  query.value = ''
+  page.value = 1
+  loadCards()
+})
 
 onMounted(() => {
-  loadCards();
-});
+  loadCards()
+})
 
 defineExpose({
   reload: loadCards,
   exportCards,
-});
+})
 </script>
 
 <template>
@@ -605,7 +610,7 @@ defineExpose({
       </div>
     </div>
 
-    <!-- 同条件实时销量汇总条 -->
+    <!-- 单行实时销量汇总条 -->
     <div class="acp-stats-strip">
       <div v-if="activationState === 'all'" class="acp-stats-metrics">
         <div class="acp-stat-item">
@@ -708,6 +713,7 @@ defineExpose({
   flex-direction: column;
   flex: 1;
   min-height: 0;
+  overflow: hidden;
 }
 
 .acp-toolbar {
@@ -763,6 +769,11 @@ defineExpose({
   width: 1px;
   height: 12px;
   background-color: var(--yq-border);
+}
+
+.acp-table {
+  flex: 1;
+  min-height: 0;
 }
 
 .acp-table :deep(.n-data-table-th),

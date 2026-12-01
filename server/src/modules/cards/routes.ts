@@ -1,12 +1,14 @@
 /**
- * 卡密、卡种、试用与在线会话后台管理路由。
+ * 统一控制台卡密、卡种、试用与在线会话路由（/console/api/*）。
+ * 管理员（全站 DataScope）与代理商（子树 DataScope）共用同一套查询、导出、批量操作与会话接口。
  */
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { getAgent, getApp } from '../../core/audit.js';
 import { ApiError, E } from '../../errors.js';
-import { getSubtreeIds } from '../agents/service.js';
-import { requireAdmin } from '../auth/index.js';
+import { listApps } from '../apps/service.js';
+import { agentMakeCards, getAgentCardTypePerms, getSubtreeIds } from '../agents/service.js';
+import { type ConsolePrincipal, requireConsole } from '../auth/index.js';
 import { csvCell, idParam, ok, opOf, paging, parseOr400 } from '../shared.js';
 import {
   adminRebindDevice,
@@ -28,8 +30,6 @@ import {
   updateCardType,
 } from './service.js';
 import { kickApp, kickSession, listSessions } from './sessions.js';
-
-const writeRoles = ['super_admin', 'admin'] as ('super_admin' | 'admin')[];
 
 const cardTypeSchema = z.object({
   name: z.string().trim().min(1, '请输入卡种名称').max(64),
@@ -70,6 +70,12 @@ const importSchema = z.object({
   keys: z.array(z.string()).min(1).max(2000),
 });
 
+const makeCardsSchema = z.object({
+  card_type_id: z.number().int().positive(),
+  count: z.number().int().min(1).max(200),
+  note: z.string().max(200).optional(),
+});
+
 const batchSchema = z.object({
   ids: z.array(z.number().int().positive()).min(1).max(500),
   action: z.enum(['ban', 'unban', 'freeze', 'unfreeze', 'delete', 'add_time', 'add_points', 'set_note', 'extra_unbinds', 'unbind_all']),
@@ -93,66 +99,115 @@ const cardDataSchema = z.object({
   locked: z.boolean().optional(),
 });
 
-function resolveOwnerAgentIds(q: Record<string, string | undefined>): number[] | undefined {
-  if (!q.owner_agent_id) return undefined;
-  const aid = idParam(q.owner_agent_id, '代理 ID');
-  const ag = getAgent(aid);
-  if (!ag || ag.status === 'deleted') return [];
-  if (q.include_sub === '1' || q.include_sub === 'true') {
-    return getSubtreeIds(ag);
-  }
-  return [ag.id];
-}
-
 function parseOptionalTs(val?: string): number | undefined {
   if (!val) return undefined;
   const n = Number(val);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
 }
 
+/**
+ * 按当前主体的 DataScope 统一解析卡密查询归属范围（防越权）。
+ */
+function resolveCardQueryScope(
+  principal: ConsolePrincipal,
+  q: Record<string, string | undefined>,
+): { owner_agent_ids?: number[]; admin_only?: boolean; agents_only?: boolean } {
+  if (principal.kind === 'agent') {
+    const me = principal.agent!;
+    const mySubtree = getSubtreeIds(me);
+    if (q.owner_agent_id) {
+      const aid = idParam(q.owner_agent_id, '代理 ID');
+      if (!mySubtree.includes(aid)) {
+        throw new ApiError(403, '无权查看非名下代理卡密', undefined, 403);
+      }
+      if (q.include_sub === '1' || q.include_sub === 'true') {
+        const target = getAgent(aid);
+        return { owner_agent_ids: target ? getSubtreeIds(target) : [aid] };
+      }
+      return { owner_agent_ids: [aid] };
+    }
+    return { owner_agent_ids: q.scope === 'subtree' ? mySubtree : [me.id] };
+  }
+
+  let owner_agent_ids: number[] | undefined;
+  if (q.owner_agent_id) {
+    const aid = idParam(q.owner_agent_id, '代理 ID');
+    const ag = getAgent(aid);
+    if (!ag || ag.status === 'deleted') {
+      owner_agent_ids = [];
+    } else if (q.include_sub === '1' || q.include_sub === 'true') {
+      owner_agent_ids = getSubtreeIds(ag);
+    } else {
+      owner_agent_ids = [ag.id];
+    }
+  }
+  return {
+    owner_agent_ids,
+    admin_only: q.admin_only === '1' || q.admin_only === 'true',
+    agents_only: q.agents_only === '1' || q.agents_only === 'true',
+  };
+}
+
 export function registerCardRoutes(app: FastifyInstance): void {
-  // ---------- 卡种 ----------
-  app.get('/admin/api/apps/:appId/card-types', { preHandler: requireAdmin() }, async (req, reply) => {
+  // ---------- 卡种（统一查询：管理员看全部/按应用，代理看授权卡种与拿货价） ----------
+  app.get('/console/api/card-types', { preHandler: requireConsole('card_types:read') }, async (req, reply) => {
+    const q = (req.query ?? {}) as Record<string, string | undefined>;
+    const p = req.principal!;
+    if (p.kind === 'agent') {
+      const perms = getAgentCardTypePerms(p.agent!.id).filter(
+        (item) => item.agent_allowed && item.enabled && (!q.app_id || item.app_id === q.app_id),
+      );
+      return ok(reply, perms);
+    }
+    if (q.app_id) {
+      return ok(reply, listCardTypes(q.app_id));
+    }
+    const apps = listApps();
+    return ok(reply, apps.flatMap((a) => listCardTypes(a.app_id)));
+  });
+
+  app.get('/console/api/apps/:appId/card-types', { preHandler: requireConsole('apps:read') }, async (req, reply) => {
     const { appId } = req.params as { appId: string };
     return ok(reply, listCardTypes(appId));
   });
 
-  app.post('/admin/api/apps/:appId/card-types', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+  app.post('/console/api/apps/:appId/card-types', { preHandler: requireConsole('card_types:write') }, async (req, reply) => {
     const { appId } = req.params as { appId: string };
     const body = parseOr400(cardTypeSchema, req.body);
     return ok(reply, createCardType(appId, body, opOf(req), req.ip));
   });
 
-  app.put('/admin/api/card-types/:id', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+  app.put('/console/api/card-types/:id', { preHandler: requireConsole('card_types:write') }, async (req, reply) => {
     const id = idParam((req.params as { id: string }).id, '卡种 ID');
     const body = parseOr400(cardTypeSchema.partial(), req.body);
     return ok(reply, updateCardType(id, body, opOf(req), req.ip));
   });
 
-  app.delete('/admin/api/card-types/:id', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+  app.delete('/console/api/card-types/:id', { preHandler: requireConsole('card_types:write') }, async (req, reply) => {
     const id = idParam((req.params as { id: string }).id, '卡种 ID');
     deleteCardType(id, opOf(req), req.ip);
     return ok(reply, { deleted: true });
   });
 
-  app.get('/admin/api/card-types/:id/hwid-uses', { preHandler: requireAdmin() }, async (req, reply) => {
+  app.get('/console/api/card-types/:id/hwid-uses', { preHandler: requireConsole('apps:read') }, async (req, reply) => {
     const id = idParam((req.params as { id: string }).id, '卡种 ID');
     const q = (req.query ?? {}) as Record<string, string | undefined>;
     const p = paging(q);
     return ok(reply, listCardTypeHwidUses(id, q.q, p.page, p.pageSize));
   });
 
-  app.post('/admin/api/card-types/:id/hwid-uses/reset', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+  app.post('/console/api/card-types/:id/hwid-uses/reset', { preHandler: requireConsole('card_types:write') }, async (req, reply) => {
     const id = idParam((req.params as { id: string }).id, '卡种 ID');
     const body = (req.body ?? {}) as { hwid?: unknown };
     const hwid = typeof body.hwid === 'string' ? body.hwid : undefined;
     return ok(reply, resetCardTypeHwidUses(id, hwid, opOf(req), req.ip));
   });
 
-  // ---------- 卡密 ----------
-  app.get('/admin/api/cards', { preHandler: requireAdmin() }, async (req, reply) => {
+  // ---------- 统一卡密查询、导出与操作 ----------
+  app.get('/console/api/cards', { preHandler: requireConsole('cards:read') }, async (req, reply) => {
     const q = (req.query ?? {}) as Record<string, string | undefined>;
     const p = paging(q);
+    const scope = resolveCardQueryScope(req.principal!, q);
     return ok(
       reply,
       listCards({
@@ -161,9 +216,7 @@ export function registerCardRoutes(app: FastifyInstance): void {
         card_type: q.card_type || undefined,
         batch_id: q.batch_id || undefined,
         q: q.q || undefined,
-        owner_agent_ids: resolveOwnerAgentIds(q),
-        admin_only: q.admin_only === '1' || q.admin_only === 'true',
-        agents_only: q.agents_only === '1' || q.agents_only === 'true',
+        ...scope,
         time_field: q.time_field === 'activated' ? 'activated' : 'created',
         start_at: parseOptionalTs(q.start_at),
         end_at: parseOptionalTs(q.end_at),
@@ -174,18 +227,17 @@ export function registerCardRoutes(app: FastifyInstance): void {
     );
   });
 
-  app.get('/admin/api/cards/export', { preHandler: requireAdmin() }, async (req, reply) => {
+  app.get('/console/api/cards/export', { preHandler: requireConsole('cards:read') }, async (req, reply) => {
     const q = (req.query ?? {}) as Record<string, string | undefined>;
     const format = q.format === 'txt' ? 'txt' : 'csv';
+    const scope = resolveCardQueryScope(req.principal!, q);
     const res = listCards({
       app_id: q.app_id || undefined,
       status: q.status || undefined,
       card_type: q.card_type || undefined,
       batch_id: q.batch_id || undefined,
       q: q.q || undefined,
-      owner_agent_ids: resolveOwnerAgentIds(q),
-      admin_only: q.admin_only === '1' || q.admin_only === 'true',
-      agents_only: q.agents_only === '1' || q.agents_only === 'true',
+      ...scope,
       time_field: q.time_field === 'activated' ? 'activated' : 'created',
       start_at: parseOptionalTs(q.start_at),
       end_at: parseOptionalTs(q.end_at),
@@ -225,81 +277,129 @@ export function registerCardRoutes(app: FastifyInstance): void {
     return reply.send(lines.join('\r\n'));
   });
 
-  app.post('/admin/api/cards/generate', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+  app.post('/console/api/cards/generate', { preHandler: requireConsole('cards:generate') }, async (req, reply) => {
     const body = parseOr400(generateSchema, req.body);
     return ok(reply, generateCards(body, opOf(req), req.ip));
   });
 
-  app.post('/admin/api/cards/import', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+  app.post('/console/api/cards/import', { preHandler: requireConsole('cards:generate') }, async (req, reply) => {
     const body = parseOr400(importSchema, req.body);
     return ok(reply, importCards(body, opOf(req), req.ip));
   });
 
-  app.post('/admin/api/cards/batch', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
-    const body = parseOr400(batchSchema, req.body);
-    return ok(reply, batchCards(body, opOf(req), req.ip));
+  app.post('/console/api/cards/make', { preHandler: requireConsole('cards:make') }, async (req, reply) => {
+    const body = parseOr400(makeCardsSchema, req.body);
+    return ok(reply, agentMakeCards(req.principal!.agent!, body, opOf(req), req.ip));
   });
 
-  app.get('/admin/api/cards/:id', { preHandler: requireAdmin() }, async (req, reply) => {
+  app.post('/console/api/cards/batch', { preHandler: requireConsole('cards:read') }, async (req, reply) => {
+    const body = parseOr400(batchSchema, req.body);
+    const p = req.principal!;
+    const perms = p.permSet;
+    if ((body.action === 'ban' || body.action === 'unban') && !perms.has('cards:ban')) {
+      throw new ApiError(403, '无封禁/解封卡密权限', undefined, 403);
+    }
+    if ((body.action === 'freeze' || body.action === 'unfreeze') && !perms.has('cards:freeze')) {
+      throw new ApiError(403, '无冻结/解冻卡密权限', undefined, 403);
+    }
+    if (body.action === 'unbind_all' && !perms.has('cards:unbind')) {
+      throw new ApiError(403, '无解绑设备权限', undefined, 403);
+    }
+    if (body.action === 'delete' && !perms.has('cards:delete')) {
+      throw new ApiError(403, '无删除卡密权限', undefined, 403);
+    }
+    if (body.action === 'set_note' && p.kind !== 'agent' && !perms.has('cards:manage_advanced')) {
+      throw new ApiError(403, '无修改卡密备注权限', undefined, 403);
+    }
+    if (
+      (body.action === 'add_time' || body.action === 'add_points' || body.action === 'extra_unbinds') &&
+      !perms.has('cards:manage_advanced')
+    ) {
+      throw new ApiError(403, '无高级改卡权限', undefined, 403);
+    }
+
+    const ownerAgentIds = p.kind === 'agent' ? getSubtreeIds(p.agent!) : undefined;
+    return ok(reply, batchCards(body, opOf(req), req.ip, ownerAgentIds));
+  });
+
+  app.get('/console/api/cards/:id', { preHandler: requireConsole('apps:read') }, async (req, reply) => {
     const id = idParam((req.params as { id: string }).id, '卡密 ID');
     return ok(reply, getCardDetail(id));
   });
 
-  app.post('/admin/api/cards/:id/unbind', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+  app.post('/console/api/cards/:id/unbind', { preHandler: requireConsole('cards:unbind') }, async (req, reply) => {
     const id = idParam((req.params as { id: string }).id, '卡密 ID');
     const body = (req.body ?? {}) as { hwid?: string };
-    adminUnbindDevice(id, body.hwid, opOf(req), req.ip);
+    const ownerAgentIds = req.principal!.kind === 'agent' ? getSubtreeIds(req.principal!.agent!) : undefined;
+    adminUnbindDevice(id, body.hwid, opOf(req), req.ip, ownerAgentIds);
     return ok(reply, { unbound: true });
   });
 
-  app.post('/admin/api/cards/:id/rebind', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+  app.post('/console/api/cards/:id/rebind', { preHandler: requireConsole('cards:manage_advanced') }, async (req, reply) => {
     const id = idParam((req.params as { id: string }).id, '卡密 ID');
     const body = parseOr400(rebindSchema, req.body);
     adminRebindDevice(id, body.old_hwid, body.new_hwid, opOf(req), req.ip);
     return ok(reply, { rebound: true });
   });
 
-  app.post('/admin/api/cards/:id/data', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+  app.post('/console/api/cards/:id/data', { preHandler: requireConsole('cards:manage_advanced') }, async (req, reply) => {
     const id = idParam((req.params as { id: string }).id, '卡密 ID');
     const body = parseOr400(cardDataSchema, req.body);
     setCardDataEntry(id, body.key, body.value, true, body.locked);
     return ok(reply, { saved: true });
   });
 
-  app.delete('/admin/api/cards/:id/data/:key', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+  app.delete('/console/api/cards/:id/data/:key', { preHandler: requireConsole('cards:manage_advanced') }, async (req, reply) => {
     const { id, key } = req.params as { id: string; key: string };
     deleteCardDataEntry(idParam(id, '卡密 ID'), key, true);
     return ok(reply, { deleted: true });
   });
 
   // ---------- 免费试用 ----------
-  app.get('/admin/api/apps/:appId/trials', { preHandler: requireAdmin() }, async (req, reply) => {
+  app.get('/console/api/apps/:appId/trials', { preHandler: requireConsole('apps:read') }, async (req, reply) => {
     const { appId } = req.params as { appId: string };
     const q = (req.query ?? {}) as Record<string, string | undefined>;
     const p = paging(q);
     return ok(reply, listTrials(appId, q.q, p.page, p.pageSize));
   });
 
-  app.delete('/admin/api/trials/:id', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+  app.delete('/console/api/trials/:id', { preHandler: requireConsole('cards:manage_advanced') }, async (req, reply) => {
     const id = idParam((req.params as { id: string }).id, '试用 ID');
     resetTrial(id, opOf(req), req.ip);
     return ok(reply, { deleted: true });
   });
 
-  // ---------- 在线会话 ----------
-  app.get('/admin/api/sessions', { preHandler: requireAdmin() }, async (req, reply) => {
+  // ---------- 统一在线会话 ----------
+  app.get('/console/api/sessions', { preHandler: requireConsole('sessions:read') }, async (req, reply) => {
     const q = (req.query ?? {}) as Record<string, string | undefined>;
     const p = paging(q);
-    return ok(reply, listSessions({ appId: q.app_id || undefined, q: q.q || undefined, page: p.page, pageSize: p.pageSize }));
+    const ownerAgentIds = req.principal!.kind === 'agent' ? getSubtreeIds(req.principal!.agent!) : undefined;
+    return ok(
+      reply,
+      listSessions({
+        appId: q.app_id || undefined,
+        q: q.q || undefined,
+        ownerAgentIds,
+        page: p.page,
+        pageSize: p.pageSize,
+      }),
+    );
   });
 
-  app.post('/admin/api/sessions/:tokenHash/kick', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+  app.post('/console/api/sessions/:tokenHash/kick', { preHandler: requireConsole('sessions:kick') }, async (req, reply) => {
     const { tokenHash } = req.params as { tokenHash: string };
+    const p = req.principal!;
+    if (p.kind === 'agent') {
+      const { items } = listSessions({ ownerAgentIds: getSubtreeIds(p.agent!), page: 1, pageSize: 500 });
+      if (!items.some((s) => s.token_hash === tokenHash)) {
+        throw new ApiError(403, '无权踢出非名下会话', undefined, 403);
+      }
+    }
     const kicked = kickSession(tokenHash, E.KICKED);
     return ok(reply, { kicked });
   });
 
-  app.post('/admin/api/apps/:appId/sessions/kick-all', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+  app.post('/console/api/apps/:appId/sessions/kick-all', { preHandler: requireConsole('apps:write') }, async (req, reply) => {
     const { appId } = req.params as { appId: string };
     if (!getApp(appId)) throw new ApiError(E.APP_DISABLED, '应用不存在', undefined, 404);
     const kicked = kickApp(appId, E.KICKED);

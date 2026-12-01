@@ -140,6 +140,8 @@ export interface CreateAgentInput {
 export function createAgent(input: CreateAgentInput, op: Operator, ip?: string, byParent?: AgentRow) {
   const exists = one<{ id: number }>('SELECT id FROM agents WHERE username = ?', input.username);
   if (exists) throw new ApiError(E.BAD_REQUEST, `代理用户名 "${input.username}" 已存在`);
+  const adminExists = one<{ id: number }>('SELECT id FROM admins WHERE username = ?', input.username);
+  if (adminExists) throw new ApiError(E.BAD_REQUEST, `用户名 "${input.username}" 已被管理员占用`);
 
   const parent = byParent ?? (input.parent_id ? getAgent(input.parent_id) : undefined);
   if ((byParent || input.parent_id) && (!parent || parent.status === 'deleted')) {

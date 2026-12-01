@@ -35,6 +35,9 @@ export function idParam(raw: string | undefined, label = 'ID'): number {
 }
 
 export function opOf(req: FastifyRequest): Operator {
+  if (req.principal) {
+    return { type: req.principal.kind, id: req.principal.id, name: req.principal.username };
+  }
   if (req.admin) return { type: 'admin', id: req.admin.id, name: req.admin.username };
   if (req.agent) return { type: 'agent', id: req.agent.id, name: req.agent.username };
   return { type: 'system', name: 'system' };

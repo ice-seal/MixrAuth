@@ -12,6 +12,7 @@ import { getSystemSettings, updateSystemSettings } from '../../db/settings.js';
 import { addLog } from '../../core/audit.js';
 import { hashPassword, signJwt } from '../../crypto/index.js';
 import { ApiError, E } from '../../errors.js';
+import { buildAdminPrincipal, principalToPublic } from '../auth/index.js';
 import { LOGIN_RATE_CONFIG, ok, parseOr400 } from '../shared.js';
 import { seedDemoApp, type DemoSeedSummary } from './demo-seed.js';
 
@@ -83,8 +84,20 @@ export function registerInstallRoutes(app: FastifyInstance): void {
       });
 
       const token = signJwt({ kind: 'admin', uid: adminId, username: body.username, role: 'super_admin' });
+      const user = principalToPublic(
+        buildAdminPrincipal({
+          id: adminId,
+          username: body.username,
+          pass_hash: '',
+          role: 'super_admin',
+          pass_changed_at: 0,
+          last_login_at: now,
+          created_at: now,
+        }),
+      );
       return {
         token,
+        user,
         admin: { id: adminId, username: body.username, role: 'super_admin' as const },
         demo,
       };

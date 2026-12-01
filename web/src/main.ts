@@ -1,11 +1,5 @@
-import { createApp } from 'vue';
-import { createPinia } from 'pinia';
-import '@fontsource-variable/jetbrains-mono';
-import App from './App.vue';
-import router from './router';
-import './styles/main.css';
+import App from './App.vue'
 
-const app = createApp(App);
-app.use(createPinia());
-app.use(router);
-app.mount('#app');
+// 创建应用实例并挂载
+const app = createApp(App)
+app.mount('#app')
