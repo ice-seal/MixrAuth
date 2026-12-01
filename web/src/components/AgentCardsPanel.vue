@@ -168,15 +168,6 @@ const tableScrollX = computed(
     (hasAnyRowAction.value ? 136 : 0),
 );
 
-const multiAppInChips = computed(() => {
-  const set = new Set(stats.value.by_card_type.map((x) => x.app_id));
-  return set.size > 1;
-});
-
-const allTypesTotalCards = computed(() =>
-  stats.value.by_card_type.reduce((acc, x) => acc + x.cards, 0),
-);
-
 const hasActiveFilters = computed(
   () =>
     timePreset.value !== 'all' ||
@@ -294,18 +285,6 @@ function selectPreset(val: TimePreset) {
 function onCustomRangeChange(val: [number, number] | null) {
   customRange.value = val;
   timePreset.value = val ? 'custom' : 'all';
-  reloadFromFirstPage();
-}
-
-function toggleCardTypeChip(cardType: string, appId?: string) {
-  if (!cardType || (selectedCardType.value === cardType && (!appId || !multiAppInChips.value || selectedAppId.value === appId))) {
-    selectedCardType.value = '';
-  } else {
-    selectedCardType.value = cardType;
-    if (appId && multiAppInChips.value) {
-      selectedAppId.value = appId;
-    }
-  }
   reloadFromFirstPage();
 }
 
@@ -626,7 +605,7 @@ defineExpose({
       </div>
     </div>
 
-    <!-- 同条件实时销量汇总条 + 可点击卡种筛选标签 -->
+    <!-- 同条件实时销量汇总条 -->
     <div class="acp-stats-strip">
       <div v-if="activationState === 'all'" class="acp-stats-metrics">
         <div class="acp-stat-item">
@@ -692,34 +671,6 @@ defineExpose({
           </div>
         </template>
       </div>
-
-      <div v-if="stats.by_card_type.length > 0" class="acp-type-chips">
-        <span class="acp-chips-label">按卡种</span>
-        <button
-          type="button"
-          class="acp-type-chip"
-          :class="{ active: !selectedCardType }"
-          @click="toggleCardTypeChip('')"
-        >
-          <span>全部</span>
-          <span class="mono acp-chip-num">{{ allTypesTotalCards }}张</span>
-        </button>
-        <button
-          v-for="item in stats.by_card_type"
-          :key="`${item.app_id}::${item.card_type}`"
-          type="button"
-          class="acp-type-chip"
-          :class="{
-            active:
-              selectedCardType === item.card_type &&
-              (!multiAppInChips || !selectedAppId || selectedAppId === item.app_id),
-          }"
-          @click="toggleCardTypeChip(item.card_type, item.app_id)"
-        >
-          <span>{{ multiAppInChips ? `${item.app_id} · ` : '' }}{{ item.card_type }}</span>
-          <span class="mono acp-chip-num">{{ item.cards }}张{{ showCost ? ` · ${fmtYuan(item.amount)}` : '' }}</span>
-        </button>
-      </div>
     </div>
 
     <!-- 卡密明细表格 -->
@@ -777,8 +728,7 @@ defineExpose({
 
 .acp-stats-strip {
   display: flex;
-  flex-direction: column;
-  gap: 7px;
+  align-items: center;
   padding: 8px 14px;
   background-color: var(--yq-surface-soft);
   border-bottom: 1px solid var(--yq-divider);
@@ -813,51 +763,6 @@ defineExpose({
   width: 1px;
   height: 12px;
   background-color: var(--yq-border);
-}
-
-.acp-type-chips {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.acp-chips-label {
-  font-size: 11.5px;
-  color: var(--yq-ink-3);
-  margin-right: 2px;
-}
-
-.acp-type-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 8px;
-  font-size: 11.5px;
-  line-height: 1.5;
-  color: var(--yq-ink-2);
-  background-color: var(--yq-surface);
-  border: 1px solid var(--yq-border);
-  border-radius: 4px;
-  cursor: pointer;
-  transition: border-color 0.15s, background-color 0.15s, color 0.15s;
-}
-
-.acp-type-chip:hover {
-  border-color: var(--yq-primary);
-  color: var(--yq-primary);
-}
-
-.acp-type-chip.active {
-  border-color: var(--yq-primary);
-  background-color: var(--yq-primary-wash);
-  color: var(--yq-primary);
-  font-weight: 500;
-}
-
-.acp-chip-num {
-  font-size: 11px;
-  opacity: 0.85;
 }
 
 .acp-table :deep(.n-data-table-th),
