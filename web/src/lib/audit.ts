@@ -1,6 +1,6 @@
 /**
- * 审计事件中文化字典、语义色与可读目标摘要格式化。
- * 统一用于概览页「最近操作记录」、安全风控「近期风控拦截事件」与「审计日志」。
+ * 审计事件中文化字典、错误码释义、可读摘要与结构化明细提取。
+ * 统一用于概览页「最近操作记录」、安全风控「近期风控拦截事件」与「审计日志」及详情抽屉。
  */
 import type { NaiveTagType } from '@/theme/yingqing';
 
@@ -94,6 +94,94 @@ const ACTION_LABELS: Record<string, string> = {
   system_install: '系统初始化',
 };
 
+export const ERROR_CODE_LABELS: Record<number, string> = {
+  1001: '卡密不存在',
+  1002: '卡密已被封禁',
+  1003: '卡密已到期',
+  1004: '设备绑定不匹配',
+  1006: '应用已停用',
+  1007: '应用维护中',
+  1008: '客户端版本过低',
+  1009: '会话已失效',
+  1010: '账号被踢下线',
+  1011: '已达解绑次数上限',
+  1012: '请求参数不合法',
+  1014: '未登录',
+  1016: '请求过于频繁',
+  1017: '卡密尚未激活',
+  1018: '命中黑名单拦截',
+  1019: '未开启免费试用',
+  1020: '免费试用已结束',
+  1022: '超出最大绑定设备数',
+  1023: '卡密或应用已冻结',
+  1024: '云函数不存在或已禁用',
+  1025: '云函数执行出错',
+  1026: '资源文件不存在',
+  1027: '程序指纹未命中白名单',
+  1028: '云函数达今日上限',
+  1029: '点卡点数不足',
+};
+
+const INTEGRITY_MODE_LABELS: Record<string, string> = {
+  off: '关闭',
+  log: '仅记录',
+  enforce: '强制拦截',
+};
+
+const APP_STATUS_LABELS: Record<string, string> = {
+  enabled: '正常运行',
+  maintenance: '维护中',
+  disabled: '已停用',
+};
+
+const DETAIL_FIELD_LABELS: Record<string, string> = {
+  binary_hash: '上报程序指纹 (SHA-256)',
+  sha256: '白名单指纹 (SHA-256)',
+  mode: '校验模式',
+  integrity_mode: '程序指纹校验模式',
+  code: '拦截状态码',
+  reason: '原因',
+  detail: '附加明细',
+  error: '错误信息',
+  banned: '是否触发封卡',
+  hwid: '设备码 (HWID)',
+  oldHwid: '原设备码',
+  newHwid: '新设备码',
+  version: '客户端版本',
+  latest_version: '最新版本',
+  min_version: '最低允许版本',
+  status: '状态',
+  heartbeat_interval: '心跳间隔 (秒)',
+  allow_multi_login: '允许同设备多开',
+  max_unbinds: '最大解绑次数',
+  unbind_deduct_hours: '解绑扣时 (小时)',
+  trial_enabled: '开启免费试用',
+  trial_seconds: '试用时长 (秒)',
+  name: '名称',
+  title: '标题',
+  key: '变量键名',
+  value: '目标值',
+  list: '名单类型',
+  type: '匹配维度',
+  username: '账号名',
+  role: '角色',
+  count: '数量',
+  generated: '生成数量',
+  imported: '导入数量',
+  affected: '影响条数',
+  bound: '已绑设备数',
+  amount: '扣减点数',
+  remaining: '剩余点数',
+  delta: '金额变动',
+  balance_after: '变动后余额',
+  frozen_cards: '连带冻结卡数',
+  unfrozen_cards: '连带解冻卡数',
+  bytes: '文件大小',
+  size: '文件大小',
+  note: '备注',
+  batch_id: '批次号',
+};
+
 export function auditActionLabel(action: string): string {
   if (ACTION_LABELS[action]) return ACTION_LABELS[action];
   if (action.startsWith('cards_batch_')) return '批量改卡';
@@ -142,7 +230,7 @@ export function auditActionTagType(action: string): NaiveTagType {
   return 'default';
 }
 
-function parseDetail(raw: unknown): Record<string, any> | null {
+export function parseAuditDetail(raw: unknown): Record<string, any> | null {
   if (!raw) return null;
   if (typeof raw === 'object') return raw as Record<string, any>;
   if (typeof raw !== 'string') return null;
@@ -152,6 +240,17 @@ function parseDetail(raw: unknown): Record<string, any> | null {
   } catch {
     return null;
   }
+}
+
+export function formatErrorCode(code: unknown): string {
+  const n = Number(code);
+  if (!Number.isFinite(n)) return String(code);
+  return ERROR_CODE_LABELS[n] ? `${ERROR_CODE_LABELS[n]} (${n})` : `错误码 ${n}`;
+}
+
+function formatModeLabel(mode: unknown): string {
+  const s = String(mode ?? '');
+  return INTEGRITY_MODE_LABELS[s] || s;
 }
 
 /**
@@ -165,7 +264,7 @@ export function auditTargetSummary(row: {
   detail?: unknown;
 }): string {
   if (row.card_key) return row.card_key;
-  const d = parseDetail(row.detail);
+  const d = parseAuditDetail(row.detail);
   const action = row.action || '';
 
   if (d) {
@@ -196,25 +295,176 @@ export function auditTargetSummary(row: {
 }
 
 /**
- * 为安全风控 / 审计日志的「详情」列生成简洁可读摘要（避免直接裸露大段 JSON）。
+ * 为安全风控 / 审计日志的「详情」列生成具体、直白的可读摘要（不丢关键字段）。
  */
-export function auditDetailSummary(raw: unknown): string {
+export function auditDetailSummary(raw: unknown, action = ''): string {
   if (!raw) return '—';
-  const d = parseDetail(raw);
+  const d = parseAuditDetail(raw);
   if (!d) return String(raw);
+
+  // 1. 完整性拦截：优先直白说明是否未上报指纹或未命中哪条指纹 + 当前模式
+  if (action === 'integrity_fail' || 'binary_hash' in d) {
+    const parts: string[] = [];
+    const hash = String(d.binary_hash ?? '').trim();
+    const modeText = d.mode ? formatModeLabel(d.mode) : '';
+    if (!hash || hash === '(empty)') {
+      parts.push(modeText ? `未上报指纹（${modeText}）` : '未上报程序指纹');
+    } else {
+      parts.push(modeText ? `未在白名单 ${hash.slice(0, 12)}…（${modeText}）` : `未在白名单 ${hash.slice(0, 12)}…`);
+    }
+    if (d.hwid) parts.push(`设备: ${d.hwid}`);
+    return parts.join(' · ');
+  }
+
+  // 2. 登录失败：把数字错误码直接翻成中文原因
+  if (action === 'login_fail') {
+    const parts: string[] = [];
+    if (d.code !== undefined) parts.push(formatErrorCode(d.code));
+    else if (d.reason === 'not_found') parts.push('卡密不存在');
+    else if (d.reason) parts.push(String(d.reason));
+    if (d.hwid) parts.push(`设备: ${d.hwid}`);
+    if (d.bound !== undefined) parts.push(`已绑 ${d.bound} 台`);
+    return parts.join(' · ') || '登录失败';
+  }
+
+  // 3. 客户端风控告警 / 异常上报
+  if (action === 'client_warn' || action === 'client_report') {
+    const parts: string[] = [];
+    if (d.reason) parts.push(String(d.reason));
+    if (d.detail) parts.push(String(d.detail));
+    if (d.banned) parts.push('已自动封卡');
+    if (d.hwid) parts.push(`设备: ${d.hwid}`);
+    return parts.join(' · ') || '客户端风险上报';
+  }
+
+  // 4. 白名单指纹登记 / 移除
+  if (action === 'app_hash_add' || action === 'app_hash_delete' || d.sha256) {
+    const parts: string[] = [];
+    if (d.sha256) parts.push(`指纹: ${String(d.sha256).slice(0, 12)}…`);
+    if (d.version) parts.push(`v${d.version}`);
+    if (d.note) parts.push(String(d.note));
+    return parts.join(' · ');
+  }
+
+  // 5. 云函数报错
+  if (action === 'func_error' || d.error) {
+    const parts: string[] = [];
+    if (d.name) parts.push(`函数 ${d.name}`);
+    if (d.error) parts.push(String(d.error));
+    return parts.join('：');
+  }
+
+  // 6. 修改应用配置：挑出最有意义的配置变更项
+  if (action === 'app_update') {
+    const parts: string[] = [];
+    if (d.integrity_mode) parts.push(`指纹校验: ${formatModeLabel(d.integrity_mode)}`);
+    if (d.status) parts.push(`状态: ${APP_STATUS_LABELS[String(d.status)] || d.status}`);
+    if (d.heartbeat_interval !== undefined) parts.push(`心跳: ${d.heartbeat_interval}s`);
+    if (d.latest_version) parts.push(`版本: v${d.latest_version}`);
+    if (d.trial_enabled !== undefined) parts.push(`试用: ${d.trial_enabled ? '开启' : '关闭'}`);
+    if (parts.length > 0) return parts.join(' · ');
+  }
+
+  // 7. 通用兜底摘要
   const parts: string[] = [];
+  if (d.code !== undefined) parts.push(formatErrorCode(d.code));
   if (d.reason) parts.push(`原因: ${d.reason}`);
-  if (d.code !== undefined) parts.push(`状态码: ${d.code}`);
   if (d.count !== undefined) parts.push(`数量: ${d.count}`);
   if (d.imported !== undefined) parts.push(`导入: ${d.imported}`);
+  if (d.affected !== undefined) parts.push(`影响: ${d.affected} 条`);
   if (d.title) parts.push(`标题: ${d.title}`);
   if (d.name) parts.push(`名称: ${d.name}`);
   if (d.version) parts.push(`版本: v${d.version}`);
-  if (d.hwid) parts.push(`设备: ${String(d.hwid).slice(0, 16)}`);
+  if (d.hwid) parts.push(`设备: ${String(d.hwid).slice(0, 18)}`);
   if (d.username) parts.push(`账号: ${d.username}`);
   if (d.value) parts.push(`目标: ${d.value}`);
   if (d.key) parts.push(`键: ${d.key}`);
   if (d.delta !== undefined) parts.push(`变动: ${(Number(d.delta) / 100).toFixed(2)} 元`);
   if (parts.length > 0) return parts.join(' · ');
   return typeof raw === 'string' ? raw : JSON.stringify(raw);
+}
+
+export interface AuditDetailEntry {
+  key: string;
+  label: string;
+  value: string;
+  rawValue: string;
+  mono?: boolean;
+  copyable?: boolean;
+  tone?: 'danger' | 'warning' | 'success' | 'default';
+}
+
+/**
+ * 将 logs.detail JSON 拆解为面向详情抽屉的结构化中文字段列表（保留 100% 完整信息不截断）。
+ */
+export function auditDetailEntries(raw: unknown): AuditDetailEntry[] {
+  const d = parseAuditDetail(raw);
+  if (!d) {
+    if (!raw) return [];
+    const s = String(raw);
+    return [{ key: 'raw', label: '详情内容', value: s, rawValue: s, mono: true, copyable: true }];
+  }
+
+  const out: AuditDetailEntry[] = [];
+  for (const [k, v] of Object.entries(d)) {
+    if (v === undefined || v === null || v === '') continue;
+    const label = DETAIL_FIELD_LABELS[k] || k;
+    let value = '';
+    let rawValue = typeof v === 'string' ? v : JSON.stringify(v);
+    let mono = false;
+    let copyable = false;
+    let tone: AuditDetailEntry['tone'] = 'default';
+
+    if (k === 'binary_hash') {
+      mono = true;
+      if (v === '(empty)') {
+        value = '未上报（客户端未携带 binary_hash）';
+        rawValue = '';
+        tone = 'danger';
+      } else {
+        value = String(v);
+        rawValue = String(v);
+        copyable = true;
+        tone = 'warning';
+      }
+    } else if (k === 'sha256') {
+      mono = true;
+      value = String(v);
+      rawValue = String(v);
+      copyable = true;
+    } else if (k === 'mode' || k === 'integrity_mode') {
+      value = formatModeLabel(v);
+      tone = v === 'enforce' ? 'danger' : v === 'log' ? 'warning' : 'default';
+    } else if (k === 'status' && APP_STATUS_LABELS[String(v)]) {
+      value = APP_STATUS_LABELS[String(v)]!;
+    } else if (k === 'code') {
+      value = formatErrorCode(v);
+      tone = 'danger';
+    } else if (k === 'banned') {
+      value = v ? '是（已自动封禁该卡密）' : '否（仅记录告警）';
+      tone = v ? 'danger' : 'default';
+    } else if (k === 'hwid' || k === 'oldHwid' || k === 'newHwid' || k === 'batch_id') {
+      mono = true;
+      value = String(v);
+      rawValue = String(v);
+      copyable = true;
+    } else if (k === 'delta' || k === 'balance_after') {
+      mono = true;
+      value = `${(Number(v) / 100).toFixed(2)} 元`;
+    } else if (k === 'list') {
+      value = v === 'white' ? '白名单' : v === 'black' ? '黑名单' : String(v);
+    } else if (typeof v === 'boolean') {
+      value = v ? '是' : '否';
+    } else if (typeof v === 'object') {
+      mono = true;
+      value = JSON.stringify(v, null, 2);
+      rawValue = value;
+      copyable = true;
+    } else {
+      value = String(v);
+    }
+
+    out.push({ key: k, label, value, rawValue, mono, copyable, tone });
+  }
+  return out;
 }

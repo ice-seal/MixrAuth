@@ -1,0 +1,230 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue';
+import {
+  NDrawer,
+  NDrawerContent,
+  NDescriptions,
+  NDescriptionsItem,
+  NTag,
+  NButton,
+  NIcon,
+  NAlert,
+  NCollapseTransition,
+} from 'naive-ui';
+import { Plus, Code2 } from 'lucide-vue-next';
+import { adminApi } from '@/lib/http';
+import { fmtTime } from '@/lib/format';
+import {
+  auditActionLabel,
+  auditActionTagType,
+  auditDetailEntries,
+  parseAuditDetail,
+} from '@/lib/audit';
+import { useAppStore } from '@/stores/app';
+import { notify } from '@/ui/toast';
+import CopyBtn from '@/components/CopyBtn.vue';
+
+export interface AuditLogItem {
+  id: number;
+  action: string;
+  app_id?: string | null;
+  card_key?: string | null;
+  ip?: string | null;
+  operator_type?: string | null;
+  operator_name?: string | null;
+  detail?: unknown;
+  created_at: number;
+}
+
+const props = defineProps<{
+  show: boolean;
+  row: AuditLogItem | null;
+}>();
+
+const emit = defineEmits<{
+  (e: 'update:show', value: boolean): void;
+  (e: 'hash-added'): void;
+}>();
+
+const store = useAppStore();
+const showRawJson = ref(false);
+const addingHash = ref(false);
+
+const parsedDetail = computed(() => parseAuditDetail(props.row?.detail));
+const entries = computed(() => (props.row ? auditDetailEntries(props.row.detail) : []));
+
+const rawJsonText = computed(() => {
+  if (!props.row?.detail) return '';
+  if (typeof props.row.detail === 'string') {
+    try {
+      return JSON.stringify(JSON.parse(props.row.detail), null, 2);
+    } catch {
+      return props.row.detail;
+    }
+  }
+  return JSON.stringify(props.row.detail, null, 2);
+});
+
+/** 如果这是「完整性拦截」且携带了合法 64 位 SHA-256，支持一键加入当前应用白名单 */
+const reportedBinaryHash = computed(() => {
+  if (!props.row || props.row.action !== 'integrity_fail') return '';
+  const h = String(parsedDetail.value?.binary_hash ?? '').trim().toLowerCase();
+  return /^[a-f0-9]{64}$/.test(h) ? h : '';
+});
+
+const missingBinaryHash = computed(() => {
+  if (!props.row || props.row.action !== 'integrity_fail') return false;
+  const h = String(parsedDetail.value?.binary_hash ?? '').trim();
+  return !h || h === '(empty)';
+});
+
+const operatorDisplay = computed(() => {
+  if (!props.row) return '—';
+  if (props.row.operator_name) return props.row.operator_name;
+  if (props.row.operator_type === 'client') return '客户端';
+  if (props.row.operator_type === 'system') return '系统';
+  return props.row.operator_type || '客户端';
+});
+
+async function quickAddWhitelist() {
+  if (!props.row?.app_id || !reportedBinaryHash.value) return;
+  addingHash.value = true;
+  try {
+    await adminApi.post(`/apps/${encodeURIComponent(props.row.app_id)}/hashes`, {
+      sha256: reportedBinaryHash.value,
+      version: '',
+      note: `由风控事件 #${props.row.id} 登记`,
+    });
+    notify.success('已将该程序 SHA-256 加入白名单');
+    emit('hash-added');
+  } catch (e: any) {
+    notify.error(e.message);
+  } finally {
+    addingHash.value = false;
+  }
+}
+</script>
+
+<template>
+  <NDrawer
+    :show="show"
+    :width="520"
+    style="max-width: 96vw;"
+    @update:show="(v: boolean) => { if (!v) showRawJson = false; emit('update:show', v); }"
+  >
+    <NDrawerContent v-if="row" :native-scrollbar="false" closable>
+      <template #header>
+        <div class="flex-row" style="gap: 8px; flex-wrap: wrap;">
+          <span>事件详情</span>
+          <NTag size="small" :bordered="false" :type="auditActionTagType(row.action)">
+            {{ auditActionLabel(row.action) }}
+          </NTag>
+          <span class="mono muted" style="font-size: 12px; font-weight: 400;">#{{ row.id }}</span>
+        </div>
+      </template>
+
+      <div class="flex-col" style="gap: 14px;">
+        <!-- 完整性拦截专项诊断提示 -->
+        <NAlert v-if="missingBinaryHash" type="warning" :show-icon="false">
+          <div style="font-weight: 600; margin-bottom: 4px;">拦截原因：客户端未上报程序 SHA-256</div>
+          <div style="font-size: 12.5px; line-height: 1.55;">
+            该请求未携带 <code class="mono">binary_hash</code> 字段（通常是旧版客户端或自定义请求未计算 EXE 指纹）。使用最新版 C/C++ SDK 调用 <code class="mono">mixrauth_init(...)</code> 即会自动上报。
+          </div>
+        </NAlert>
+
+        <NAlert v-else-if="reportedBinaryHash" type="error" :show-icon="false">
+          <div class="flex-between" style="gap: 8px; margin-bottom: 6px;">
+            <strong style="font-size: 13px;">上报的程序 SHA-256 未在白名单中</strong>
+            <NButton
+              v-if="store.canWrite && row.app_id"
+              size="tiny"
+              type="primary"
+              :loading="addingHash"
+              @click="quickAddWhitelist"
+            >
+              <template #icon><NIcon :size="12"><Plus /></NIcon></template>
+              一键加入白名单
+            </NButton>
+          </div>
+          <div class="mono" style="font-size: 11.5px; word-break: break-all;">{{ reportedBinaryHash }}</div>
+        </NAlert>
+
+        <!-- 基本信息 -->
+        <NDescriptions bordered label-placement="left" :column="1" size="small" label-style="width: 112px;">
+          <NDescriptionsItem label="事件类型">
+            <div class="flex-row" style="gap: 8px;">
+              <NTag size="small" :bordered="false" :type="auditActionTagType(row.action)">
+                {{ auditActionLabel(row.action) }}
+              </NTag>
+              <span class="mono muted" style="font-size: 12px;">{{ row.action }}</span>
+            </div>
+          </NDescriptionsItem>
+          <NDescriptionsItem label="发生时间">
+            <span class="mono">{{ fmtTime(row.created_at) }}</span>
+          </NDescriptionsItem>
+          <NDescriptionsItem label="操作人 / 来源">
+            <span>{{ operatorDisplay }}</span>
+          </NDescriptionsItem>
+          <NDescriptionsItem label="所属应用">
+            <span class="mono">{{ row.app_id || '全局' }}</span>
+          </NDescriptionsItem>
+          <NDescriptionsItem label="关联卡密">
+            <div v-if="row.card_key" class="flex-between" style="gap: 8px;">
+              <span class="mono" style="word-break: break-all;">{{ row.card_key }}</span>
+              <CopyBtn :text="row.card_key" label="已复制卡密" />
+            </div>
+            <span v-else class="muted">—</span>
+          </NDescriptionsItem>
+          <NDescriptionsItem label="来源 IP">
+            <div v-if="row.ip" class="flex-between" style="gap: 8px;">
+              <span class="mono">{{ row.ip }}</span>
+              <CopyBtn :text="row.ip" label="已复制来源 IP" />
+            </div>
+            <span v-else class="muted">—</span>
+          </NDescriptionsItem>
+        </NDescriptions>
+
+        <!-- 结构化明细 -->
+        <div v-if="entries.length > 0">
+          <div style="font-size: 13px; font-weight: 600; color: var(--yq-ink); margin-bottom: 8px;">
+            事件具体信息
+          </div>
+          <NDescriptions bordered label-placement="left" :column="1" size="small" label-style="width: 140px;">
+            <NDescriptionsItem v-for="item in entries" :key="item.key" :label="item.label">
+              <div class="flex-between" style="gap: 8px; align-items: flex-start;">
+                <span
+                  :class="[
+                    item.mono ? 'mono' : '',
+                    item.tone === 'danger' ? 'text-danger' : item.tone === 'warning' ? 'text-warning' : '',
+                  ]"
+                  style="font-size: 12.5px; word-break: break-all; white-space: pre-wrap;"
+                >
+                  {{ item.value }}
+                </span>
+                <CopyBtn
+                  v-if="item.copyable && item.rawValue"
+                  :text="item.rawValue"
+                  :label="`已复制${item.label}`"
+                />
+              </div>
+            </NDescriptionsItem>
+          </NDescriptions>
+        </div>
+
+        <!-- 原始 JSON 折叠区 -->
+        <div v-if="rawJsonText" class="soft-panel">
+          <div class="flex-between">
+            <NButton text size="small" type="primary" @click="showRawJson = !showRawJson">
+              <template #icon><NIcon :size="13"><Code2 /></NIcon></template>
+              {{ showRawJson ? '收起原始详情 JSON' : '查看原始详情 JSON' }}
+            </NButton>
+            <CopyBtn :text="rawJsonText" button-text="复制 JSON" label="已复制原始 JSON" size="tiny" secondary />
+          </div>
+          <NCollapseTransition :show="showRawJson">
+            <pre class="code-box code-box-wrap" style="margin: 8px 0 0; font-size: 11.5px; max-height: 220px; overflow: auto;">{{ rawJsonText }}</pre>
+          </NCollapseTransition>
+        </div>
+      </div>
+    </NDrawerContent>
+  </NDrawer>
+</template>

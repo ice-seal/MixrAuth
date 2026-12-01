@@ -28,10 +28,27 @@ import { useAppStore } from '@/stores/app';
 import { notify } from '@/ui/toast';
 import EChartBox from '@/components/EChartBox.vue';
 import CopyBtn from '@/components/CopyBtn.vue';
+import AuditDetailDrawer, { type AuditLogItem } from '@/components/AuditDetailDrawer.vue';
 
 const router = useRouter();
 const store = useAppStore();
 const tab = ref<'risk' | 'trials' | 'blacklist' | 'logs'>('risk');
+const detailRow = ref<AuditLogItem | null>(null);
+const detailOpen = computed({
+  get: () => Boolean(detailRow.value),
+  set: (v: boolean) => {
+    if (!v) detailRow.value = null;
+  },
+});
+
+function openDetail(row: AuditLogItem) {
+  detailRow.value = row;
+}
+
+const clickableRowProps = (row: AuditLogItem) => ({
+  style: 'cursor: pointer;',
+  onClick: () => openDetail(row),
+});
 
 // 程序指纹 + 风控事件
 const hashes = ref<any[]>([]);
@@ -163,6 +180,12 @@ async function loadAll() {
 }
 
 watch(() => store.activeAppId, loadAll);
+watch(tab, (next) => {
+  if (next === 'risk') void loadRisk();
+  else if (next === 'trials') void loadTrials();
+  else if (next === 'blacklist') void loadBl();
+  else if (next === 'logs') void loadLogs();
+});
 onMounted(loadAll);
 
 // 7 日风控拦截柱状图
@@ -237,7 +260,7 @@ const riskColumns: DataTableColumns<any> = [
   {
     title: '事件类型',
     key: 'action',
-    width: 112,
+    width: 102,
     render: (r) =>
       h(
         NTag,
@@ -245,10 +268,34 @@ const riskColumns: DataTableColumns<any> = [
         () => auditActionLabel(r.action),
       ),
   },
-  { title: '卡密', key: 'card_key', width: 138, ellipsis: { tooltip: true }, render: (r) => h('span', { class: 'mono', style: 'font-size:12px;' }, r.card_key || '—') },
-  { title: '来源 IP', key: 'ip', width: 112, ellipsis: { tooltip: true }, render: (r) => h('span', { class: 'mono text-secondary', style: 'font-size:12px;' }, r.ip || '—') },
-  { title: '详情', key: 'detail', ellipsis: { tooltip: true }, render: (r) => h('span', { class: 'text-secondary', style: 'font-size:12px;' }, auditDetailSummary(r.detail)) },
-  { title: '时间', key: 'created_at', width: 144, align: 'right', render: (r) => h('span', { class: 'mono muted', style: 'font-size:11.5px;white-space:nowrap;' }, fmtTime(r.created_at)) },
+  { title: '卡密', key: 'card_key', width: 122, ellipsis: { tooltip: true }, render: (r) => h('span', { class: 'mono', style: 'font-size:12px;' }, r.card_key || '—') },
+  {
+    title: '详情',
+    key: 'detail',
+    ellipsis: { tooltip: true },
+    render: (r) => h('span', { class: 'text-secondary', style: 'font-size:12px;' }, auditDetailSummary(r.detail, r.action)),
+  },
+  { title: '时间', key: 'created_at', width: 132, align: 'right', render: (r) => h('span', { class: 'mono muted', style: 'font-size:11.5px;white-space:nowrap;' }, fmtTime(r.created_at)) },
+  {
+    title: '操作',
+    key: 'inspect',
+    width: 56,
+    align: 'right',
+    render: (r) =>
+      h(
+        NButton,
+        {
+          text: true,
+          size: 'small',
+          type: 'primary',
+          onClick: (e: MouseEvent) => {
+            e.stopPropagation();
+            openDetail(r);
+          },
+        },
+        () => '详情',
+      ),
+  },
 ];
 
 const trialColumns = computed<DataTableColumns<any>>(() => [
@@ -308,11 +355,11 @@ const blColumns = computed<DataTableColumns<any>>(() => [
 ]);
 
 const logColumns: DataTableColumns<any> = [
-  { title: '时间', key: 'created_at', width: 152, render: (l) => h('span', { class: 'mono muted', style: 'font-size:12px;white-space:nowrap;' }, fmtTime(l.created_at)) },
+  { title: '时间', key: 'created_at', width: 148, render: (l) => h('span', { class: 'mono muted', style: 'font-size:12px;white-space:nowrap;' }, fmtTime(l.created_at)) },
   {
     title: '事件',
     key: 'action',
-    width: 120,
+    width: 116,
     render: (l) =>
       h(
         NTag,
@@ -320,9 +367,30 @@ const logColumns: DataTableColumns<any> = [
         () => auditActionLabel(l.action),
       ),
   },
-  { title: '操作者 / 卡密', key: 'card_key', width: 200, ellipsis: { tooltip: true }, render: (l) => h('span', { class: 'mono', style: 'font-size:12.5px;' }, l.card_key || l.operator_name || (l.operator_type === 'client' ? '客户端' : l.operator_type)) },
-  { title: '来源 IP', key: 'ip', width: 135, render: (l) => h('span', { class: 'mono text-secondary', style: 'font-size:12px;' }, l.ip || '—') },
-  { title: '详情', key: 'detail', minWidth: 240, ellipsis: { tooltip: true }, render: (l) => h('span', { class: 'text-secondary', style: 'font-size:12px;' }, auditDetailSummary(l.detail)) },
+  { title: '操作者 / 卡密', key: 'card_key', width: 196, ellipsis: { tooltip: true }, render: (l) => h('span', { class: 'mono', style: 'font-size:12.5px;' }, l.card_key || l.operator_name || (l.operator_type === 'client' ? '客户端' : l.operator_type)) },
+  { title: '来源 IP', key: 'ip', width: 132, render: (l) => h('span', { class: 'mono text-secondary', style: 'font-size:12px;' }, l.ip || '—') },
+  { title: '详情', key: 'detail', minWidth: 240, ellipsis: { tooltip: true }, render: (l) => h('span', { class: 'text-secondary', style: 'font-size:12px;' }, auditDetailSummary(l.detail, l.action)) },
+  {
+    title: '操作',
+    key: 'inspect',
+    width: 68,
+    fixed: 'right',
+    align: 'right',
+    render: (l) =>
+      h(
+        NButton,
+        {
+          text: true,
+          size: 'small',
+          type: 'primary',
+          onClick: (e: MouseEvent) => {
+            e.stopPropagation();
+            openDetail(l);
+          },
+        },
+        () => '详情',
+      ),
+  },
 ];
 
 const integrityLabel = computed(() => {
@@ -417,6 +485,7 @@ const integrityLabel = computed(() => {
               :columns="riskColumns"
               :data="risks"
               :row-key="(r: any) => r.id"
+              :row-props="clickableRowProps"
               :bordered="false"
               size="small"
               flex-height
@@ -565,13 +634,25 @@ const integrityLabel = computed(() => {
       </NCard>
 
       <NCard bordered class="table-card-fill">
-        <NDataTable :columns="logColumns" :data="logs" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="920" flex-height remote />
+        <NDataTable
+          :columns="logColumns"
+          :data="logs"
+          :row-key="(r: any) => r.id"
+          :row-props="clickableRowProps"
+          :bordered="false"
+          :scroll-x="960"
+          flex-height
+          remote
+        />
         <div class="table-card-footer">
-          <span class="muted" style="font-size: 12.5px;">共 {{ logTotal }} 条审计记录</span>
+          <span class="muted" style="font-size: 12.5px;">共 {{ logTotal }} 条审计记录（点击任意行可查看完整明细）</span>
           <NPagination :page="logPage" :page-size="25" :item-count="logTotal" size="small" @update:page="(p: number) => { logPage = p; loadLogs(); }" />
         </div>
       </NCard>
     </template>
+
+    <!-- 事件 / 审计日志完整详情抽屉 -->
+    <AuditDetailDrawer v-model:show="detailOpen" :row="detailRow" @hash-added="loadRisk" />
 
     <!-- 程序指纹校验 SDK 接入说明弹窗 -->
     <NModal v-model:show="hashGuideOpen" preset="card" title="程序指纹校验（EXE SHA-256）接入说明" style="width: 600px; max-width: 94vw;">

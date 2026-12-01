@@ -22,6 +22,7 @@ import { auditActionLabel, auditActionTagType, auditTargetSummary } from '@/lib/
 import { useAppStore } from '@/stores/app';
 import EChartBox from '@/components/EChartBox.vue';
 import CopyBtn from '@/components/CopyBtn.vue';
+import AuditDetailDrawer, { type AuditLogItem } from '@/components/AuditDetailDrawer.vue';
 
 interface AuditRow {
   id: number;
@@ -54,6 +55,20 @@ const router = useRouter();
 const store = useAppStore();
 const loading = ref(false);
 const sdkModalOpen = ref(false);
+const detailRow = ref<AuditLogItem | null>(null);
+const detailOpen = computed({
+  get: () => Boolean(detailRow.value),
+  set: (v: boolean) => {
+    if (!v) detailRow.value = null;
+  },
+});
+
+const logRowProps = (row: AuditRow) => ({
+  style: 'cursor: pointer;',
+  onClick: () => {
+    detailRow.value = row;
+  },
+});
 
 const data = ref<{
   version: string;
@@ -508,6 +523,7 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
             :columns="logColumns"
             :data="data.recent_logs"
             :row-key="(r: AuditRow) => r.id"
+            :row-props="logRowProps"
             :bordered="false"
             size="small"
             flex-height
@@ -515,7 +531,7 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
           />
           <template #footer>
             <div class="flex-between" style="font-size: 12px;">
-              <span class="muted">展示最近 {{ data.recent_logs.length }} 条操作记录</span>
+              <span class="muted">展示最近 {{ data.recent_logs.length }} 条记录（点击行看详情）</span>
               <span :class="data.totals.expiring_7d > 0 ? 'text-warning' : 'muted'" class="mono">
                 7 日内到期 {{ data.totals.expiring_7d }} 张
               </span>
@@ -618,6 +634,8 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
         </div>
       </template>
     </NModal>
+
+    <AuditDetailDrawer v-model:show="detailOpen" :row="detailRow" />
   </NScrollbar>
 </template>
 
