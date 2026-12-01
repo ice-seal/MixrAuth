@@ -1,7 +1,7 @@
 <script setup lang="ts">
+import { LogOut, User } from 'lucide-vue-next'
+import { NIcon } from 'naive-ui'
 import { useAuthStore } from '@/store'
-import IconLogout from '~icons/icon-park-outline/logout'
-import IconUser from '~icons/icon-park-outline/user'
 
 const { t } = useI18n()
 const authStore = useAuthStore()
@@ -9,9 +9,18 @@ const router = useRouter()
 
 const options = computed(() => [
   {
+    type: 'render',
+    key: 'role-header',
+    render: () =>
+      h('div', { style: 'padding: 6px 12px 8px; border-bottom: 1px solid var(--yq-divider); min-width: 152px;' }, [
+        h('div', { style: 'font-size: 13px; font-weight: 600; color: var(--yq-ink);' }, authStore.userInfo?.nickname || authStore.userInfo?.username || ''),
+        h('div', { style: 'font-size: 11.5px; color: var(--yq-ink-3); margin-top: 2px;' }, authStore.roleLabel),
+      ]),
+  },
+  {
     label: t('app.userCenter'),
     key: 'userCenter',
-    icon: () => h(IconUser),
+    icon: () => h(NIcon, { size: 15 }, { default: () => h(User) }),
   },
   {
     type: 'divider',
@@ -20,7 +29,7 @@ const options = computed(() => [
   {
     label: t('app.loginOut'),
     key: 'loginOut',
-    icon: () => h(IconLogout),
+    icon: () => h(NIcon, { size: 15 }, { default: () => h(LogOut) }),
   },
 ])
 
@@ -48,18 +57,45 @@ const initial = computed(() =>
 
 <template>
   <n-dropdown trigger="click" :options="options" @select="handleSelect">
-    <div class="flex-y-center gap-2 cursor-pointer px-2 py-1 rounded-6px hover:bg-[var(--yq-surface-soft)] transition-colors">
+    <button type="button" class="yq-user-trigger">
       <n-avatar
         round
-        :size="28"
-        style="background-color: var(--yq-primary); color: #fff; font-size: 12px; font-weight: 600;"
+        :size="26"
+        style="background-color: var(--yq-primary); color: #fff; font-size: 12px; font-weight: 600; flex-shrink: 0;"
       >
         {{ initial }}
       </n-avatar>
-      <div class="flex flex-col leading-tight">
-        <span class="text-13px font-500">{{ authStore.userInfo?.nickname || authStore.userInfo?.username }}</span>
-        <span class="text-11px muted">{{ authStore.roleLabel }}</span>
-      </div>
-    </div>
+      <span class="yq-user-name">{{ authStore.userInfo?.nickname || authStore.userInfo?.username }}</span>
+    </button>
   </n-dropdown>
 </template>
+
+<style scoped>
+.yq-user-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 9px 3px 4px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--yq-ink);
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.yq-user-trigger:hover {
+  background-color: var(--yq-surface-soft);
+  border-color: var(--yq-divider);
+}
+
+.yq-user-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--yq-ink);
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+</style>

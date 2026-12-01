@@ -4,11 +4,13 @@ import { clone, min, omit, pick } from 'radash'
 import { RouterLink } from 'vue-router'
 import { usePermission } from '@/hooks'
 import Layout from '@/layouts/index.vue'
+import { useAuthStore } from '@/store/auth'
 import { $t, arrayToTree, renderIcon } from '@/utils'
 
 const metaFields: AppRoute.MetaKeys[] = [
   'title',
   'icon',
+  'group',
   'requiresAuth',
   'roles',
   'permissions',
@@ -52,7 +54,7 @@ export function createRoutes(routes: AppRoute.RowRoute[]) {
     component: Layout,
     meta: {
       title: '控制台',
-      icon: 'icon-park-outline:home',
+      icon: 'lucide:home',
     },
     children: [],
   }
@@ -83,33 +85,73 @@ function setRedirect(routes: AppRoute.Route[]) {
   })
 }
 
-export function createMenus(userRoutes: AppRoute.RowRoute[]) {
-  const resultMenus = standardizedRoutes(userRoutes)
-  const visibleMenus = resultMenus.filter(route => !route.meta.hide)
-  return arrayToTree(transformAuthRoutesToMenus(visibleMenus))
+function toMenuOption(item: AppRoute.Route, labelOverride?: string): MenuOption {
+  const labelText = labelOverride || $t(`route.${String(item.name)}`, item.meta.title)
+  return {
+    id: item.id,
+    pid: item.pid,
+    label:
+      !item.meta.menuType || item.meta.menuType === 'page'
+        ? () =>
+            h(
+              RouterLink,
+              { to: { path: item.path } },
+              { default: () => labelText },
+            )
+        : () => labelText,
+    key: item.path,
+    icon: item.meta.icon ? renderIcon(item.meta.icon) : undefined,
+  }
 }
 
-function transformAuthRoutesToMenus(userRoutes: AppRoute.Route[]) {
+export function createMenus(userRoutes: AppRoute.RowRoute[]): MenuOption[] {
   const { canAccessRoute } = usePermission()
-  return userRoutes
-    .filter(i => canAccessRoute(i.meta))
+  const authStore = useAuthStore()
+  const resultMenus = standardizedRoutes(userRoutes).filter(i => canAccessRoute(i.meta))
+
+  // 代理身份：归入单一「渠道工作台」分组，并把「账号安全」纳入侧栏方便快捷改密
+  if (authStore.isAgent) {
+    const agentOrder = ['/dashboard', '/make-cards', '/agents', '/sessions', '/balance-logs', '/user-center']
+    const items = resultMenus
+      .filter(r => agentOrder.includes(r.path))
+      .sort((a, b) => agentOrder.indexOf(a.path) - agentOrder.indexOf(b.path))
+      .map(item => toMenuOption(item, item.path === '/dashboard' ? '工作台概览' : undefined))
+    if (items.length === 0)
+      return []
+    return [
+      {
+        type: 'group',
+        label: '渠道工作台',
+        key: 'grp-channel',
+        children: items,
+      },
+    ]
+  }
+
+  // 管理员 / 观察者身份：保持「应用工作区」与「平台管理」双分组结构
+  const visible = resultMenus
+    .filter(r => !r.meta.hide)
     .sort((a, b) => (a.meta?.order ?? 999) - (b.meta?.order ?? 999))
-    .map((item) => {
-      const target: MenuOption = {
-        id: item.id,
-        pid: item.pid,
-        label:
-          !item.meta.menuType || item.meta.menuType === 'page'
-            ? () =>
-                h(
-                  RouterLink,
-                  { to: { path: item.path } },
-                  { default: () => $t(`route.${String(item.name)}`, item.meta.title) },
-                )
-            : () => $t(`route.${String(item.name)}`, item.meta.title),
-        key: item.path,
-        icon: item.meta.icon ? renderIcon(item.meta.icon) : undefined,
-      }
-      return target
+
+  const workspaceItems = visible.filter(r => r.meta.group === 'workspace').map(r => toMenuOption(r))
+  const platformItems = visible.filter(r => r.meta.group !== 'workspace').map(r => toMenuOption(r))
+
+  const groups: MenuOption[] = []
+  if (workspaceItems.length > 0) {
+    groups.push({
+      type: 'group',
+      label: '应用工作区',
+      key: 'grp-workspace',
+      children: workspaceItems,
     })
+  }
+  if (platformItems.length > 0) {
+    groups.push({
+      type: 'group',
+      label: '平台管理',
+      key: 'grp-platform',
+      children: platformItems,
+    })
+  }
+  return groups
 }

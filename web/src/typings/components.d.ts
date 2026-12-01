@@ -19,7 +19,6 @@ declare module 'vue' {
     IconParkOutlineApplicationMenu: typeof import('~icons/icon-park-outline/application-menu')['default']
     IconParkOutlineFullScreen: typeof import('~icons/icon-park-outline/full-screen')['default']
     IconParkOutlineFullScreenOne: typeof import('~icons/icon-park-outline/full-screen-one')['default']
-    IconParkOutlineHamburgerButton: typeof import('~icons/icon-park-outline/hamburger-button')['default']
     IconParkOutlineLaptopComputer: typeof import('~icons/icon-park-outline/laptop-computer')['default']
     IconParkOutlineMenuFold: typeof import('~icons/icon-park-outline/menu-fold')['default']
     IconParkOutlineMenuUnfold: typeof import('~icons/icon-park-outline/menu-unfold')['default']

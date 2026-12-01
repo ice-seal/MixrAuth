@@ -843,20 +843,31 @@ function exportCurrentCards(format: 'csv' | 'txt') {
     <!-- 主体双栏工作台（无下级权限的底层代理自动铺满右侧） -->
     <div class="aw-grid" :class="{ 'aw-grid-single': !showTree }">
       <!-- 左侧代理树 -->
-      <n-card v-if="showTree" bordered class="aw-tree-card" :content-style="{ padding: '0', display: 'flex', flexDirection: 'column', height: '100%' }">
+      <n-card v-if="showTree" bordered class="table-card-fill aw-tree-card">
+        <template #header>
+          <div class="flex-row" style="gap: 6px;">
+            <span style="font-size: 14px; font-weight: 600;">代理列表</span>
+            <span class="mono muted" style="font-size: 12px; font-weight: 400;">{{ isAdmin ? agentTotal : agentTotal + 1 }}</span>
+          </div>
+        </template>
+        <template #header-extra>
+          <n-button text size="tiny" type="primary" @click="toggleExpandAll">
+            <template #icon><n-icon :size="13"><ChevronsUpDown /></n-icon></template>
+            {{ isAllExpanded ? '收起' : '展开' }}
+          </n-button>
+        </template>
+
         <div class="aw-tree-head">
-          <n-input v-model:value="agentSearch" size="small" clearable placeholder="搜索代理账号 / 昵称">
+          <n-input v-model:value="agentSearch" size="small" clearable placeholder="搜索账号 / 昵称 / 备注">
             <template #prefix>
               <n-icon :size="13" class="muted"><Search /></n-icon>
             </template>
           </n-input>
-          <n-button size="small" quaternary :title="isAllExpanded ? '全部收起' : '全部展开'" @click="toggleExpandAll">
-            <template #icon><n-icon :size="14"><ChevronsUpDown /></n-icon></template>
-          </n-button>
         </div>
 
-        <n-scrollbar style="flex: 1; min-height: 0; padding: 6px 8px;">
+        <n-scrollbar style="flex: 1; min-height: 0;" content-style="padding: 8px 10px;">
           <n-tree
+            class="aw-org-tree"
             block-line
             show-line
             :data="treeData"
@@ -878,166 +889,203 @@ function exportCurrentCards(format: 'csv' | 'txt') {
         </div>
       </n-card>
 
-      <!-- 右侧统一工作区 -->
-      <n-card bordered class="aw-main-card" :content-style="{ padding: '0', display: 'flex', flexDirection: 'column', height: '100%' }">
-        <!-- 1. 节点档案条 -->
-        <div class="aw-profile-bar">
+      <!-- 右侧：上方独立节点档案卡 + 下方独立卡密与流水卡 -->
+      <div class="aw-detail-col">
+        <!-- 1. 节点档案独立卡片 -->
+        <n-card bordered size="small" class="aw-profile-card">
           <!-- 管理员直属 -->
           <template v-if="isAdminDirectSelected">
-            <div class="aw-profile-left">
+            <div class="aw-profile-head">
               <div class="aw-profile-title">
                 <span>管理员直属卡密</span>
                 <n-tag size="small" :bordered="false" type="info">无归属代理</n-tag>
               </div>
-              <div class="aw-profile-meta muted">
-                <span>后台直接生成或导入的卡密，不计入代理拿货成本</span>
-              </div>
-            </div>
-            <div class="aw-profile-actions">
-              <n-button size="small" secondary @click="exportCurrentCards('csv')">
-                <template #icon><n-icon :size="13"><Download /></n-icon></template>
-                导出 CSV
-              </n-button>
-              <n-button size="small" secondary @click="exportCurrentCards('txt')">导出 TXT</n-button>
+              <span class="muted" style="font-size: 12.5px;">后台直接生成或导入的卡密，不计入代理拿货成本</span>
             </div>
           </template>
 
           <!-- 全部代理 -->
           <template v-else-if="isAllAgentsSelected">
-            <div class="aw-profile-left">
+            <div class="aw-profile-head">
               <div class="aw-profile-title">
                 <span>全部代理汇总</span>
                 <n-tag size="small" :bordered="false" type="primary">{{ agentTotal }} 名代理</n-tag>
               </div>
-              <div class="aw-profile-meta mono muted">
-                <span>累计制卡 {{ totalAgentCards }} 张</span>
-              </div>
-            </div>
-            <div class="aw-profile-actions">
-              <n-button size="small" secondary @click="exportCurrentCards('csv')">
-                <template #icon><n-icon :size="13"><Download /></n-icon></template>
-                导出 CSV
-              </n-button>
-              <n-button size="small" secondary @click="exportCurrentCards('txt')">导出 TXT</n-button>
+              <span class="mono muted" style="font-size: 12.5px;">累计制卡 {{ totalAgentCards }} 张</span>
             </div>
           </template>
 
           <!-- 具体代理节点（或代理本人） -->
           <template v-else-if="selectedAgent">
-            <div class="aw-profile-left">
+            <div class="aw-profile-head">
               <div class="aw-profile-title">
-                <span class="mono">{{ selectedAgent.username }}</span>
+                <span class="mono" style="font-size: 16px;">{{ selectedAgent.username }}</span>
                 <span v-if="selectedAgent.nickname && selectedAgent.nickname !== selectedAgent.username" class="muted" style="font-weight: 400; font-size: 13px;">
-                  {{ selectedAgent.nickname }}
+                  ({{ selectedAgent.nickname }})
                 </span>
-                <n-tag size="small" :bordered="false" type="primary">L{{ selectedAgent.level }}</n-tag>
-                <n-tag v-if="isSelfSelected" size="small" :bordered="false" type="info">本人</n-tag>
                 <n-tag size="small" :bordered="false" :type="selectedAgent.status === 'enabled' ? 'success' : 'error'">
                   {{ selectedAgent.status === 'enabled' ? '正常' : '已冻结' }}
                 </n-tag>
+                <n-tag size="small" :bordered="false" type="info">
+                  {{ selectedAgent.level === 1 ? '一级代理' : selectedAgent.level === 2 ? '二级代理' : selectedAgent.level === 3 ? '三级代理' : `L${selectedAgent.level}` }}
+                </n-tag>
+                <n-tag v-if="isSelfSelected" size="small" :bordered="false" type="primary">本人</n-tag>
               </div>
-              <div class="aw-profile-meta">
-                <span>余额 <strong class="mono text-primary">{{ fmtYuan(selectedAgent.balance) }}</strong></span>
-                <span class="aw-meta-sep" />
-                <span>上级 <strong class="mono">{{ parentAgent ? parentAgent.username : '平台直属' }}</strong></span>
-                <span class="aw-meta-sep" />
-                <span>下级 <strong class="mono">{{ selectedAgent.sub_agent_count }}/{{ selectedAgent.max_sub_agents }}</strong></span>
-                <span class="aw-meta-sep" />
-                <button
+
+              <div class="aw-profile-actions">
+                <n-button v-if="isAdmin && canAdjustBalance" size="small" type="primary" secondary @click="openFundModal(selectedAgent, 'adjust')">
+                  <template #icon><n-icon :size="13"><Wallet /></n-icon></template>
+                  充扣余额
+                </n-button>
+                <n-button v-if="isDirectSubOfMe && canTransfer" size="small" type="primary" secondary @click="openFundModal(selectedAgent, 'transfer')">
+                  <template #icon><n-icon :size="13"><Send /></n-icon></template>
+                  划转余额
+                </n-button>
+                <n-button
+                  v-if="isAdmin && canManageAgents && selectedAgent.level < 3"
+                  size="small"
+                  secondary
+                  @click="openCreateAgent(selectedAgent.id)"
+                >
+                  <template #icon><n-icon :size="13"><UserPlus /></n-icon></template>
+                  新增下级
+                </n-button>
+                <n-button
                   v-if="isAdmin ? canManageAgents : isDirectSubOfMe"
-                  type="button"
-                  class="aw-price-link"
+                  size="small"
+                  secondary
                   @click="openEditAgent(selectedAgent)"
                 >
-                  已授权 {{ selectedAgent.perms.length }} 卡种 · 调价
-                </button>
-                <span v-else>已授权 <strong class="mono">{{ selectedAgent.perms.length }}</strong> 卡种</span>
+                  <template #icon><n-icon :size="13"><Pencil /></n-icon></template>
+                  编辑
+                </n-button>
+                <n-button v-if="isAdmin && canDeleteAgents" size="small" type="error" quaternary @click="removeAgent(selectedAgent)">
+                  <template #icon><n-icon :size="13"><Trash2 /></n-icon></template>
+                  删除
+                </n-button>
               </div>
             </div>
 
-            <div class="aw-profile-actions">
-              <n-button
-                v-if="isAdmin ? canManageAgents : isDirectSubOfMe"
-                size="small"
-                secondary
-                @click="openEditAgent(selectedAgent)"
-              >
-                <template #icon><n-icon :size="13"><Pencil /></n-icon></template>
-                编辑/调价
-              </n-button>
-              <n-button v-if="isAdmin && canAdjustBalance" size="small" secondary @click="openFundModal(selectedAgent, 'adjust')">
-                <template #icon><n-icon :size="13"><Wallet /></n-icon></template>
-                加扣款
-              </n-button>
-              <n-button v-if="isDirectSubOfMe && canTransfer" size="small" type="primary" secondary @click="openFundModal(selectedAgent, 'transfer')">
-                <template #icon><n-icon :size="13"><Send /></n-icon></template>
-                划转余额
-              </n-button>
-              <n-button
-                v-if="isAdmin && canManageAgents && selectedAgent.level < 3"
-                size="small"
-                secondary
-                @click="openCreateAgent(selectedAgent.id)"
-              >
-                <template #icon><n-icon :size="13"><UserPlus /></n-icon></template>
-                建下级
-              </n-button>
-              <n-button size="small" secondary @click="exportCurrentCards('csv')">
-                <template #icon><n-icon :size="13"><Download /></n-icon></template>
-                CSV
-              </n-button>
-              <n-button size="small" secondary @click="exportCurrentCards('txt')">TXT</n-button>
-              <n-button v-if="isAdmin && canDeleteAgents" size="small" type="error" quaternary @click="removeAgent(selectedAgent)">
-                <template #icon><n-icon :size="13"><Trash2 /></n-icon></template>
-              </n-button>
+            <!-- 浅青灰指标汇总条 -->
+            <div class="aw-profile-summary">
+              <div class="aw-summary-metrics">
+                <div class="aw-summary-item">
+                  <span class="aw-summary-label">可用余额</span>
+                  <span class="aw-summary-val mono" :class="isSelfSelected ? 'text-success' : ''">{{ fmtYuan(selectedAgent.balance) }}</span>
+                </div>
+                <span class="aw-meta-sep" />
+                <div class="aw-summary-item">
+                  <span class="aw-summary-label">授权卡种</span>
+                  <span class="aw-summary-val mono">{{ selectedAgent.perms.length }} 种</span>
+                  <button
+                    v-if="isAdmin ? canManageAgents : isDirectSubOfMe"
+                    type="button"
+                    class="aw-price-link"
+                    @click="openEditAgent(selectedAgent)"
+                  >
+                    调价
+                  </button>
+                </div>
+                <span class="aw-meta-sep" />
+                <div class="aw-summary-item">
+                  <span class="aw-summary-label">下级名额</span>
+                  <span class="aw-summary-val mono">{{ selectedAgent.sub_agent_count }} / {{ selectedAgent.max_sub_agents }}</span>
+                </div>
+                <template v-if="parentAgent">
+                  <span class="aw-meta-sep" />
+                  <div class="aw-summary-item">
+                    <span class="aw-summary-label">上级</span>
+                    <button type="button" class="aw-price-link mono" @click="selectNode(parentAgent.id)">
+                      {{ parentAgent.username }}
+                    </button>
+                  </div>
+                </template>
+              </div>
+              <span v-if="selectedAgent.created_at" class="mono muted" style="font-size: 11.5px;">
+                创建于 {{ fmtTime(selectedAgent.created_at) }}
+              </span>
+            </div>
+
+            <!-- 功能权限标签行 -->
+            <div class="aw-meta-row">
+              <span class="muted" style="font-size: 12px;">权限：</span>
+              <n-tag v-for="cap in selectedAgent.caps" :key="cap" size="tiny" :bordered="false">
+                {{ AGENT_CAP_LABELS[cap] || cap }}
+              </n-tag>
+              <span v-if="selectedAgent.caps.length === 0" class="muted" style="font-size: 12px;">仅基础制卡</span>
             </div>
           </template>
-        </div>
+        </n-card>
 
-        <!-- 2. 管理员视图可选切换「卡密与销量 / 余额流水」 -->
-        <div v-if="isAdmin && !isAdminDirectSelected" class="aw-subtabs">
-          <n-tabs ref="detailTabsRef" v-model:value="detailTab" type="line" size="small">
-            <n-tab name="cards">卡密与销量</n-tab>
-            <n-tab name="ledger">余额流水</n-tab>
-          </n-tabs>
-        </div>
+        <!-- 2. 下方独立卡密与流水卡片 -->
+        <n-card bordered class="table-card-fill aw-main-card">
+          <div class="aw-subcard-bar">
+            <div class="aw-subcard-left">
+              <n-tabs
+                v-if="isAdmin && !isAdminDirectSelected"
+                ref="detailTabsRef"
+                v-model:value="detailTab"
+                type="line"
+                size="small"
+                class="aw-inline-tabs"
+              >
+                <n-tab name="cards">卡密与销量</n-tab>
+                <n-tab name="ledger">余额流水</n-tab>
+              </n-tabs>
+              <div v-else class="flex-row" style="gap: 8px;">
+                <span style="font-size: 14.5px; font-weight: 600; color: var(--yq-ink);">卡密与销量</span>
+              </div>
+            </div>
 
-        <!-- 3. 主内容区 -->
-        <AgentCardsPanel
-          v-show="!isAdmin || isAdminDirectSelected || detailTab === 'cards'"
-          ref="cardsPanelRef"
-          :admin-only="isAdminDirectSelected"
-          :agent-id="activePanelAgentId"
-          :agent-name="activePanelAgentName"
-          :has-sub="activePanelHasSub"
-          :card-types="activeCardTypesForPanel"
-          @select-agent="handleCardOwnerClick"
-          @cards-changed="loadAgents"
-        />
-
-        <div v-if="isAdmin && !isAdminDirectSelected && detailTab === 'ledger'" class="aw-ledger-wrap">
-          <n-data-table
-            :columns="ledgerColumns"
-            :data="ledger"
-            :loading="ledgerLoading"
-            :row-key="(r: any) => r.id"
-            :bordered="false"
-            :scroll-x="680"
-            flex-height
-            remote
-          />
-          <div v-if="ledgerTotal > 20" class="table-card-footer" style="min-height: 40px; padding: 6px 14px;">
-            <span class="muted" style="font-size: 12px;">共 {{ ledgerTotal }} 条流水</span>
-            <n-pagination
-              :page="ledgerPage"
-              :page-size="20"
-              :item-count="ledgerTotal"
-              size="small"
-              @update:page="(p: number) => { ledgerPage = p; loadLedger(); }"
-            />
+            <div v-if="!isAdmin || isAdminDirectSelected || detailTab === 'cards'" class="aw-profile-actions">
+              <n-button size="small" secondary @click="exportCurrentCards('csv')">
+                <template #icon><n-icon :size="13"><Download /></n-icon></template>
+                导出 CSV
+              </n-button>
+              <n-button size="small" secondary @click="exportCurrentCards('txt')">
+                <template #icon><n-icon :size="13"><Download /></n-icon></template>
+                导出 TXT
+              </n-button>
+            </div>
           </div>
-        </div>
-      </n-card>
+
+          <!-- 3. 主内容区 -->
+          <AgentCardsPanel
+            v-show="!isAdmin || isAdminDirectSelected || detailTab === 'cards'"
+            ref="cardsPanelRef"
+            :admin-only="isAdminDirectSelected"
+            :agent-id="activePanelAgentId"
+            :agent-name="activePanelAgentName"
+            :has-sub="activePanelHasSub"
+            :card-types="activeCardTypesForPanel"
+            @select-agent="handleCardOwnerClick"
+            @cards-changed="loadAgents"
+          />
+
+          <div v-if="isAdmin && !isAdminDirectSelected && detailTab === 'ledger'" class="aw-ledger-wrap">
+            <n-data-table
+              :columns="ledgerColumns"
+              :data="ledger"
+              :loading="ledgerLoading"
+              :row-key="(r: any) => r.id"
+              :bordered="false"
+              :scroll-x="680"
+              flex-height
+              remote
+            />
+            <div v-if="ledgerTotal > 20" class="table-card-footer" style="min-height: 40px; padding: 6px 14px;">
+              <span class="muted" style="font-size: 12px;">共 {{ ledgerTotal }} 条流水</span>
+              <n-pagination
+                :page="ledgerPage"
+                :page-size="20"
+                :item-count="ledgerTotal"
+                size="small"
+                @update:page="(p: number) => { ledgerPage = p; loadLedger(); }"
+              />
+            </div>
+          </div>
+        </n-card>
+      </div>
     </div>
 
     <!-- 新增 / 编辑代理与卡种调价弹窗 -->
@@ -1226,36 +1274,42 @@ function exportCurrentCards(format: 'csv' | 'txt') {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 248px minmax(0, 1fr);
-  gap: 12px;
+  grid-template-columns: 272px minmax(0, 1fr);
+  gap: 14px;
 }
 
 .aw-grid-single {
   grid-template-columns: minmax(0, 1fr);
 }
 
-.aw-tree-card,
-.aw-main-card {
+.aw-tree-card {
   height: 100%;
   min-height: 0;
   overflow: hidden;
 }
 
+.aw-tree-card :deep(> .n-card-header) {
+  padding: 11px 14px !important;
+  border-bottom: 1px solid var(--yq-divider);
+}
+
 .aw-tree-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 10px 10px 8px;
+  padding: 10px 12px;
   border-bottom: 1px solid var(--yq-divider);
   flex-shrink: 0;
 }
 
 .aw-tree-foot {
-  padding: 7px 12px;
+  padding: 8px 12px;
   border-top: 1px solid var(--yq-divider);
-  font-size: 11px;
+  font-size: 11.5px;
   background-color: var(--yq-surface-subtle);
   flex-shrink: 0;
+}
+
+.aw-org-tree :deep(.n-tree-node-content) {
+  padding-top: 3px;
+  padding-bottom: 3px;
 }
 
 :deep(.agent-node-dot) {
@@ -1278,6 +1332,7 @@ function exportCurrentCards(format: 'csv' | 'txt') {
 
 :deep(.agent-node-name) {
   font-size: 13px;
+  font-weight: 500;
   flex-shrink: 0;
 }
 
@@ -1298,23 +1353,25 @@ function exportCurrentCards(format: 'csv' | 'txt') {
   margin-left: 6px;
 }
 
-.aw-profile-bar {
+.aw-detail-col {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.aw-profile-card {
+  flex-shrink: 0;
+}
+
+.aw-profile-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--yq-divider);
-  background-color: var(--yq-surface-subtle);
-  flex-shrink: 0;
-}
-
-.aw-profile-left {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
 }
 
 .aw-profile-title {
@@ -1327,19 +1384,56 @@ function exportCurrentCards(format: 'csv' | 'txt') {
   color: var(--yq-ink);
 }
 
-.aw-profile-meta {
+.aw-profile-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  margin-top: 10px;
+  padding: 8px 12px;
+  background-color: var(--yq-surface-soft);
+  border: 1px solid var(--yq-divider);
+  border-radius: 6px;
+}
+
+.aw-summary-metrics {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 8px 14px;
+}
+
+.aw-summary-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.aw-summary-label {
   font-size: 12px;
-  color: var(--yq-ink-2);
+  color: var(--yq-ink-3);
+}
+
+.aw-summary-val {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--yq-ink);
+  line-height: 1.3;
 }
 
 .aw-meta-sep {
   width: 1px;
-  height: 11px;
+  height: 12px;
   background-color: var(--yq-border);
+}
+
+.aw-meta-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
 }
 
 .aw-price-link {
@@ -1362,10 +1456,35 @@ function exportCurrentCards(format: 'csv' | 'txt') {
   gap: 6px;
 }
 
-.aw-subtabs {
-  padding: 0 14px;
+.aw-main-card {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.aw-subcard-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 16px;
+  min-height: 46px;
   border-bottom: 1px solid var(--yq-divider);
   flex-shrink: 0;
+}
+
+.aw-subcard-left {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.aw-inline-tabs :deep(.n-tabs-nav) {
+  margin-bottom: -1px;
+}
+
+.aw-inline-tabs :deep(.n-tabs-nav--line-type .n-tabs-nav-scroll-content) {
+  border-bottom: none !important;
 }
 
 .aw-ledger-wrap {

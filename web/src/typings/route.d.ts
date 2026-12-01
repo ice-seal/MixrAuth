@@ -4,6 +4,7 @@ declare namespace AppRoute {
   interface RouteMeta {
     title: string
     icon?: string
+    group?: 'workspace' | 'platform' | 'channel'
     requiresAuth?: boolean
     roles?: Entity.RoleType[]
     permissions?: Entity.PermissionCode[]

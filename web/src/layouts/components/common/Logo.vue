@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { useAppStore } from '@/store'
+import { Shield } from 'lucide-vue-next'
+import { useAppStore, useAuthStore } from '@/store'
 
 const router = useRouter()
 const appStore = useAppStore()
+const authStore = useAuthStore()
 
 const hideLogoText = computed(() => {
   if (['sidebar', 'mixed-sidebar', 'horizontal'].includes(appStore.layoutMode))
@@ -15,20 +17,80 @@ const hideLogoText = computed(() => {
 
 <template>
   <div
-    class="h-56px flex-center cursor-pointer gap-2.5 p-x-3 select-none"
+    class="yq-brand"
+    :class="{ 'is-collapsed': hideLogoText }"
     @click="router.push('/dashboard')"
   >
-    <div
-      class="w-28px h-28px rounded-6px flex-center shrink-0 font-bold text-13px text-white"
-      style="background: linear-gradient(135deg, var(--yq-primary), var(--yq-primary-hover));"
-    >
-      M
+    <div class="yq-brand-mark">
+      <n-icon :size="16" color="#ffffff">
+        <Shield />
+      </n-icon>
     </div>
-    <span
-      v-show="!hideLogoText"
-      class="text-16px font-600 tracking-tight text-ellipsis overflow-hidden whitespace-nowrap"
-    >
-      {{ appStore.brandName }}
-    </span>
+    <template v-if="!hideLogoText">
+      <span class="yq-brand-name">{{ appStore.brandName }}</span>
+      <n-tag
+        v-if="authStore.isAgent"
+        size="tiny"
+        type="primary"
+        :bordered="false"
+        class="yq-brand-badge"
+      >
+        代理端
+      </n-tag>
+      <n-tag
+        v-else
+        size="tiny"
+        :bordered="false"
+        class="yq-brand-badge mono"
+      >
+        v1.0
+      </n-tag>
+    </template>
   </div>
 </template>
+
+<style scoped>
+.yq-brand {
+  height: 56px;
+  padding: 0 16px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.yq-brand.is-collapsed {
+  justify-content: center;
+  padding: 0;
+}
+
+.yq-brand-mark {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: linear-gradient(135deg, var(--yq-primary), var(--yq-primary-hover));
+  box-shadow: 0 2px 6px rgba(43, 122, 140, 0.22);
+}
+
+.yq-brand-name {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--yq-ink);
+  letter-spacing: -0.015em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.yq-brand-badge {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 11px;
+}
+</style>

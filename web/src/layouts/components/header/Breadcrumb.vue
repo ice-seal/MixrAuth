@@ -1,50 +1,66 @@
 <script setup lang="ts">
-import { useAppStore } from '@/store'
+import { useAppStore, useAuthStore } from '@/store'
 
-const router = useRouter()
 const route = useRoute()
-const routes = computed(() => {
-  return route.matched
-})
 const appStore = useAppStore()
+const authStore = useAuthStore()
+
+const groupTitle = computed(() => {
+  if (authStore.isAgent)
+    return '代理工作台'
+  const grp = (route.meta as any)?.group
+  if (grp === 'workspace')
+    return '应用工作区'
+  if (grp === 'platform')
+    return '平台管理'
+  return '控制台'
+})
+
+const pageTitle = computed(() => {
+  if (authStore.isAgent && route.path === '/dashboard')
+    return '工作台概览'
+  const rawTitle = (route.meta as any)?.title as string | undefined
+  if (route.name)
+    return String(rawTitle || route.name)
+  return '控制台'
+})
 </script>
 
 <template>
-  <TransitionGroup v-if="appStore.showBreadcrumb" name="list" tag="ul" style="display: flex; gap:1em;">
-    <n-el
-      v-for="(item) in routes"
-      :key="item.path"
-      tag="li" style="
-            color: var(--text-color-2);
-            transition: 0.3s var(--cubic-bezier-ease-in-out);
-          "
-      class="flex-center gap-2 cursor-pointer split"
-      @click="router.push(item.path)"
-    >
-      <nova-icon v-if="appStore.showBreadcrumbIcon" :icon="item.meta.icon" />
-      <span class="whitespace-nowrap">{{ $t(`route.${String(item.name)}`, item.meta.title) }}</span>
-    </n-el>
-  </TransitionGroup>
+  <nav v-if="appStore.showBreadcrumb" class="yq-crumb" aria-label="面包屑导航">
+    <span class="yq-crumb-group">{{ groupTitle }}</span>
+    <span class="yq-crumb-sep">/</span>
+    <span class="yq-crumb-current">
+      <nova-icon v-if="appStore.showBreadcrumbIcon && route.meta?.icon" :icon="String(route.meta.icon)" :size="15" />
+      <span>{{ pageTitle }}</span>
+    </span>
+  </nav>
 </template>
 
-<style>
-.split:not(:first-child)::before {
-   content: '/';
-   padding-right:0.6em;
+<style scoped>
+.yq-crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  line-height: 1;
+  white-space: nowrap;
 }
 
-.list-move,
-.list-enter-active,
-.list-leave-active {
-  transition: all 0.3s ease;
+.yq-crumb-group {
+  color: var(--yq-ink-3);
 }
 
-.list-enter-from,.list-leave-to {
-  opacity: 0;
-  transform: translateX(-30px);
+.yq-crumb-sep {
+  color: var(--yq-border);
+  font-size: 13px;
 }
 
-.list-leave-active {
-  position: absolute;
+.yq-crumb-current {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--yq-ink);
+  font-weight: 500;
 }
 </style>

@@ -1,10 +1,8 @@
 import type { GlobalThemeOverrides } from 'naive-ui'
 import type { ProLayoutMode } from 'pro-naive-ui'
-import { colord } from 'colord'
-import { set } from 'radash'
 import { consoleApi } from '@/service'
+import { buildYingqingTheme, DEFAULT_LIGHT_PRIMARY, syncYingqingCssVars } from '@/theme/yingqing'
 import { local, setLocale } from '@/utils'
-import themeConfig from './theme.json'
 
 export type TransitionAnimation = '' | 'fade-slide' | 'fade-bottom' | 'fade-scale' | 'zoom-fade' | 'zoom-out' | 'fade'
 
@@ -16,6 +14,7 @@ export interface AppItem {
   min_version: string
   heartbeat_interval: number
   sign_pub: string
+  frozen_at?: number | null
   [key: string]: any
 }
 
@@ -26,26 +25,27 @@ const { isFullscreen, toggle } = useFullscreen(docEle)
 const { system, store } = useColorMode({ emitAuto: true })
 const isMobile = useMediaQuery('(max-width: 768px)')
 
+const UI_MIGRATION_KEY = 'mixrauth_yingqing_shell_v2'
+
 export const useAppStore = defineStore('app-store', {
   state: () => ({
     brandName: VITE_APP_NAME || 'MixrAuth',
     footerText: VITE_COPYRIGHT_INFO || 'MixrAuth · 软件授权与云验证控制台',
     lang: (VITE_DEFAULT_LANG || 'zhCN') as App.lang,
-    theme: JSON.parse(JSON.stringify(themeConfig)) as GlobalThemeOverrides,
-    primaryColor: themeConfig.common.primaryColor,
+    primaryColor: DEFAULT_LIGHT_PRIMARY,
     collapsed: false,
     grayMode: false,
     colorWeak: false,
     loadFlag: true,
     showLogo: true,
-    showTabs: true,
+    showTabs: false,
     showFooter: false,
     showProgress: true,
     showBreadcrumb: true,
-    showBreadcrumbIcon: true,
+    showBreadcrumbIcon: false,
     showWatermark: false,
     showSetting: false,
-    transitionAnimation: 'fade-slide' as TransitionAnimation,
+    transitionAnimation: 'fade' as TransitionAnimation,
     layoutMode: 'vertical' as ProLayoutMode,
     /** 管理员当前选中的应用列表与上下文（不持久化到外观设置） */
     apps: [] as AppItem[],
@@ -61,6 +61,10 @@ export const useAppStore = defineStore('app-store', {
     },
     dark(): boolean {
       return (store.value === 'auto' ? system.value : store.value) === 'dark'
+    },
+    theme(state): GlobalThemeOverrides {
+      const isDark = (store.value === 'auto' ? system.value : store.value) === 'dark'
+      return buildYingqingTheme(isDark, state.primaryColor)
     },
     fullScreen() {
       return isFullscreen.value
@@ -79,6 +83,23 @@ export const useAppStore = defineStore('app-store', {
     },
   },
   actions: {
+    /** 升级到宋韵影青精简壳层后一次性将旧默认多标签配置归位，后续仍完全尊重用户自定义 */
+    applyShellDefaultsOnce() {
+      try {
+        if (!localStorage.getItem(UI_MIGRATION_KEY)) {
+          this.showTabs = false
+          this.showBreadcrumbIcon = false
+          this.primaryColor = DEFAULT_LIGHT_PRIMARY
+          this.layoutMode = 'vertical'
+          this.transitionAnimation = 'fade'
+          localStorage.setItem(UI_MIGRATION_KEY, '1')
+        }
+      }
+      catch {
+        // 忽略受限存储环境
+      }
+      syncYingqingCssVars(this.dark, this.primaryColor)
+    },
     selectApp(id: string) {
       this.setCurrentAppId(id)
     },
@@ -118,22 +139,21 @@ export const useAppStore = defineStore('app-store', {
         local.remove('currentAppId')
     },
     resetAlltheme() {
-      this.theme = JSON.parse(JSON.stringify(themeConfig))
-      this.primaryColor = themeConfig.common.primaryColor
+      this.primaryColor = DEFAULT_LIGHT_PRIMARY
       this.collapsed = false
       this.grayMode = false
       this.colorWeak = false
       docEle.value.classList.remove('gray-mode', 'color-weak')
       this.loadFlag = true
       this.showLogo = true
-      this.showTabs = true
+      this.showTabs = false
       this.showFooter = false
       this.showBreadcrumb = true
-      this.showBreadcrumbIcon = true
+      this.showBreadcrumbIcon = false
       this.showWatermark = false
-      this.transitionAnimation = 'fade-slide'
+      this.transitionAnimation = 'fade'
       this.layoutMode = 'vertical'
-      this.setPrimaryColor(this.primaryColor)
+      syncYingqingCssVars(this.dark, this.primaryColor)
     },
     setAppLang(lang: App.lang) {
       setLocale(lang)
@@ -141,21 +161,15 @@ export const useAppStore = defineStore('app-store', {
       this.lang = lang
     },
     setPrimaryColor(color: string) {
-      const brightenColor = colord(color).lighten(0.05).toHex()
-      const darkenColor = colord(color).darken(0.05).toHex()
-      set(this.theme, 'common.primaryColor', color)
-      set(this.theme, 'common.primaryColorHover', brightenColor)
-      set(this.theme, 'common.primaryColorPressed', darkenColor)
-      set(this.theme, 'common.primaryColorSuppl', brightenColor)
-      set(this.theme, 'common.infoColor', color)
-      set(this.theme, 'common.infoColorHover', brightenColor)
-      set(this.theme, 'common.infoColorPressed', darkenColor)
-      set(this.theme, 'common.infoColorSuppl', brightenColor)
-      document.documentElement.style.setProperty('--yq-primary', color)
-      document.documentElement.style.setProperty('--yq-primary-hover', brightenColor)
+      this.primaryColor = color || DEFAULT_LIGHT_PRIMARY
+      syncYingqingCssVars(this.dark, this.primaryColor)
     },
     setColorMode(mode: 'light' | 'dark' | 'auto') {
       store.value = mode
+      syncYingqingCssVars(this.dark, this.primaryColor)
+    },
+    toggleColorMode() {
+      this.setColorMode(this.dark ? 'light' : 'dark')
     },
     toggleCollapse() {
       this.collapsed = !this.collapsed
@@ -163,7 +177,7 @@ export const useAppStore = defineStore('app-store', {
     toggleFullScreen() {
       toggle()
     },
-    async reloadPage(delay = 350) {
+    async reloadPage(delay = 220) {
       this.loadFlag = false
       await nextTick()
       if (delay) {

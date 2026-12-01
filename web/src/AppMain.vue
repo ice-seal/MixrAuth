@@ -3,6 +3,7 @@ import type { App } from 'vue'
 import { darkTheme } from 'naive-ui'
 import { installRouter } from '@/router'
 import { installPinia, useAppStore } from '@/store'
+import { syncYingqingCssVars } from '@/theme/yingqing'
 import { naiveI18nOptions } from '@/utils'
 
 const initializationPromise = (async () => {
@@ -22,8 +23,15 @@ const initializationPromise = (async () => {
 await initializationPromise
 
 const appStore = useAppStore()
-// 启动时同步已保存的主题色到 Naive UI 与 CSS 变量
-appStore.setPrimaryColor(appStore.primaryColor)
+appStore.applyShellDefaultsOnce()
+
+watch(
+  () => [appStore.dark, appStore.primaryColor] as const,
+  ([isDark, color]) => {
+    syncYingqingCssVars(isDark, color)
+  },
+  { immediate: true },
+)
 
 const naiveLocale = computed(() => {
   return naiveI18nOptions[appStore.lang] ? naiveI18nOptions[appStore.lang] : naiveI18nOptions.zhCN
@@ -34,7 +42,7 @@ const naiveLocale = computed(() => {
   <n-config-provider
     class="wh-full"
     inline-theme-disabled
-    :theme="appStore.colorMode === 'dark' ? darkTheme : null"
+    :theme="appStore.dark ? darkTheme : null"
     :locale="naiveLocale.locale"
     :date-locale="naiveLocale.dateLocale"
     :theme-overrides="appStore.theme"

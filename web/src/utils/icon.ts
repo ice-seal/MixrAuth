@@ -1,53 +1,75 @@
 import type { Component } from 'vue'
+import {
+  Boxes,
+  Cloud,
+  Ghost,
+  Home,
+  KeyRound,
+  LayoutDashboard,
+  PlusCircle,
+  Radio,
+  Settings,
+  Shield,
+  ShieldCheck,
+  Tags,
+  User,
+  UserCog,
+  Users,
+  Wallet,
+} from 'lucide-vue-next'
 import { NIcon } from 'naive-ui'
-import IconAddOne from '~icons/icon-park-outline/add-one'
-import IconApplicationTwo from '~icons/icon-park-outline/application-two'
-import IconCloudStorage from '~icons/icon-park-outline/cloud-storage'
-import IconDashboardOne from '~icons/icon-park-outline/dashboard-one'
-import IconEveryUser from '~icons/icon-park-outline/every-user'
-import IconGhost from '~icons/icon-park-outline/ghost'
-import IconHome from '~icons/icon-park-outline/home'
-import IconKeyOne from '~icons/icon-park-outline/key-one'
-import IconOnlineMeeting from '~icons/icon-park-outline/online-meeting'
-import IconPeopleSafeOne from '~icons/icon-park-outline/people-safe-one'
-import IconSettingTwo from '~icons/icon-park-outline/setting-two'
-import IconShield from '~icons/icon-park-outline/shield'
-import IconTagOne from '~icons/icon-park-outline/tag-one'
-import IconUser from '~icons/icon-park-outline/user'
-import IconWallet from '~icons/icon-park-outline/wallet'
 
 /**
- * 全量本地静态打包的路由与菜单图标表，彻底脱离外网 api.iconify.design 运行时请求。
+ * 全量本地静态打包的 Lucide 细线条图标映射（零外网请求，全站视觉统一 1.5px 线性美学）。
  */
 const STATIC_ICONS: Record<string, Component> = {
-  'icon-park-outline:dashboard-one': IconDashboardOne,
-  'icon-park-outline:add-one': IconAddOne,
-  'icon-park-outline:every-user': IconEveryUser,
-  'icon-park-outline:key-one': IconKeyOne,
-  'icon-park-outline:tag-one': IconTagOne,
-  'icon-park-outline:online-meeting': IconOnlineMeeting,
-  'icon-park-outline:wallet': IconWallet,
-  'icon-park-outline:application-two': IconApplicationTwo,
-  'icon-park-outline:cloud-storage': IconCloudStorage,
-  'icon-park-outline:shield': IconShield,
-  'icon-park-outline:people-safe-one': IconPeopleSafeOne,
-  'icon-park-outline:setting-two': IconSettingTwo,
-  'icon-park-outline:user': IconUser,
-  'icon-park-outline:ghost': IconGhost,
-  'icon-park-outline:home': IconHome,
+  // 语义化键名
+  'lucide:dashboard': LayoutDashboard,
+  'lucide:make-cards': PlusCircle,
+  'lucide:agents': Users,
+  'lucide:cards': KeyRound,
+  'lucide:card-types': Tags,
+  'lucide:sessions': Radio,
+  'lucide:balance-logs': Wallet,
+  'lucide:apps': Boxes,
+  'lucide:cloud': Cloud,
+  'lucide:security': ShieldCheck,
+  'lucide:admins': UserCog,
+  'lucide:settings': Settings,
+  'lucide:user': User,
+  'lucide:shield': Shield,
+  'lucide:ghost': Ghost,
+  'lucide:home': Home,
+
+  // 兼容旧标签缓存中的 icon-park-outline 键名
+  'icon-park-outline:dashboard-one': LayoutDashboard,
+  'icon-park-outline:add-one': PlusCircle,
+  'icon-park-outline:every-user': Users,
+  'icon-park-outline:key-one': KeyRound,
+  'icon-park-outline:tag-one': Tags,
+  'icon-park-outline:online-meeting': Radio,
+  'icon-park-outline:wallet': Wallet,
+  'icon-park-outline:application-two': Boxes,
+  'icon-park-outline:cloud-storage': Cloud,
+  'icon-park-outline:shield': ShieldCheck,
+  'icon-park-outline:people-safe-one': UserCog,
+  'icon-park-outline:setting-two': Settings,
+  'icon-park-outline:user': User,
+  'icon-park-outline:ghost': Ghost,
+  'icon-park-outline:home': Home,
 }
 
 export function resolveIconComponent(icon?: string): Component | undefined {
   if (!icon)
     return undefined
-  return STATIC_ICONS[icon] ?? IconHome
+  return STATIC_ICONS[icon] ?? Home
 }
 
 export function renderIcon(icon?: string, props?: import('naive-ui').IconProps) {
   if (!icon)
     return
 
-  return () => createIcon(icon, props)
+  return () => createIcon(icon, { size: 17, ...props })
 }
 
 export function createIcon(icon?: string, props?: import('naive-ui').IconProps) {
@@ -57,5 +79,5 @@ export function createIcon(icon?: string, props?: import('naive-ui').IconProps) 
   const Comp = resolveIconComponent(icon)
   if (!Comp)
     return
-  return h(NIcon, props, { default: () => h(Comp) })
+  return h(NIcon, { size: 17, ...props }, { default: () => h(Comp) })
 }

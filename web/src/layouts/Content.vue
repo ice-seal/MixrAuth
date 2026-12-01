@@ -7,9 +7,14 @@ const routeStore = useRouteStore()
 
 <template>
   <n-el
-    class="h-full min-h-0 flex flex-col overflow-auto"
-    :class="[appStore.layoutMode === 'full-content' ? 'p-0' : 'p-14px']"
-    style="background-color: var(--yq-canvas);"
+    class="h-full min-h-0 flex flex-col overflow-auto yq-content-shell"
+    :class="[
+      appStore.layoutMode === 'full-content'
+        ? 'p-0'
+        : appStore.isMobile
+          ? 'p-14px'
+          : 'p-20px',
+    ]"
   >
     <router-view v-slot="{ Component, route }">
       <transition :name="appStore.transitionAnimation" mode="out-in">
@@ -20,3 +25,9 @@ const routeStore = useRouteStore()
     </router-view>
   </n-el>
 </template>
+
+<style scoped>
+.yq-content-shell {
+  background-color: var(--yq-canvas);
+}
+</style>

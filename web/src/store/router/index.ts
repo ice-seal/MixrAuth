@@ -39,7 +39,7 @@ export const useRouteStore = defineStore('route-store', {
 
       const routes = createRoutes(rowRoutes)
       router.addRoute(routes)
-      this.menus = createMenus(rowRoutes)
+      this.menus = markRaw(createMenus(rowRoutes)) as any
       this.cacheRoutes = generateCacheRoutes(rowRoutes)
       this.isInitAuthRoute = true
     },
