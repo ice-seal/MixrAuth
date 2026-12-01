@@ -1025,4 +1025,85 @@ describe('MixrAuth 全链路集成测试', () => {
     const varsAfterBl = await v2Call('/api/v1/vars', 'demo', demoPub, {}, trialTok);
     assert.equal(varsAfterBl.code, E.BLACKLISTED);
   });
+
+  it('12. 公告中心：全应用客户端公告总览、定时窗口校验与代理生效公告拉取', async () => {
+    const now = Date.now();
+    // 1. 倒置定时窗口（start_at >= end_at）应被 400 拒绝
+    const badClientAnn = await app.inject({
+      method: 'POST',
+      url: '/console/api/apps/demo/announcements',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { title: '非法时间', start_at: now + 3600_000, end_at: now + 1000 },
+    });
+    assert.equal(badClientAnn.statusCode, 400);
+
+    const badAgentNotice = await app.inject({
+      method: 'POST',
+      url: '/console/api/agent-notices',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { title: '非法代理公告时间', start_at: now + 3600_000, end_at: now + 1000 },
+    });
+    assert.equal(badAgentNotice.statusCode, 400);
+
+    // 2. 为 app2 创建一条客户端公告，验证 GET /console/api/announcements 返回跨应用列表且带 app_name
+    const app2Ann = await app.inject({
+      method: 'POST',
+      url: '/console/api/apps/app2/announcements',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { title: 'App2 强弹窗通知', content: '升级提示', type: 'popup', sort: 1, start_at: now - 60_000, end_at: now + 3600_000 },
+    });
+    assert.equal(app2Ann.statusCode, 200);
+
+    const allAnns = await app.inject({
+      method: 'GET',
+      url: '/console/api/announcements',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(allAnns.statusCode, 200);
+    const items = allAnns.json().data as any[];
+    assert.ok(items.some((a) => a.app_id === 'demo' && a.app_name));
+    assert.ok(items.some((a) => a.app_id === 'app2' && a.app_name === 'Second App' && a.type === 'popup'));
+
+    // 3. 创建 1 条生效中强弹窗代理公告 + 1 条未来待生效代理公告，验证 /agent-notices/active 仅返回生效中条目
+    const liveNotice = await app.inject({
+      method: 'POST',
+      url: '/console/api/agent-notices',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { title: '节前备货提醒', content: '请提前充值', type: 'popup', enabled: true, sort: 0, start_at: now - 60_000, end_at: now + 3600_000 },
+    });
+    assert.equal(liveNotice.statusCode, 200);
+
+    const futureNotice = await app.inject({
+      method: 'POST',
+      url: '/console/api/agent-notices',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { title: '未来定时公告', content: '尚未到点', type: 'info', enabled: true, sort: 1, start_at: now + 3600_000, end_at: now + 7200_000 },
+    });
+    assert.equal(futureNotice.statusCode, 200);
+
+    // 恢复 agent1 状态并由代理拉取生效公告
+    const agList = (await app.inject({ method: 'GET', url: '/console/api/agents', headers: { authorization: `Bearer ${adminToken}` } })).json().data.items;
+    const ag1 = agList.find((a: any) => a.username === 'agent1');
+    await app.inject({
+      method: 'PUT',
+      url: `/console/api/agents/${ag1.id}`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { status: 'enabled' },
+    });
+    const ag1Login = await app.inject({
+      method: 'POST',
+      url: '/console/api/auth/login',
+      payload: { username: 'agent1', password: 'AgentPassword1' },
+    });
+    const ag1Token = ag1Login.json().data.token;
+    const activeNoticesRes = await app.inject({
+      method: 'GET',
+      url: '/console/api/agent-notices/active',
+      headers: { authorization: `Bearer ${ag1Token}` },
+    });
+    assert.equal(activeNoticesRes.statusCode, 200);
+    const activeNotices = activeNoticesRes.json().data as any[];
+    assert.ok(activeNotices.some((n) => n.title === '节前备货提醒' && n.type === 'popup'));
+    assert.ok(!activeNotices.some((n) => n.title === '未来定时公告'));
+  });
 });

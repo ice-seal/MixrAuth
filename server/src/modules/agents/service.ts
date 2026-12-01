@@ -695,6 +695,11 @@ export function saveAgentNotice(
   if (input.id) {
     const cur = one<AgentNoticeRow>('SELECT * FROM agent_notices WHERE id = ?', input.id);
     if (!cur) throw new ApiError(E.BAD_REQUEST, '代理公告不存在', undefined, 404);
+    const nextStart = input.start_at === undefined ? cur.start_at : input.start_at;
+    const nextEnd = input.end_at === undefined ? cur.end_at : input.end_at;
+    if (nextStart !== null && nextEnd !== null && nextStart >= nextEnd) {
+      throw new ApiError(E.BAD_REQUEST, '结束时间必须晚于开始时间');
+    }
     run(
       'UPDATE agent_notices SET title = ?, content = ?, type = ?, enabled = ?, sort = ?, start_at = ?, end_at = ? WHERE id = ?',
       input.title,
@@ -702,12 +707,17 @@ export function saveAgentNotice(
       input.type ?? cur.type,
       input.enabled === undefined ? cur.enabled : input.enabled ? 1 : 0,
       input.sort ?? cur.sort,
-      input.start_at === undefined ? cur.start_at : input.start_at,
-      input.end_at === undefined ? cur.end_at : input.end_at,
+      nextStart,
+      nextEnd,
       input.id,
     );
     addLog('agent_notice_update', { ip, detail: { id: input.id, title: input.title }, operator: op });
     return one<AgentNoticeRow>('SELECT * FROM agent_notices WHERE id = ?', input.id)!;
+  }
+  const nextStart = input.start_at ?? null;
+  const nextEnd = input.end_at ?? null;
+  if (nextStart !== null && nextEnd !== null && nextStart >= nextEnd) {
+    throw new ApiError(E.BAD_REQUEST, '结束时间必须晚于开始时间');
   }
   const r = run(
     'INSERT INTO agent_notices (title, content, type, enabled, sort, start_at, end_at, created_at) VALUES (?,?,?,?,?,?,?,?)',
@@ -716,8 +726,8 @@ export function saveAgentNotice(
     input.type ?? 'info',
     input.enabled === false ? 0 : 1,
     input.sort ?? 0,
-    input.start_at ?? null,
-    input.end_at ?? null,
+    nextStart,
+    nextEnd,
     Date.now(),
   );
   const id = Number(r.lastInsertRowid);

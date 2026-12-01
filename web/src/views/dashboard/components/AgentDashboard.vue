@@ -269,8 +269,17 @@ async function quickMake() {
             <NScrollbar style="flex: 1; min-height: 0;">
               <div v-if="data.notices?.length" class="flex-col" style="gap: 10px;">
                 <div v-for="n in data.notices" :key="n.id" class="soft-panel" style="padding: 10px 12px;">
-                  <div class="flex-between">
-                    <strong class="truncate" style="font-size: 13px;">{{ n.title }}</strong>
+                  <div class="flex-between" style="gap: 8px;">
+                    <div class="flex-row" style="gap: 6px; min-width: 0;">
+                      <NTag
+                        size="tiny"
+                        :bordered="false"
+                        :type="n.type === 'popup' ? 'error' : n.type === 'warning' ? 'warning' : 'info'"
+                      >
+                        {{ n.type === 'popup' ? '强弹窗' : n.type === 'warning' ? '警告' : '通知' }}
+                      </NTag>
+                      <strong class="truncate" style="font-size: 13px;">{{ n.title }}</strong>
+                    </div>
                     <span class="mono muted" style="font-size: 11.5px; flex-shrink: 0;">{{ fmtTime(n.created_at) }}</span>
                   </div>
                   <p class="text-secondary" style="margin: 5px 0 0; font-size: 12.5px; white-space: pre-line;">{{ n.content }}</p>

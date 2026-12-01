@@ -5,6 +5,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { count } from '../../db/index.js';
+import { getActiveAgentNotices } from '../../core/audit.js';
 import { requireConsole } from '../auth/index.js';
 import { idParam, nullableTs, ok, opOf, paging, parseOr400 } from '../shared.js';
 import {
@@ -153,7 +154,11 @@ export function registerAgentRoutes(app: FastifyInstance): void {
     return ok(reply, listBalanceLogs(agentId, p.page, p.pageSize));
   });
 
-  // ---------- 代理公告管理 ----------
+  // ---------- 代理公告管理与生效查询 ----------
+  app.get('/console/api/agent-notices/active', { preHandler: requireConsole('dashboard:view') }, async (_req, reply) =>
+    ok(reply, getActiveAgentNotices()),
+  );
+
   app.get('/console/api/agent-notices', { preHandler: requireConsole('agents:notices:read') }, async (_req, reply) =>
     ok(reply, listAgentNotices()),
   );

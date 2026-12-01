@@ -24,6 +24,7 @@ import {
   TabBar,
   UserCenter,
 } from './components'
+import AgentNoticeBell from './components/header/AgentNoticeBell.vue'
 import Content from './Content.vue'
 
 const route = useRoute()
@@ -214,6 +215,7 @@ async function copyActivePubKey() {
     <template #nav-right>
       <div class="yq-nav-right">
         <template v-if="appStore.isMobile">
+          <AgentNoticeBell v-if="authStore.isAgent" />
           <n-button quaternary circle size="small" @click="showMobileDrawer = true">
             <template #icon>
               <n-icon :size="18">
@@ -246,6 +248,8 @@ async function copyActivePubKey() {
           >
             可用余额 {{ fmtYuan(authStore.userInfo.agent_profile.balance) }}
           </n-tag>
+
+          <AgentNoticeBell v-if="authStore.isAgent" />
 
           <n-tooltip trigger="hover">
             <template #trigger>

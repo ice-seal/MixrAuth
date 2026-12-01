@@ -399,7 +399,13 @@ export function registerAppRoutes(app: FastifyInstance): void {
     return ok(reply, { deleted: true });
   });
 
-  // ---------- 客户端公告 ----------
+  // ---------- 客户端公告（支持按单应用或全站总览） ----------
+  app.get('/console/api/announcements', { preHandler: requireConsole('cloud:read') }, async (req, reply) => {
+    const q = (req.query ?? {}) as { app_id?: string };
+    const appId = (q.app_id || '').trim() || undefined;
+    return ok(reply, listAnnouncements(appId));
+  });
+
   app.get('/console/api/apps/:appId/announcements', { preHandler: requireConsole('cloud:read') }, async (req, reply) => {
     const { appId } = req.params as { appId: string };
     return ok(reply, listAnnouncements(appId));

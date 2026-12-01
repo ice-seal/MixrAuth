@@ -402,8 +402,23 @@ export function deleteVariable(appId: string, key: string, op: Operator, ip?: st
 
 // ---------- 客户端公告 ----------
 
-export function listAnnouncements(appId: string): AnnouncementRow[] {
-  return all<AnnouncementRow>('SELECT * FROM announcements WHERE app_id = ? ORDER BY sort ASC, id DESC', appId);
+export function listAnnouncements(appId?: string): Array<AnnouncementRow & { app_name: string }> {
+  if (appId) {
+    return all<AnnouncementRow & { app_name: string }>(
+      `SELECT a.*, COALESCE(ap.name, a.app_id) AS app_name
+       FROM announcements a
+       LEFT JOIN apps ap ON ap.app_id = a.app_id
+       WHERE a.app_id = ?
+       ORDER BY a.sort ASC, a.id DESC`,
+      appId,
+    );
+  }
+  return all<AnnouncementRow & { app_name: string }>(
+    `SELECT a.*, COALESCE(ap.name, a.app_id) AS app_name
+     FROM announcements a
+     LEFT JOIN apps ap ON ap.app_id = a.app_id
+     ORDER BY a.sort ASC, a.id DESC`,
+  );
 }
 
 export function saveAnnouncement(
@@ -425,6 +440,11 @@ export function saveAnnouncement(
   if (input.id) {
     const cur = one<AnnouncementRow>('SELECT * FROM announcements WHERE id = ? AND app_id = ?', input.id, appId);
     if (!cur) throw new ApiError(E.BAD_REQUEST, '公告不存在', undefined, 404);
+    const nextStart = input.start_at === undefined ? cur.start_at : input.start_at;
+    const nextEnd = input.end_at === undefined ? cur.end_at : input.end_at;
+    if (nextStart !== null && nextEnd !== null && nextStart >= nextEnd) {
+      throw new ApiError(E.BAD_REQUEST, '结束时间必须晚于开始时间');
+    }
     run(
       'UPDATE announcements SET title = ?, content = ?, type = ?, enabled = ?, sort = ?, start_at = ?, end_at = ? WHERE id = ?',
       input.title,
@@ -432,12 +452,17 @@ export function saveAnnouncement(
       input.type ?? cur.type,
       input.enabled === undefined ? cur.enabled : input.enabled ? 1 : 0,
       input.sort ?? cur.sort,
-      input.start_at === undefined ? cur.start_at : input.start_at,
-      input.end_at === undefined ? cur.end_at : input.end_at,
+      nextStart,
+      nextEnd,
       input.id,
     );
     addLog('announcement_update', { appId, ip, detail: { id: input.id, title: input.title }, operator: op });
     return one<AnnouncementRow>('SELECT * FROM announcements WHERE id = ?', input.id)!;
+  }
+  const nextStart = input.start_at ?? null;
+  const nextEnd = input.end_at ?? null;
+  if (nextStart !== null && nextEnd !== null && nextStart >= nextEnd) {
+    throw new ApiError(E.BAD_REQUEST, '结束时间必须晚于开始时间');
   }
   const r = run(
     `INSERT INTO announcements (app_id, title, content, type, enabled, sort, start_at, end_at, created_at)
@@ -448,8 +473,8 @@ export function saveAnnouncement(
     input.type ?? 'info',
     input.enabled === false ? 0 : 1,
     input.sort ?? 0,
-    input.start_at ?? null,
-    input.end_at ?? null,
+    nextStart,
+    nextEnd,
     Date.now(),
   );
   const id = Number(r.lastInsertRowid);

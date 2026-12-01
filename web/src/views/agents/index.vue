@@ -3,7 +3,6 @@ import type { DataTableColumns, TabsInst, TreeOption } from 'naive-ui'
 import {
   ChevronsUpDown,
   Download,
-  Megaphone,
   Network,
   Pencil,
   Plus,
@@ -16,7 +15,7 @@ import {
   UserPlus,
   Wallet,
 } from 'lucide-vue-next'
-import { NButton, NIcon, NPopconfirm, NTag } from 'naive-ui'
+import { NButton, NIcon, NTag } from 'naive-ui'
 import AgentCardsPanel from '@/components/AgentCardsPanel.vue'
 import { AGENT_CAP_LABELS, fmtTime, fmtYuan } from '@/lib/format'
 import { consoleApi } from '@/service'
@@ -68,8 +67,6 @@ const canManageAgents = computed(() => authStore.hasPerm('agents:manage'))
 const canDeleteAgents = computed(() => authStore.hasPerm('agents:delete'))
 const canAdjustBalance = computed(() => authStore.hasPerm('agents:balance_adjust'))
 const canTransfer = computed(() => authStore.hasPerm('agents:transfer'))
-const canReadNotices = computed(() => authStore.hasPerm('agents:notices:read'))
-const canWriteNotices = computed(() => authStore.hasPerm('agents:notices:write'))
 
 const showTree = computed(() => isAdmin.value || canManageAgents.value)
 
@@ -94,19 +91,6 @@ const ledger = ref<any[]>([])
 const ledgerTotal = ref(0)
 const ledgerPage = ref(1)
 const ledgerLoading = ref(false)
-
-// 代理公告抽屉（管理员）
-const notices = ref<any[]>([])
-const noticeDrawerOpen = ref(false)
-const noticeFormOpen = ref(false)
-const noticeForm = reactive({
-  id: 0,
-  title: '',
-  content: '',
-  type: 'info' as 'info' | 'warning' | 'popup',
-  enabled: true,
-  sort: 0,
-})
 
 const agentMap = computed(() => {
   const m = new Map<number, AgentItem>()
@@ -409,17 +393,6 @@ async function loadLedger() {
   }
 }
 
-async function loadNotices() {
-  if (!canReadNotices.value)
-    return
-  try {
-    notices.value = await consoleApi.get('/agent-notices')
-  }
-  catch {
-    /* ignore */
-  }
-}
-
 const mountedReady = ref(false)
 
 watch(selectedKey, () => {
@@ -437,7 +410,7 @@ watch(agentSearch, (val) => {
 })
 
 onMounted(async () => {
-  await Promise.all([loadCardTypes(), loadAgents(), loadNotices()])
+  await Promise.all([loadCardTypes(), loadAgents()])
   mountedReady.value = true
   if (isAdmin.value)
     await loadLedger()
@@ -706,47 +679,6 @@ async function submitFund() {
   }
 }
 
-// ==================== 代理公告（管理员抽屉） ====================
-function openNoticeEditor(n?: any) {
-  noticeForm.id = n?.id ?? 0
-  noticeForm.title = n?.title ?? ''
-  noticeForm.content = n?.content ?? ''
-  noticeForm.type = n?.type ?? 'info'
-  noticeForm.enabled = n ? Boolean(n.enabled) : true
-  noticeForm.sort = n?.sort ?? 0
-  noticeFormOpen.value = true
-}
-
-async function saveNotice() {
-  if (!noticeForm.title.trim())
-    return notify.error('请输入公告标题')
-  try {
-    if (noticeForm.id) {
-      await consoleApi.put(`/agent-notices/${noticeForm.id}`, noticeForm)
-    }
-    else {
-      await consoleApi.post('/agent-notices', noticeForm)
-    }
-    notify.success('公告已保存')
-    noticeFormOpen.value = false
-    await loadNotices()
-  }
-  catch (e: any) {
-    notify.error(e.message)
-  }
-}
-
-async function delNotice(id: number) {
-  try {
-    await consoleApi.del(`/agent-notices/${id}`)
-    notify.success('已删除公告')
-    await loadNotices()
-  }
-  catch (e: any) {
-    notify.error(e.message)
-  }
-}
-
 const REASON_LABEL: Record<string, { label: string, type: 'success' | 'info' | 'warning' | 'error' | 'default' }> = {
   recharge: { label: '管理员充值', type: 'success' },
   deduct: { label: '管理员扣款', type: 'error' },
@@ -824,10 +756,6 @@ function exportCurrentCards(format: 'csv' | 'txt') {
         <n-button v-if="isAgent" type="primary" @click="router.push('/make-cards')">
           <template #icon><n-icon :size="14"><Sparkles /></n-icon></template>
           自助制卡
-        </n-button>
-        <n-button v-if="canReadNotices" secondary @click="noticeDrawerOpen = true">
-          <template #icon><n-icon :size="14"><Megaphone /></n-icon></template>
-          代理公告
         </n-button>
         <n-button v-if="isAdmin && canManageAgents" type="primary" @click="openCreateAgent(null)">
           <template #icon><n-icon :size="14"><Plus /></n-icon></template>
@@ -1192,77 +1120,6 @@ function exportCurrentCards(format: 'csv' | 'txt') {
         <div style="display: flex; justify-content: flex-end; gap: 8px;">
           <n-button @click="fundModal = false">取消</n-button>
           <n-button type="primary" :loading="fundBusy" @click="submitFund">确认</n-button>
-        </div>
-      </template>
-    </n-modal>
-
-    <!-- 代理公告管理抽屉（管理员） -->
-    <n-drawer v-model:show="noticeDrawerOpen" :width="480">
-      <n-drawer-content title="代理公告管理" closable>
-        <template #header>
-          <div class="flex-between" style="width: 100%;">
-            <span>代理公告管理</span>
-            <n-button v-if="canWriteNotices" size="small" type="primary" @click="openNoticeEditor()">发布公告</n-button>
-          </div>
-        </template>
-        <div class="flex-col" style="gap: 10px;">
-          <n-card v-for="n in notices" :key="n.id" size="small" bordered>
-            <div class="flex-between">
-              <div class="flex-row">
-                <n-tag size="tiny" :bordered="false" :type="n.type === 'warning' ? 'warning' : n.type === 'popup' ? 'error' : 'info'">
-                  {{ n.type === 'warning' ? '警告' : n.type === 'popup' ? '弹窗' : '通知' }}
-                </n-tag>
-                <strong style="font-size: 13.5px;">{{ n.title }}</strong>
-                <n-tag v-if="!n.enabled" size="tiny" :bordered="false">已停用</n-tag>
-              </div>
-              <div v-if="canWriteNotices" class="flex-row" style="gap: 4px;">
-                <n-button text size="tiny" type="primary" @click="openNoticeEditor(n)">编辑</n-button>
-                <NPopconfirm @positive-click="delNotice(n.id)">
-                  <template #trigger>
-                    <n-button text size="tiny" type="error">删除</n-button>
-                  </template>
-                  确认删除此公告？
-                </NPopconfirm>
-              </div>
-            </div>
-            <div v-if="n.content" class="text-secondary" style="font-size: 12.5px; margin-top: 6px; white-space: pre-wrap;">
-              {{ n.content }}
-            </div>
-          </n-card>
-          <n-empty v-if="notices.length === 0" description="暂无代理公告" />
-        </div>
-      </n-drawer-content>
-    </n-drawer>
-
-    <!-- 编辑/发布公告弹窗 -->
-    <n-modal v-model:show="noticeFormOpen" preset="card" :title="noticeForm.id ? '编辑代理公告' : '发布代理公告'" style="width: 480px; max-width: 92vw;">
-      <n-form label-placement="top" size="small">
-        <n-form-item label="标题">
-          <n-input v-model:value="noticeForm.title" placeholder="公告标题" />
-        </n-form-item>
-        <div class="grid-2-col">
-          <n-form-item label="级别">
-            <n-select
-              v-model:value="noticeForm.type"
-              :options="[
-                { label: '普通通知', value: 'info' },
-                { label: '重要提醒', value: 'warning' },
-                { label: '强提示', value: 'popup' },
-              ]"
-            />
-          </n-form-item>
-          <n-form-item label="启用状态">
-            <n-switch v-model:value="noticeForm.enabled" />
-          </n-form-item>
-        </div>
-        <n-form-item label="正文内容">
-          <n-input v-model:value="noticeForm.content" type="textarea" :rows="5" placeholder="输入面向代理展示的公告正文" />
-        </n-form-item>
-      </n-form>
-      <template #footer>
-        <div style="display: flex; justify-content: flex-end; gap: 8px;">
-          <n-button @click="noticeFormOpen = false">取消</n-button>
-          <n-button type="primary" @click="saveNotice">保存</n-button>
         </div>
       </template>
     </n-modal>

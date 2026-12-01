@@ -12,18 +12,14 @@ import {
   NForm,
   NFormItem,
   NInput,
-  NInputNumber,
-  NSelect,
   NSwitch,
   NPopconfirm,
-  NScrollbar,
-  NEmpty,
   NTooltip,
   type DataTableColumns,
 } from 'naive-ui';
 import { Plus, Upload } from 'lucide-vue-next';
 import { consoleApi } from '@/service';
-import { fmtBytes, fmtTime } from '@/lib/format';
+import { fmtBytes } from '@/lib/format';
 import { useAppStore, useAuthStore } from '@/store';
 import { confirmAction, notify } from '@/ui/toast';
 import CopyBtn from '@/components/CopyBtn.vue';
@@ -31,7 +27,7 @@ import CloudFunctionWorkbench, { type CloudFunctionRecord } from '@/components/C
 
 const store = useAppStore();
 const authStore = useAuthStore();
-const tab = ref<'vars' | 'functions' | 'resources' | 'announcements'>('vars');
+const tab = ref<'vars' | 'functions' | 'resources'>('vars');
 
 // 1. 远程变量
 const vars = ref<any[]>([]);
@@ -202,63 +198,8 @@ async function delResource(r: any) {
   }
 }
 
-// 4. 客户端公告
-const announcements = ref<any[]>([]);
-const annModal = ref(false);
-const annForm = reactive({ id: 0, title: '', content: '', type: 'info' as 'info' | 'warning' | 'popup', enabled: true, sort: 0 });
-
-async function loadAnnouncements() {
-  if (!store.activeAppId) {
-    announcements.value = [];
-    return;
-  }
-  try {
-    announcements.value = await consoleApi.get(`/apps/${encodeURIComponent(store.activeAppId)}/announcements`);
-  } catch (e: any) {
-    notify.error(e.message || '加载客户端公告失败');
-  }
-}
-
-function openAnn(a?: any) {
-  Object.assign(
-    annForm,
-    a
-      ? { id: a.id, title: a.title, content: a.content, type: a.type, enabled: Boolean(a.enabled), sort: a.sort }
-      : { id: 0, title: '', content: '', type: 'info', enabled: true, sort: 0 },
-  );
-  annModal.value = true;
-}
-
-async function saveAnn() {
-  if (!store.activeAppId) return notify.error('请先选择应用');
-  if (!annForm.title.trim()) return notify.error('请填写公告标题');
-  const payload = { ...annForm, sort: Math.floor(annForm.sort ?? 0) };
-  try {
-    if (annForm.id) {
-      await consoleApi.put(`/apps/${encodeURIComponent(store.activeAppId)}/announcements/${annForm.id}`, payload);
-    } else {
-      await consoleApi.post(`/apps/${encodeURIComponent(store.activeAppId)}/announcements`, payload);
-    }
-    notify.success('公告已保存');
-    annModal.value = false;
-    await loadAnnouncements();
-  } catch (e: any) {
-    notify.error(e.message);
-  }
-}
-
-async function delAnn(id: number) {
-  try {
-    await consoleApi.del(`/announcements/${id}`);
-    notify.success('公告已删除');
-    await loadAnnouncements();
-  } catch (e: any) {
-    notify.error(e.message);
-  }
-}
-
 async function loadAll() {
-  await Promise.all([loadVars(), loadFuncs(), loadResources(), loadAnnouncements()]);
+  await Promise.all([loadVars(), loadFuncs(), loadResources()]);
 }
 
 watch(() => store.activeAppId, loadAll);
@@ -429,11 +370,6 @@ const resColumns = computed<DataTableColumns<any>>(() => [
   },
 ]);
 
-const annTypeOptions = [
-  { label: '普通通知 (info)', value: 'info' },
-  { label: '重要警告 (warning)', value: 'warning' },
-  { label: '弹窗强提示 (popup)', value: 'popup' },
-];
 </script>
 
 <template>
@@ -441,7 +377,7 @@ const annTypeOptions = [
     <div class="page-head">
       <div>
         <h1 class="page-head-title">云端配置</h1>
-        <p class="page-head-sub">管理远程变量热更新、隔离沙箱云函数、云端资源与客户端公告</p>
+        <p class="page-head-sub">管理远程变量热更新、隔离沙箱云函数与云端静态资源</p>
       </div>
       <div>
         <NTooltip v-if="tab === 'vars'" :disabled="authStore.canWrite">
@@ -462,7 +398,7 @@ const annTypeOptions = [
           </template>
           仅超级管理员可读写沙箱云函数
         </NTooltip>
-        <NTooltip v-else-if="tab === 'resources'" :disabled="authStore.canWrite">
+        <NTooltip v-else :disabled="authStore.canWrite">
           <template #trigger>
             <NButton type="primary" :disabled="!authStore.canWrite" @click="openResModal">
               <template #icon><NIcon :size="15"><Upload /></NIcon></template>
@@ -471,15 +407,6 @@ const annTypeOptions = [
           </template>
           只读观察者无权上传
         </NTooltip>
-        <NTooltip v-else :disabled="authStore.canWrite">
-          <template #trigger>
-            <NButton type="primary" :disabled="!authStore.canWrite" @click="openAnn()">
-              <template #icon><NIcon :size="15"><Plus /></NIcon></template>
-              发布公告
-            </NButton>
-          </template>
-          只读观察者无权发布公告
-        </NTooltip>
       </div>
     </div>
 
@@ -487,7 +414,6 @@ const annTypeOptions = [
       <NTab name="vars">远程变量 ({{ vars.length }})</NTab>
       <NTab name="functions">云函数 ({{ funcs.length }})</NTab>
       <NTab name="resources">资源文件 ({{ resources.length }})</NTab>
-      <NTab name="announcements">客户端公告 ({{ announcements.length }})</NTab>
     </NTabs>
 
     <NCard v-if="tab === 'vars'" bordered class="table-card-fill">
@@ -498,38 +424,8 @@ const annTypeOptions = [
       <NDataTable :columns="fnColumns" :data="funcs" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="920" flex-height />
     </NCard>
 
-    <NCard v-else-if="tab === 'resources'" bordered class="table-card-fill">
-      <NDataTable :columns="resColumns" :data="resources" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="960" flex-height />
-    </NCard>
-
     <NCard v-else bordered class="table-card-fill">
-      <NScrollbar style="flex: 1; min-height: 0;" content-style="padding: 16px 20px;">
-        <NEmpty v-if="announcements.length === 0" description="暂无客户端公告" style="padding: 48px 0;" />
-        <div v-else class="flex-col" style="gap: 12px;">
-          <div v-for="a in announcements" :key="a.id" class="soft-panel flex-between" style="align-items: flex-start;">
-            <div style="min-width: 0; flex: 1;">
-              <div class="flex-row" style="flex-wrap: wrap;">
-                <strong style="font-size: 14px;">{{ a.title }}</strong>
-                <NTag size="small" :bordered="false" :type="a.type === 'warning' ? 'warning' : 'info'">
-                  {{ a.type === 'warning' ? '重要警告' : a.type === 'popup' ? '弹窗公告' : '普通通知' }}
-                </NTag>
-                <NTag size="small" :bordered="false" :type="a.enabled ? 'success' : 'default'">{{ a.enabled ? '生效中' : '已关闭' }}</NTag>
-              </div>
-              <p class="text-secondary" style="margin: 6px 0 0; font-size: 13px; white-space: pre-line;">{{ a.content }}</p>
-              <div class="mono muted" style="font-size: 11.5px; margin-top: 6px;">{{ fmtTime(a.created_at) }}</div>
-            </div>
-            <div v-if="authStore.canWrite" class="flex-row" style="flex-shrink: 0; gap: 12px;">
-              <NButton text size="small" type="primary" @click="openAnn(a)">编辑</NButton>
-              <NPopconfirm @positive-click="delAnn(a.id)">
-                <template #trigger>
-                  <NButton text size="small" type="error">删除</NButton>
-                </template>
-                确认删除此公告？
-              </NPopconfirm>
-            </div>
-          </div>
-        </div>
-      </NScrollbar>
+      <NDataTable :columns="resColumns" :data="resources" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="960" flex-height />
     </NCard>
 
     <!-- 变量 Modal（520px） -->
@@ -594,36 +490,6 @@ const annTypeOptions = [
         <div class="flex-row" style="justify-content: flex-end;">
           <NButton secondary @click="resModal = false">取消</NButton>
           <NButton type="primary" :loading="resUploading" @click="uploadResource">上传资源</NButton>
-        </div>
-      </template>
-    </NModal>
-
-    <!-- 公告 Modal（520px） -->
-    <NModal v-model:show="annModal" preset="card" :title="annForm.id ? '编辑公告' : '发布客户端公告'" style="width: 520px;">
-      <NForm label-placement="top">
-        <NFormItem label="公告标题">
-          <NInput v-model:value="annForm.title" placeholder="简明标题" />
-        </NFormItem>
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
-          <NFormItem label="展示类型">
-            <NSelect v-model:value="annForm.type" :options="annTypeOptions" />
-          </NFormItem>
-          <NFormItem label="排序值">
-            <NInputNumber v-model:value="annForm.sort" style="width: 100%;" />
-          </NFormItem>
-        </div>
-        <NFormItem label="正文内容">
-          <NInput v-model:value="annForm.content" type="textarea" :rows="4" />
-        </NFormItem>
-        <div class="flex-row">
-          <NSwitch v-model:value="annForm.enabled" size="small" />
-          <span style="font-size: 13px;">立即生效</span>
-        </div>
-      </NForm>
-      <template #footer>
-        <div class="flex-row" style="justify-content: flex-end;">
-          <NButton secondary @click="annModal = false">取消</NButton>
-          <NButton type="primary" @click="saveAnn">保存公告</NButton>
         </div>
       </template>
     </NModal>
