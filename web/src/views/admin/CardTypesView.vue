@@ -324,7 +324,7 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '卡种名称',
     key: 'name',
-    width: 152,
+    width: 164,
     ellipsis: { tooltip: true },
     render: (ct) => h('span', { style: 'font-weight:500;' }, ct.name),
   },
@@ -446,11 +446,11 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '操作',
     key: 'actions',
-    width: 164,
+    width: 152,
     fixed: 'right',
-    align: 'right',
+    align: 'center',
     render: (ct) =>
-      h('div', { style: 'display:inline-flex;gap:10px;' }, [
+      h('div', { style: 'display:inline-flex;align-items:center;justify-content:center;gap:10px;white-space:nowrap;' }, [
         h(NButton, { text: true, size: 'small', type: 'primary', onClick: () => openHwidUses(ct) }, () => '限用记录'),
         ...(store.canWrite
           ? [
