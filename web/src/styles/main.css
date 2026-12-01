@@ -525,3 +525,9 @@ pre,
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* 表格省略提示（NTooltip）高对比度保护：避免克隆 .text-secondary / .muted 导致文字发灰看不清 */
+.n-tooltip .text-secondary,
+.n-tooltip .muted {
+  color: inherit !important;
+}

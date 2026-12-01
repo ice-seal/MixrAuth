@@ -140,6 +140,13 @@ export const YINGQING_LIGHT: GlobalThemeOverrides = {
     colorLoading: '#2B7A8C',
     height: '2px',
   },
+  Tooltip: {
+    color: '#FFFFFF',
+    textColor: '#1F2933',
+    borderRadius: '6px',
+    padding: '7px 11px',
+    boxShadow: '0 4px 16px rgba(15, 33, 40, 0.12), 0 0 0 1px #DCE6EA',
+  },
 };
 
 /**
@@ -262,6 +269,13 @@ export const YINGQING_DARK: GlobalThemeOverrides = {
   LoadingBar: {
     colorLoading: '#5BB8C9',
     height: '2px',
+  },
+  Tooltip: {
+    color: '#252830',
+    textColor: 'rgba(255, 255, 255, 0.92)',
+    borderRadius: '6px',
+    padding: '7px 11px',
+    boxShadow: '0 6px 20px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.14)',
   },
 };
 
