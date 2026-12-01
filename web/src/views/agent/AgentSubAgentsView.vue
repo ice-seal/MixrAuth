@@ -116,8 +116,7 @@ const columns: DataTableColumns<any> = [
   {
     title: '当前余额',
     key: 'balance',
-    width: 140,
-    align: 'right',
+    width: 132,
     render: (s) => h('span', { class: 'mono text-success', style: 'font-weight:600;' }, fmtYuan(s.balance)),
   },
   {
@@ -135,9 +134,8 @@ const columns: DataTableColumns<any> = [
   {
     title: '操作',
     key: 'actions',
-    width: 120,
+    width: 112,
     fixed: 'right',
-    align: 'right',
     render: (s) =>
       h(
         NButton,

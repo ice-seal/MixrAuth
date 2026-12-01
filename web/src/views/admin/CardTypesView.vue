@@ -270,31 +270,28 @@ const usesColumns = computed<DataTableColumns<HwidUseItem>>(() => {
       render: (row) => h('span', { class: 'mono text-secondary', style: 'font-size: 12px;' }, row.last_card_key || '—'),
     },
     {
-      title: '最近使用 / 周期解锁',
+      title: '最近使用',
       key: 'last_used_at',
-      width: 170,
-      render: (row) =>
-        h('div', { style: 'line-height: 1.45;' }, [
-          h('div', { class: 'mono', style: 'font-size: 12px;' }, fmtTime(row.last_used_at)),
-          row.reached_limit
-            ? h(
-                'div',
-                { class: 'mono muted', style: 'font-size: 11px;' },
-                row.next_available_at
-                  ? `解锁: ${fmtTime(row.next_available_at).slice(5)}`
-                  : periodDays === 0
-                    ? '终身累计 · 需手动重置'
-                    : '',
-              )
-            : null,
-        ]),
+      width: 146,
+      render: (row) => h('span', { class: 'mono text-secondary', style: 'font-size: 12px;' }, fmtTime(row.last_used_at)),
+    },
+    {
+      title: '周期解锁',
+      key: 'next_available_at',
+      width: 146,
+      render: (row) => {
+        if (!row.reached_limit) return h('span', { class: 'mono muted', style: 'font-size: 12px;' }, '—');
+        if (row.next_available_at) {
+          return h('span', { class: 'mono text-secondary', style: 'font-size: 12px;' }, fmtTime(row.next_available_at));
+        }
+        return h('span', { class: 'muted', style: 'font-size: 12px;' }, periodDays === 0 ? '终身累计' : '—');
+      },
     },
     {
       title: '操作',
       key: 'actions',
       width: 88,
       fixed: 'right',
-      align: 'right',
       render: (row) =>
         store.canWrite
           ? h(
@@ -353,7 +350,6 @@ const columns = computed<DataTableColumns<any>>(() => [
     title: '设备上限',
     key: 'max_devices',
     width: 84,
-    align: 'center',
     render: (ct) => h('span', { class: 'mono text-secondary' }, `${ct.max_devices} 台`),
   },
   {
@@ -365,7 +361,6 @@ const columns = computed<DataTableColumns<any>>(() => [
         title: '次数',
         key: 'free_unbinds',
         width: 62,
-        align: 'center',
         render: (ct) =>
           ct.free_unbinds > 0
             ? h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, `${ct.free_unbinds} 次`)
@@ -375,7 +370,6 @@ const columns = computed<DataTableColumns<any>>(() => [
         title: '周期',
         key: 'free_unbind_period_days',
         width: 64,
-        align: 'center',
         render: (ct) =>
           ct.free_unbinds > 0
             ? h(
@@ -396,7 +390,6 @@ const columns = computed<DataTableColumns<any>>(() => [
         title: '次数',
         key: 'hwid_use_limit',
         width: 62,
-        align: 'center',
         render: (ct) =>
           ct.hwid_use_limit > 0
             ? h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, `${ct.hwid_use_limit} 次`)
@@ -406,7 +399,6 @@ const columns = computed<DataTableColumns<any>>(() => [
         title: '周期',
         key: 'hwid_use_period_days',
         width: 64,
-        align: 'center',
         render: (ct) =>
           ct.hwid_use_limit > 0
             ? h(
@@ -422,14 +414,12 @@ const columns = computed<DataTableColumns<any>>(() => [
     title: '前缀',
     key: 'prefix',
     width: 68,
-    align: 'center',
     render: (ct) => h('span', { class: 'mono muted' }, ct.prefix || '—'),
   },
   {
     title: '状态',
     key: 'enabled',
     width: 64,
-    align: 'center',
     render: (ct) =>
       h(NTag, { size: 'small', bordered: false, type: ct.enabled ? 'success' : 'default' }, () => (ct.enabled ? '启用' : '停用')),
   },
@@ -437,7 +427,6 @@ const columns = computed<DataTableColumns<any>>(() => [
     title: '代理制卡',
     key: 'agent_allowed',
     width: 84,
-    align: 'center',
     render: (ct) =>
       h(NTag, { size: 'small', bordered: false, type: ct.agent_allowed ? 'info' : 'default' }, () =>
         ct.agent_allowed ? '允许' : '禁止',
@@ -448,9 +437,8 @@ const columns = computed<DataTableColumns<any>>(() => [
     key: 'actions',
     width: 152,
     fixed: 'right',
-    align: 'center',
     render: (ct) =>
-      h('div', { style: 'display:inline-flex;align-items:center;justify-content:center;gap:10px;white-space:nowrap;' }, [
+      h('div', { style: 'display:inline-flex;align-items:center;gap:10px;white-space:nowrap;' }, [
         h(NButton, { text: true, size: 'small', type: 'primary', onClick: () => openHwidUses(ct) }, () => '限用记录'),
         ...(store.canWrite
           ? [
@@ -574,7 +562,7 @@ const columns = computed<DataTableColumns<any>>(() => [
       </template>
     </NModal>
 
-    <NDrawer v-model:show="usesOpen" :width="800" style="max-width: 96vw;">
+    <NDrawer v-model:show="usesOpen" :width="920" style="max-width: 96vw;">
       <NDrawerContent v-if="usesCt" closable body-content-style="display:flex;flex-direction:column;gap:12px;height:100%;">
         <template #header>
           <div class="flex-row" style="gap: 8px; flex-wrap: wrap;">
@@ -617,7 +605,7 @@ const columns = computed<DataTableColumns<any>>(() => [
             :loading="usesLoading"
             :row-key="(r: HwidUseItem) => r.hwid"
             :bordered="false"
-            :scroll-x="740"
+            :scroll-x="860"
             flex-height
             style="height: 100%;"
           />

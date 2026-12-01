@@ -26,19 +26,17 @@ const columns: DataTableColumns<any> = [
   {
     title: '变动金额',
     key: 'delta',
-    width: 140,
-    align: 'right',
+    width: 132,
     render: (l) =>
       h('span', { class: `mono ${l.delta >= 0 ? 'text-success' : 'text-danger'}`, style: 'font-weight:600;' }, `${l.delta >= 0 ? '+' : ''}${fmtYuan(l.delta)}`),
   },
   {
     title: '变动后余额',
     key: 'balance_after',
-    width: 140,
-    align: 'right',
+    width: 132,
     render: (l) => h('span', { class: 'mono' }, fmtYuan(l.balance_after)),
   },
-  { title: '备注 / 原因', key: 'note', minWidth: 240, ellipsis: { tooltip: true }, render: (l) => l.note || l.reason },
+  { title: '备注说明', key: 'note', minWidth: 240, ellipsis: { tooltip: true }, render: (l) => l.note || l.reason },
 ];
 </script>
 

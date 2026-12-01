@@ -275,12 +275,11 @@ const riskColumns: DataTableColumns<any> = [
     ellipsis: { tooltip: true },
     render: (r) => h('span', { class: 'text-secondary', style: 'font-size:12px;' }, auditDetailSummary(r.detail, r.action)),
   },
-  { title: '时间', key: 'created_at', width: 132, align: 'right', render: (r) => h('span', { class: 'mono muted', style: 'font-size:11.5px;white-space:nowrap;' }, fmtTime(r.created_at)) },
+  { title: '时间', key: 'created_at', width: 136, render: (r) => h('span', { class: 'mono muted', style: 'font-size:11.5px;white-space:nowrap;' }, fmtTime(r.created_at)) },
   {
     title: '操作',
     key: 'inspect',
-    width: 56,
-    align: 'right',
+    width: 60,
     render: (r) =>
       h(
         NButton,
@@ -306,9 +305,8 @@ const trialColumns = computed<DataTableColumns<any>>(() => [
   {
     title: '操作',
     key: 'actions',
-    width: 110,
+    width: 104,
     fixed: 'right',
-    align: 'right',
     render: (t) =>
       store.canWrite
         ? h(
@@ -325,11 +323,17 @@ const trialColumns = computed<DataTableColumns<any>>(() => [
 
 const blColumns = computed<DataTableColumns<any>>(() => [
   {
-    title: '名单类型',
+    title: '名单',
     key: 'list',
-    width: 145,
+    width: 90,
     render: (item) =>
-      h(NTag, { size: 'small', bordered: false, type: item.list === 'white' ? 'success' : 'error' }, () => `${item.list === 'white' ? '白名单' : '黑名单'} · ${item.type.toUpperCase()}`),
+      h(NTag, { size: 'small', bordered: false, type: item.list === 'white' ? 'success' : 'error' }, () => (item.list === 'white' ? '白名单' : '黑名单')),
+  },
+  {
+    title: '维度',
+    key: 'type',
+    width: 82,
+    render: (item) => h(NTag, { size: 'small', bordered: false, class: 'mono' }, () => item.type.toUpperCase()),
   },
   { title: '目标值', key: 'value', minWidth: 220, ellipsis: { tooltip: true }, render: (item) => h('span', { class: 'mono', style: 'font-weight:500;' }, item.value) },
   { title: '作用域', key: 'app_id', width: 120, render: (item) => h('span', { class: 'mono text-secondary' }, item.app_id || '全局') },
@@ -337,9 +341,8 @@ const blColumns = computed<DataTableColumns<any>>(() => [
   {
     title: '操作',
     key: 'actions',
-    width: 90,
+    width: 84,
     fixed: 'right',
-    align: 'right',
     render: (item) =>
       store.canWrite
         ? h(
@@ -367,7 +370,7 @@ const logColumns: DataTableColumns<any> = [
         () => auditActionLabel(l.action),
       ),
   },
-  { title: '操作者 / 卡密', key: 'card_key', width: 196, ellipsis: { tooltip: true }, render: (l) => h('span', { class: 'mono', style: 'font-size:12.5px;' }, l.card_key || l.operator_name || (l.operator_type === 'client' ? '客户端' : l.operator_type)) },
+  { title: '关联主体', key: 'card_key', width: 196, ellipsis: { tooltip: true }, render: (l) => h('span', { class: 'mono', style: 'font-size:12.5px;' }, l.card_key || l.operator_name || (l.operator_type === 'client' ? '客户端' : l.operator_type)) },
   { title: '来源 IP', key: 'ip', width: 132, render: (l) => h('span', { class: 'mono text-secondary', style: 'font-size:12px;' }, l.ip || '—') },
   { title: '详情', key: 'detail', minWidth: 240, ellipsis: { tooltip: true }, render: (l) => h('span', { class: 'text-secondary', style: 'font-size:12px;' }, auditDetailSummary(l.detail, l.action)) },
   {
@@ -375,7 +378,6 @@ const logColumns: DataTableColumns<any> = [
     key: 'inspect',
     width: 68,
     fixed: 'right',
-    align: 'right',
     render: (l) =>
       h(
         NButton,

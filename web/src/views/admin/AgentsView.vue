@@ -243,43 +243,53 @@ const agentColumns = computed<DataTableColumns<any>>(() => [
       ]),
   },
   {
-    title: '层级 / 上级',
+    title: '层级',
     key: 'level',
-    width: 145,
+    width: 72,
+    render: (ag) => h('span', { class: 'mono', style: 'font-size:12.5px;' }, `L${ag.level}`),
+  },
+  {
+    title: '上级代理',
+    key: 'parent_username',
+    width: 120,
+    ellipsis: { tooltip: true },
     render: (ag) =>
-      h('span', { class: 'mono', style: 'font-size:12.5px;' }, [
-        `L${ag.level}`,
-        h('span', { class: 'muted', style: 'margin-left:6px;' }, ag.parent_username ? `← ${ag.parent_username}` : '(直属)'),
-      ]),
+      ag.parent_username
+        ? h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, ag.parent_username)
+        : h('span', { class: 'muted', style: 'font-size:12.5px;' }, '直属'),
   },
   {
     title: '可用余额',
     key: 'balance',
-    width: 130,
-    align: 'right',
+    width: 118,
     render: (ag) => h('span', { class: 'mono text-success', style: 'font-weight:600;' }, fmtYuan(ag.balance)),
   },
   {
-    title: '授权卡种 / 制卡',
+    title: '授权卡种',
     key: 'perms',
-    width: 150,
-    render: (ag) => h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, `${ag.perms.length} 种 · ${ag.card_count} 张`),
+    width: 92,
+    render: (ag) => h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, `${ag.perms.length} 种`),
+  },
+  {
+    title: '累计制卡',
+    key: 'card_count',
+    width: 92,
+    render: (ag) => h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, `${ag.card_count} 张`),
   },
   {
     title: '状态',
     key: 'status',
-    width: 90,
+    width: 82,
     render: (ag) => h(NTag, { size: 'small', bordered: false, type: ag.status === 'enabled' ? 'success' : 'error' }, () => (ag.status === 'enabled' ? '正常' : '冻结')),
   },
   {
     title: '操作',
     key: 'actions',
-    width: 170,
+    width: 150,
     fixed: 'right',
-    align: 'right',
     render: (ag) =>
       store.canWrite
-        ? h('div', { style: 'display:inline-flex;gap:12px;' }, [
+        ? h('div', { style: 'display:inline-flex;gap:12px;white-space:nowrap;' }, [
             h(
               NButton,
               {
@@ -306,19 +316,17 @@ const ledgerColumns: DataTableColumns<any> = [
   {
     title: '变动金额',
     key: 'delta',
-    width: 130,
-    align: 'right',
+    width: 126,
     render: (l) =>
       h('span', { class: `mono ${l.delta >= 0 ? 'text-success' : 'text-danger'}`, style: 'font-weight:600;' }, `${l.delta >= 0 ? '+' : ''}${fmtYuan(l.delta)}`),
   },
   {
     title: '变动后余额',
     key: 'balance_after',
-    width: 130,
-    align: 'right',
+    width: 126,
     render: (l) => h('span', { class: 'mono' }, fmtYuan(l.balance_after)),
   },
-  { title: '原因 / 备注', key: 'note', minWidth: 200, ellipsis: { tooltip: true }, render: (l) => l.note || l.reason },
+  { title: '备注说明', key: 'note', minWidth: 200, ellipsis: { tooltip: true }, render: (l) => l.note || l.reason },
 ];
 </script>
 
@@ -358,7 +366,7 @@ const ledgerColumns: DataTableColumns<any> = [
     </NTabs>
 
     <NCard v-if="tab === 'agents'" bordered class="table-card-fill">
-      <NDataTable :columns="agentColumns" :data="agents" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="920" flex-height remote />
+      <NDataTable :columns="agentColumns" :data="agents" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="960" flex-height remote />
       <div class="table-card-footer">
         <span class="muted" style="font-size: 12.5px;">共 {{ agentTotal }} 位代理商</span>
         <NPagination :page="agentPage" :page-size="20" :item-count="agentTotal" size="small" @update:page="(p: number) => { agentPage = p; loadAgents(); }" />

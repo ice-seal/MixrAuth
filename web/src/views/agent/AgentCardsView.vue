@@ -73,19 +73,21 @@ const columns = computed<DataTableColumns<any>>(() => [
       ]),
   },
   {
-    title: '应用 / 卡种',
+    title: '所属应用',
+    key: 'app_id',
+    width: 112,
+    render: (c) => h(NTag, { size: 'small', bordered: false, class: 'mono' }, () => c.app_id),
+  },
+  {
+    title: '卡种',
     key: 'card_type',
-    width: 200,
-    render: (c) =>
-      h('span', null, [
-        h(NTag, { size: 'small', bordered: false, class: 'mono', style: 'margin-right:6px;' }, () => c.app_id),
-        c.card_type,
-      ]),
+    width: 132,
+    ellipsis: { tooltip: true },
   },
   {
     title: '状态',
     key: 'display_status',
-    width: 100,
+    width: 96,
     render: (c) => {
       const m = CARD_STATUS_TAG[c.display_status] ?? { label: c.display_status, type: 'default' as const };
       return h(NTag, { size: 'small', bordered: false, type: m.type }, () => m.label);
@@ -94,14 +96,13 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '剩余时长',
     key: 'remaining',
-    width: 140,
+    width: 120,
     render: (c) => h('span', { class: 'mono', style: 'font-size:12.5px;' }, c.status === 'unused' ? fmtDuration(c.duration_seconds) : fmtDuration(c.remaining_seconds)),
   },
   {
     title: '创建时间',
     key: 'created_at',
-    width: 160,
-    align: 'right',
+    width: 156,
     render: (c) => h('span', { class: 'mono muted', style: 'font-size:12px;' }, fmtTime(c.created_at)),
   },
 ]);
@@ -143,7 +144,7 @@ const columns = computed<DataTableColumns<any>>(() => [
         :loading="loading"
         :row-key="(r: any) => r.id"
         :bordered="false"
-        :scroll-x="880"
+        :scroll-x="920"
         flex-height
         remote
       />

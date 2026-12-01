@@ -373,40 +373,49 @@ const columns = computed<DataTableColumns<any>>(() => [
     },
   },
   {
-    title: '剩余时长 / 点数',
+    title: '剩余时长',
     key: 'remaining',
-    width: 152,
+    width: 108,
     render: (c) =>
-      h('div', { class: 'mono', style: 'font-size:12.5px;' }, [
-        h('div', null, c.status === 'unused' ? fmtDuration(c.duration_seconds) : fmtDuration(c.remaining_seconds)),
-        c.points !== null
-          ? h('div', { class: 'text-primary', style: 'font-size:11.5px;margin-top:1px;' }, `${c.points}/${c.points_total} 点`)
-          : null,
-      ]),
+      h('span', { class: 'mono', style: 'font-size:12.5px;' }, c.status === 'unused' ? fmtDuration(c.duration_seconds) : fmtDuration(c.remaining_seconds)),
   },
   {
-    title: '设备',
+    title: '剩余点数',
+    key: 'points',
+    width: 108,
+    render: (c) =>
+      c.points !== null
+        ? h('span', { class: 'mono text-primary', style: 'font-size:12.5px;' }, `${c.points} / ${c.points_total} 点`)
+        : h('span', { class: 'mono muted' }, '—'),
+  },
+  {
+    title: '已绑设备',
     key: 'bound_devices',
-    width: 82,
+    width: 90,
     render: (c) => h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, `${c.bound_devices} / ${c.max_devices}`),
   },
   {
-    title: '备注 / 归属',
-    key: 'note',
-    minWidth: 140,
+    title: '归属代理',
+    key: 'owner_name',
+    width: 104,
     ellipsis: { tooltip: true },
     render: (c) =>
-      h('span', { style: 'font-size:12.5px;', class: 'text-secondary' }, [
-        c.owner_name ? h(NTag, { size: 'small', bordered: false, style: 'margin-right:6px;' }, () => c.owner_name) : null,
-        c.note || '—',
-      ]),
+      c.owner_name
+        ? h(NTag, { size: 'small', bordered: false }, () => c.owner_name)
+        : h('span', { class: 'muted', style: 'font-size:12.5px;' }, '直属'),
+  },
+  {
+    title: '备注',
+    key: 'note',
+    minWidth: 130,
+    ellipsis: { tooltip: true },
+    render: (c) => h('span', { style: 'font-size:12.5px;', class: c.note ? 'text-secondary' : 'muted' }, c.note || '—'),
   },
   {
     title: '操作',
     key: 'actions',
-    width: 210,
+    width: 186,
     fixed: 'right',
-    align: 'right',
     render: (c) => {
       const moreOptions = [
         { label: '补时 / 扣时', key: 'time' },
@@ -415,7 +424,7 @@ const columns = computed<DataTableColumns<any>>(() => [
         { type: 'divider', key: 'd1' },
         { label: '删除卡密', key: 'delete' },
       ];
-      return h('div', { style: 'display:inline-flex;align-items:center;justify-content:flex-end;gap:10px;' }, [
+      return h('div', { style: 'display:inline-flex;align-items:center;gap:10px;white-space:nowrap;' }, [
         h(NButton, { text: true, size: 'small', type: 'primary', onClick: () => openDetail(c.id) }, () => '详情'),
         store.canWrite && c.display_status !== 'banned'
           ? h(
@@ -547,7 +556,7 @@ const columns = computed<DataTableColumns<any>>(() => [
         :loading="loading"
         :row-key="(r: any) => r.id"
         :bordered="false"
-        :scroll-x="1040"
+        :scroll-x="1160"
         flex-height
         remote
       />

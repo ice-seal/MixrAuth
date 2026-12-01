@@ -76,7 +76,7 @@ async function kickAll() {
 
 const columns = computed<DataTableColumns<any>>(() => [
   {
-    title: '卡密 / 试用',
+    title: '登录凭证',
     key: 'card_key',
     width: 240,
     render: (s) =>
@@ -123,9 +123,8 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '操作',
     key: 'actions',
-    width: 96,
+    width: 90,
     fixed: 'right',
-    align: 'right',
     render: (s) =>
       store.canWrite
         ? h(

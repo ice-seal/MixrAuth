@@ -271,7 +271,7 @@ const logColumns: DataTableColumns<AuditRow> = [
       ),
   },
   {
-    title: '对象 / 摘要',
+    title: '关联对象',
     key: 'card_key',
     ellipsis: { tooltip: true },
     render: (row) =>
@@ -285,7 +285,6 @@ const logColumns: DataTableColumns<AuditRow> = [
     title: '时间',
     key: 'created_at',
     width: 140,
-    align: 'right',
     render: (row) =>
       h('span', { class: 'mono muted', style: 'font-size:11.5px;white-space:nowrap;' }, fmtTime(row.created_at)),
   },
@@ -311,15 +310,13 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
   {
     title: '使用中',
     key: 'active',
-    width: 68,
-    align: 'right',
+    width: 72,
     render: (row) => h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, String(row.active)),
   },
   {
     title: '剩余可用',
     key: 'unused',
-    width: 80,
-    align: 'right',
+    width: 82,
     render: (row) => {
       const cls = row.total > 0 && row.unused === 0 ? 'text-warning' : row.unused > 0 ? 'text-primary' : 'muted';
       return h('span', { class: `mono ${cls}`, style: 'font-size:12.5px;font-weight:600;' }, String(row.unused));
@@ -352,8 +349,7 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
   {
     title: '总计',
     key: 'total',
-    width: 62,
-    align: 'right',
+    width: 64,
     render: (row) => h('span', { class: 'mono', style: 'font-size:12.5px;font-weight:500;' }, String(row.total)),
   },
 ];

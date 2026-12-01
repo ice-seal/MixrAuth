@@ -99,9 +99,8 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '操作',
     key: 'actions',
-    width: 100,
+    width: 90,
     fixed: 'right',
-    align: 'right',
     render: (a) =>
       a.id !== store.admin?.id
         ? h(NButton, { text: true, size: 'small', type: 'error', onClick: () => remove(a) }, () => '删除')

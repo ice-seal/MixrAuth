@@ -221,12 +221,11 @@ const varColumns = computed<DataTableColumns<any>>(() => [
   {
     title: '操作',
     key: 'actions',
-    width: 120,
+    width: 112,
     fixed: 'right',
-    align: 'right',
     render: (v) =>
       store.canWrite
-        ? h('div', { style: 'display:inline-flex;gap:12px;' }, [
+        ? h('div', { style: 'display:inline-flex;gap:12px;white-space:nowrap;' }, [
             h(NButton, { text: true, size: 'small', type: 'primary', onClick: () => openVar(v) }, () => '编辑'),
             h(
               NPopconfirm,
@@ -249,33 +248,44 @@ const fnColumns = computed<DataTableColumns<any>>(() => [
     render: (f) => h('span', { class: 'mono text-primary', style: 'font-weight:600;font-size:13px;' }, f.name),
   },
   {
-    title: '扣点 / 单卡日限',
+    title: '单次扣点',
     key: 'cost',
-    width: 150,
-    render: (f) => h('span', { class: 'mono', style: 'font-size:12.5px;' }, `${f.cost} 点 / ${f.daily_limit || '不限'}`),
+    width: 96,
+    render: (f) =>
+      f.cost > 0
+        ? h('span', { class: 'mono text-primary', style: 'font-size:12.5px;' }, `${f.cost} 点`)
+        : h('span', { class: 'mono muted', style: 'font-size:12.5px;' }, '免费'),
+  },
+  {
+    title: '单卡日限',
+    key: 'daily_limit',
+    width: 96,
+    render: (f) =>
+      f.daily_limit > 0
+        ? h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, `${f.daily_limit} 次`)
+        : h('span', { class: 'mono muted', style: 'font-size:12.5px;' }, '不限'),
   },
   {
     title: '累计调用',
     key: 'call_count',
-    width: 105,
+    width: 96,
     render: (f) => h('span', { class: 'mono text-secondary' }, String(f.call_count)),
   },
   {
     title: '状态',
     key: 'enabled',
-    width: 90,
+    width: 84,
     render: (f) => h(NTag, { size: 'small', bordered: false, type: f.enabled ? 'success' : 'default' }, () => (f.enabled ? '启用' : '停用')),
   },
   { title: '说明', key: 'remark', minWidth: 180, ellipsis: { tooltip: true }, render: (f) => f.remark || '—' },
   {
     title: '操作',
     key: 'actions',
-    width: 150,
+    width: 146,
     fixed: 'right',
-    align: 'right',
     render: (f) =>
       store.isSuper
-        ? h('div', { style: 'display:inline-flex;gap:12px;' }, [
+        ? h('div', { style: 'display:inline-flex;gap:12px;white-space:nowrap;' }, [
             h(NButton, { text: true, size: 'small', type: 'primary', onClick: () => openFn(f) }, () => '编辑 / 调试'),
             h(NButton, { text: true, size: 'small', type: 'error', onClick: () => delFn(f) }, () => '删除'),
           ])
@@ -291,15 +301,17 @@ const resColumns = computed<DataTableColumns<any>>(() => [
     render: (r) => h('span', { class: 'mono', style: 'font-weight:600;' }, r.name),
   },
   {
-    title: '文件名 / 大小',
+    title: '文件名',
     key: 'filename',
-    width: 220,
+    width: 190,
     ellipsis: { tooltip: true },
-    render: (r) =>
-      h('span', null, [
-        r.filename,
-        h('span', { class: 'mono muted', style: 'margin-left:6px;font-size:12px;' }, `(${fmtBytes(r.size)})`),
-      ]),
+    render: (r) => h('span', null, r.filename || '—'),
+  },
+  {
+    title: '文件大小',
+    key: 'size',
+    width: 100,
+    render: (r) => h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, fmtBytes(r.size)),
   },
   {
     title: 'MD5 校验值',
@@ -314,18 +326,17 @@ const resColumns = computed<DataTableColumns<any>>(() => [
   {
     title: '状态',
     key: 'enabled',
-    width: 100,
+    width: 96,
     render: (r) => h(NTag, { size: 'small', bordered: false, type: r.enabled ? 'success' : 'default' }, () => (r.enabled ? '开放下载' : '已停用')),
   },
   {
     title: '操作',
     key: 'actions',
-    width: 130,
+    width: 112,
     fixed: 'right',
-    align: 'right',
     render: (r) =>
       store.canWrite
-        ? h('div', { style: 'display:inline-flex;gap:12px;' }, [
+        ? h('div', { style: 'display:inline-flex;gap:12px;white-space:nowrap;' }, [
             h(NButton, { text: true, size: 'small', type: 'primary', onClick: () => toggleResource(r) }, () => (r.enabled ? '停用' : '启用')),
             h(
               NPopconfirm,
@@ -406,11 +417,11 @@ const annTypeOptions = [
     </NCard>
 
     <NCard v-else-if="tab === 'functions'" bordered class="table-card-fill">
-      <NDataTable :columns="fnColumns" :data="funcs" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="880" flex-height />
+      <NDataTable :columns="fnColumns" :data="funcs" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="920" flex-height />
     </NCard>
 
     <NCard v-else-if="tab === 'resources'" bordered class="table-card-fill">
-      <NDataTable :columns="resColumns" :data="resources" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="880" flex-height />
+      <NDataTable :columns="resColumns" :data="resources" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="960" flex-height />
     </NCard>
 
     <NCard v-else bordered class="table-card-fill">

@@ -168,6 +168,10 @@ pre,
   min-height: 0;
 }
 
+.n-data-table .n-data-table-th {
+  white-space: nowrap;
+}
+
 .table-card-footer {
   display: flex;
   align-items: center;
