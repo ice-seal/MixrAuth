@@ -30,7 +30,7 @@ extern "C" {
 typedef enum MixrCode {
   MIXRAUTH_OK                 = 0,    /* 成功 */
 
-  /* 服务端业务码（1001 ~ 1029） */
+  /* 服务端业务码（1001 ~ 1030） */
   MIXRAUTH_CARD_NOT_FOUND     = 1001, /* 卡密不存在（或不属于当前应用） */
   MIXRAUTH_CARD_BANNED        = 1002, /* 卡密已被封禁 */
   MIXRAUTH_CARD_EXPIRED       = 1003, /* 卡密已到期 */
@@ -56,6 +56,7 @@ typedef enum MixrCode {
   MIXRAUTH_INTEGRITY_FAILED   = 1027, /* 客户端程序 SHA-256 指纹未在服务端白名单中 */
   MIXRAUTH_FUNC_LIMIT         = 1028, /* 已达到该云函数单卡每日调用次数上限 */
   MIXRAUTH_POINTS_EXHAUSTED   = 1029, /* 点卡剩余点数不足 */
+  MIXRAUTH_CARD_TYPE_LIMIT    = 1030, /* 当前设备在统计周期内使用该卡种的次数已达上限 */
 
   /* 客户端本地错误码（< 0） */
   MIXRAUTH_ERR_NETWORK        = -1,   /* 网络连接失败、超时或服务器不可达 */

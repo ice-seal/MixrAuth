@@ -22,6 +22,7 @@ const ACTION_LABELS: Record<string, string> = {
   client_report: '异常上报',
   integrity_fail: '完整性拦截',
   blacklist_hit: '黑名单拦截',
+  card_type_limit: '卡种限用拦截',
   func_limit: '云函数限流',
   func_error: '云函数异常',
 
@@ -120,6 +121,7 @@ export const ERROR_CODE_LABELS: Record<number, string> = {
   1027: '程序指纹未命中白名单',
   1028: '云函数达今日上限',
   1029: '点卡点数不足',
+  1030: '设备达卡种周期使用上限',
 };
 
 const INTEGRITY_MODE_LABELS: Record<string, string> = {
@@ -170,6 +172,10 @@ const DETAIL_FIELD_LABELS: Record<string, string> = {
   imported: '导入数量',
   affected: '影响条数',
   bound: '已绑设备数',
+  card_type: '卡种名称',
+  used: '周期内已用次数',
+  limit: '周期限用上限',
+  period_days: '限用统计周期',
   amount: '扣减点数',
   remaining: '剩余点数',
   delta: '金额变动',
@@ -316,7 +322,21 @@ export function auditDetailSummary(raw: unknown, action = ''): string {
     return parts.join(' · ');
   }
 
-  // 2. 登录失败：把数字错误码直接翻成中文原因
+  // 2. 卡种单机周期限用拦截
+  if (action === 'card_type_limit') {
+    const parts: string[] = [];
+    const ctName = d.card_type ? `「${d.card_type}」` : '该卡种';
+    const periodText = Number(d.period_days) > 0 ? `每 ${d.period_days} 天` : '终身累计';
+    if (d.used !== undefined && d.limit !== undefined) {
+      parts.push(`${ctName}已用 ${d.used}/${d.limit} 次（${periodText}）`);
+    } else {
+      parts.push(`${ctName}已达单机限用上限（${periodText}）`);
+    }
+    if (d.hwid) parts.push(`设备: ${d.hwid}`);
+    return parts.join(' · ');
+  }
+
+  // 3. 登录失败：把数字错误码直接翻成中文原因
   if (action === 'login_fail') {
     const parts: string[] = [];
     if (d.code !== undefined) parts.push(formatErrorCode(d.code));
@@ -451,6 +471,8 @@ export function auditDetailEntries(raw: unknown): AuditDetailEntry[] {
     } else if (k === 'delta' || k === 'balance_after') {
       mono = true;
       value = `${(Number(v) / 100).toFixed(2)} 元`;
+    } else if (k === 'period_days') {
+      value = Number(v) > 0 ? `每 ${v} 天（滚动周期）` : '终身累计（不重置）';
     } else if (k === 'list') {
       value = v === 'white' ? '白名单' : v === 'black' ? '黑名单' : String(v);
     } else if (typeof v === 'boolean') {

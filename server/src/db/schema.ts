@@ -2,9 +2,9 @@
  * MixrAuth 统一数据库结构（单一真相源）：
  * 业务数据、系统设置、每个应用的独立签名密钥、持久化客户端会话全部存在这一份 SQLite 数据库中。
  */
-import { db, run, one, count } from './index.js';
+import { all, db, run, one, count } from './index.js';
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 const DDL = `
 CREATE TABLE IF NOT EXISTS settings (
@@ -88,10 +88,23 @@ CREATE TABLE IF NOT EXISTS card_types (
   prefix TEXT NOT NULL DEFAULT '',
   free_unbinds INTEGER NOT NULL DEFAULT 0,
   free_unbind_period_days INTEGER NOT NULL DEFAULT 0,
+  hwid_use_limit INTEGER NOT NULL DEFAULT 0,
+  hwid_use_period_days INTEGER NOT NULL DEFAULT 0,
   points INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_card_types_app ON card_types(app_id, sort, id);
+
+CREATE TABLE IF NOT EXISTS card_type_hwid_uses (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  app_id TEXT NOT NULL REFERENCES apps(app_id) ON DELETE CASCADE,
+  card_type_id INTEGER NOT NULL REFERENCES card_types(id) ON DELETE CASCADE,
+  hwid TEXT NOT NULL,
+  card_key TEXT NOT NULL,
+  used_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ct_hwid_uses ON card_type_hwid_uses(card_type_id, hwid, used_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ct_hwid_card_uniq ON card_type_hwid_uses(card_type_id, hwid, card_key);
 
 CREATE TABLE IF NOT EXISTS agents (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -337,11 +350,22 @@ CREATE INDEX IF NOT EXISTS idx_logs_card ON logs(card_key, id DESC);
 CREATE INDEX IF NOT EXISTS idx_logs_action ON logs(action, created_at DESC);
 `;
 
+function ensureColumn(table: string, column: string, definition: string): void {
+  const cols = all<{ name: string }>(`PRAGMA table_info(${table})`);
+  if (!cols.some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
 export function migrate(): void {
   db.exec(DDL);
+  ensureColumn('card_types', 'hwid_use_limit', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('card_types', 'hwid_use_period_days', 'INTEGER NOT NULL DEFAULT 0');
   const v = one<{ value: string }>("SELECT value FROM settings WHERE key = 'schema_version'");
   if (!v) {
     run("INSERT INTO settings (key, value, updated_at) VALUES ('schema_version', ?, ?)", String(SCHEMA_VERSION), Date.now());
+  } else if (Number(v.value) < SCHEMA_VERSION) {
+    run("UPDATE settings SET value = ?, updated_at = ? WHERE key = 'schema_version'", String(SCHEMA_VERSION), Date.now());
   }
 }
 

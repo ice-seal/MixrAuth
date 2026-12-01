@@ -420,4 +420,113 @@ describe('MixrAuth 全链路集成测试', () => {
     assert.match(dbgBody.data.logs[1]!, /^\[warn\] check 42$/);
     assert.equal(dbgBody.data.ctx.isTrial, true);
   });
+
+  it('9. 卡种单机周期限用规则：同卡重登/重绑不重复计数、超限拒绝并入风控、滚动周期重置与终身限用', async () => {
+    // 创建「7天限用1次」的体验日卡
+    const ctRes = await app.inject({
+      method: 'POST',
+      url: '/admin/api/apps/demo/card-types',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        name: '特惠日卡',
+        duration_seconds: 86400,
+        price: 100,
+        max_devices: 1,
+        prefix: 'PROMO',
+        free_unbinds: 2,
+        free_unbind_period_days: 7,
+        hwid_use_limit: 1,
+        hwid_use_period_days: 7,
+      },
+    });
+    assert.equal(ctRes.statusCode, 200, ctRes.body);
+    const ct = ctRes.json().data;
+    assert.equal(ct.hwid_use_limit, 1);
+    assert.equal(ct.hwid_use_period_days, 7);
+
+    // 批量生成 3 张该卡种卡密
+    const genRes = await app.inject({
+      method: 'POST',
+      url: '/admin/api/cards/generate',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { app_id: 'demo', card_type_id: ct.id, count: 3 },
+    });
+    assert.equal(genRes.statusCode, 200, genRes.body);
+    const [k1, k2, k3] = genRes.json().data.cards as [string, string, string];
+
+    const hwidA = 'HWID-CT-LIMIT-A';
+    const hwidB = 'HWID-CT-LIMIT-B';
+
+    // 1. 设备 A 激活 k1 -> 成功
+    const l1 = await v2Call('/api/v1/login', 'demo', demoPub, { card_key: k1, hwid: hwidA, version: '1.0.0' });
+    assert.equal(l1.code, E.OK);
+
+    // 2. 设备 A 重复登录同一张卡 k1 -> 不消耗新配额，依然成功
+    const l1Again = await v2Call('/api/v1/login', 'demo', demoPub, { card_key: k1, hwid: hwidA, version: '1.0.0' });
+    assert.equal(l1Again.code, E.OK);
+
+    // 3. 设备 A 自助解绑 k1 后同机重绑 k1 -> 同一卡密不重复计数，依然成功
+    const u1 = await v2Call('/api/v1/unbind', 'demo', demoPub, { card_key: k1, hwid: hwidA });
+    assert.equal(u1.code, E.OK);
+    const l1Rebind = await v2Call('/api/v1/login', 'demo', demoPub, { card_key: k1, hwid: hwidA, version: '1.0.0' });
+    assert.equal(l1Rebind.code, E.OK);
+
+    // 4. 设备 A 尝试再激活同卡种的第 2 张卡 k2 -> 被 1030 拦截，且 k2 保持 unused 未被误激活
+    const l2Denied = await v2Call('/api/v1/login', 'demo', demoPub, { card_key: k2, hwid: hwidA, version: '1.0.0' });
+    assert.equal(l2Denied.code, E.CARD_TYPE_LIMIT);
+    assert.match(l2Denied.msg, /每 7 天最多使用 1 次/);
+    const q2 = await v2Call('/api/v1/query', 'demo', demoPub, { card_key: k2 });
+    assert.equal(q2.data.status, 'unused');
+
+    // 风控拦截事件列表应记录 card_type_limit
+    const riskRes = await app.inject({
+      method: 'GET',
+      url: '/admin/api/risk-events?app_id=demo&pageSize=10',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(riskRes.statusCode, 200);
+    assert.ok(riskRes.json().data.items.some((it: any) => it.action === 'card_type_limit' && it.card_key === k2));
+
+    // 5. 设备 B 激活 k2 -> 独立计数，成功
+    const l2Other = await v2Call('/api/v1/login', 'demo', demoPub, { card_key: k2, hwid: hwidB, version: '1.0.0' });
+    assert.equal(l2Other.code, E.OK);
+
+    // 6. 将设备 A 的历史使用时间回拨 8 天（超出 7 天滚动周期）-> 设备 A 可再次使用 k3
+    db.prepare('UPDATE card_type_hwid_uses SET used_at = ? WHERE card_type_id = ? AND hwid = ?').run(
+      Date.now() - 8 * 86400_000,
+      ct.id,
+      hwidA,
+    );
+    const l3 = await v2Call('/api/v1/login', 'demo', demoPub, { card_key: k3, hwid: hwidA, version: '1.0.0' });
+    assert.equal(l3.code, E.OK);
+
+    // 7. 将卡种改为「终身限用 1 次」（hwid_use_period_days = 0）并把所有历史记录回拨 1 年 -> 新卡仍被拦截
+    const updCt = await app.inject({
+      method: 'PUT',
+      url: `/admin/api/card-types/${ct.id}`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { hwid_use_limit: 1, hwid_use_period_days: 0 },
+    });
+    assert.equal(updCt.statusCode, 200);
+    assert.equal(updCt.json().data.hwid_use_period_days, 0);
+
+    const gen4 = await app.inject({
+      method: 'POST',
+      url: '/admin/api/cards/generate',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { app_id: 'demo', card_type_id: ct.id, count: 1 },
+    });
+    const k4 = gen4.json().data.cards[0] as string;
+    db.prepare('UPDATE card_type_hwid_uses SET used_at = ? WHERE card_type_id = ? AND hwid = ?').run(
+      Date.now() - 365 * 86400_000,
+      ct.id,
+      hwidA,
+    );
+    const l4Denied = await v2Call('/api/v1/login', 'demo', demoPub, { card_key: k4, hwid: hwidA, version: '1.0.0' });
+    assert.equal(l4Denied.code, E.CARD_TYPE_LIMIT);
+    assert.match(l4Denied.msg, /累计最多使用 1 次/);
+
+    // 8. 重复调用 migrate() 保持幂等
+    migrate();
+  });
 });

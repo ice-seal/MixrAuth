@@ -39,6 +39,8 @@ const form = reactive({
   prefix: '',
   free_unbinds: 0,
   free_unbind_period_days: 30,
+  hwid_use_limit: 0,
+  hwid_use_period_days: 30,
   agent_allowed: true,
   enabled: true,
   sort: 10,
@@ -69,6 +71,8 @@ function openCreate() {
     prefix: '',
     free_unbinds: 0,
     free_unbind_period_days: 30,
+    hwid_use_limit: 0,
+    hwid_use_period_days: 30,
     agent_allowed: true,
     enabled: true,
     sort: 10,
@@ -88,6 +92,8 @@ function openEdit(ct: any) {
     prefix: ct.prefix,
     free_unbinds: ct.free_unbinds,
     free_unbind_period_days: ct.free_unbind_period_days,
+    hwid_use_limit: ct.hwid_use_limit ?? 0,
+    hwid_use_period_days: ct.hwid_use_period_days ?? 0,
     agent_allowed: Boolean(ct.agent_allowed),
     enabled: Boolean(ct.enabled),
     sort: ct.sort,
@@ -107,6 +113,8 @@ async function save() {
     prefix: form.prefix.trim().toUpperCase(),
     free_unbinds: Math.max(0, Math.floor(form.free_unbinds)),
     free_unbind_period_days: Math.max(0, Math.floor(form.free_unbind_period_days)),
+    hwid_use_limit: Math.max(0, Math.floor(form.hwid_use_limit)),
+    hwid_use_period_days: Math.max(0, Math.floor(form.hwid_use_period_days)),
     agent_allowed: form.agent_allowed,
     enabled: form.enabled,
     sort: Math.floor(form.sort),
@@ -181,6 +189,21 @@ const columns = computed<DataTableColumns<any>>(() => [
       ),
   },
   {
+    title: '单机周期限用',
+    key: 'hwid_use_limit',
+    width: 135,
+    render: (ct) =>
+      h(
+        'span',
+        { class: 'mono text-secondary', style: 'font-size:12.5px;' },
+        ct.hwid_use_limit > 0
+          ? ct.hwid_use_period_days > 0
+            ? `${ct.hwid_use_limit}次 / ${ct.hwid_use_period_days}天`
+            : `终身 ${ct.hwid_use_limit}次`
+          : '不限',
+      ),
+  },
+  {
     title: '前缀',
     key: 'prefix',
     width: 88,
@@ -225,7 +248,7 @@ const columns = computed<DataTableColumns<any>>(() => [
     <div class="page-head">
       <div>
         <h1 class="page-head-title">卡种规则</h1>
-        <p class="page-head-sub">定义卡密时长、点卡点数、设备上限、周期免费解绑与代理拿货基准价</p>
+        <p class="page-head-sub">定义卡密时长、点卡点数、设备上限、周期免费解绑、单机周期限用与代理拿货基准价</p>
       </div>
       <NTooltip :disabled="store.canWrite">
         <template #trigger>
@@ -245,12 +268,12 @@ const columns = computed<DataTableColumns<any>>(() => [
         :loading="loading"
         :row-key="(r: any) => r.id"
         :bordered="false"
-        :scroll-x="960"
+        :scroll-x="1095"
         flex-height
       />
     </NCard>
 
-    <NModal v-model:show="modalOpen" preset="card" :title="editingId ? '编辑卡种' : '新建卡种'" style="width: 520px;">
+    <NModal v-model:show="modalOpen" preset="card" :title="editingId ? '编辑卡种' : '新建卡种'" style="width: 540px;">
       <NForm label-placement="top">
         <NFormItem label="卡种名称">
           <NInput v-model:value="form.name" placeholder="如：月卡 / 100点卡" />
@@ -282,6 +305,18 @@ const columns = computed<DataTableColumns<any>>(() => [
           </NFormItem>
           <NFormItem label="免费解绑周期（天）">
             <NInputNumber v-model:value="form.free_unbind_period_days" :min="0" style="width: 100%;" />
+          </NFormItem>
+          <NFormItem label="单机周期限用次数（0 不限）">
+            <NInputNumber v-model:value="form.hwid_use_limit" :min="0" :max="10000" style="width: 100%;" />
+          </NFormItem>
+          <NFormItem label="限用周期（天，0 为终身累计）">
+            <NInputNumber
+              v-model:value="form.hwid_use_period_days"
+              :min="0"
+              :max="3650"
+              :disabled="form.hwid_use_limit <= 0"
+              style="width: 100%;"
+            />
           </NFormItem>
           <NFormItem label="卡密前缀（可选）">
             <NInput v-model:value="form.prefix" placeholder="如 VIP" class="mono" />

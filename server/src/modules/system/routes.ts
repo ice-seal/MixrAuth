@@ -75,13 +75,13 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     const onlineStats = onlineBreakdown(appId);
     const online = onlineStats.total;
     const riskToday = count(
-      `SELECT COUNT(*) AS c FROM logs WHERE action IN ('client_warn','client_report','integrity_fail','blacklist_hit','func_limit') AND created_at >= ?${whereApp}`,
+      `SELECT COUNT(*) AS c FROM logs WHERE action IN ('client_warn','client_report','integrity_fail','blacklist_hit','func_limit','card_type_limit') AND created_at >= ?${whereApp}`,
       t0,
       ...appArg,
     );
     const weekStart = t0 - 6 * 86400_000;
     const risk7d = count(
-      `SELECT COUNT(*) AS c FROM logs WHERE action IN ('client_warn','client_report','integrity_fail','blacklist_hit','func_limit') AND created_at >= ?${whereApp}`,
+      `SELECT COUNT(*) AS c FROM logs WHERE action IN ('client_warn','client_report','integrity_fail','blacklist_hit','func_limit','card_type_limit') AND created_at >= ?${whereApp}`,
       weekStart,
       ...appArg,
     );
@@ -203,7 +203,7 @@ export function registerSystemRoutes(app: FastifyInstance): void {
   app.get('/admin/api/risk-events', { preHandler: requireAdmin() }, async (req, reply) => {
     const q = (req.query ?? {}) as Record<string, string | undefined>;
     const p = paging(q);
-    const where = ["action IN ('client_warn','client_report','integrity_fail','blacklist_hit','func_limit')"];
+    const where = ["action IN ('client_warn','client_report','integrity_fail','blacklist_hit','func_limit','card_type_limit')"];
     const params: (string | number)[] = [];
     if (q.app_id) {
       where.push('app_id = ?');

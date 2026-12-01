@@ -39,6 +39,8 @@ const cardTypeSchema = z.object({
   prefix: z.string().trim().max(12).optional(),
   free_unbinds: z.number().int().min(0).max(100).optional(),
   free_unbind_period_days: z.number().int().min(0).max(3650).optional(),
+  hwid_use_limit: z.number().int().min(0).max(10000).optional(),
+  hwid_use_period_days: z.number().int().min(0).max(3650).optional(),
   points: z.number().int().min(0).max(100_000_000).optional(),
 });
 

@@ -134,14 +134,16 @@ export interface SaveCardTypeInput {
   prefix?: string;
   free_unbinds?: number;
   free_unbind_period_days?: number;
+  hwid_use_limit?: number;
+  hwid_use_period_days?: number;
   points?: number;
 }
 
 export function createCardType(appId: string, input: SaveCardTypeInput, op: Operator, ip?: string): CardTypeRow {
   if (!getApp(appId)) throw new ApiError(E.APP_DISABLED, '应用不存在', undefined, 404);
   const r = run(
-    `INSERT INTO card_types (app_id, name, duration_seconds, price, agent_allowed, enabled, sort, max_devices, prefix, free_unbinds, free_unbind_period_days, points, created_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    `INSERT INTO card_types (app_id, name, duration_seconds, price, agent_allowed, enabled, sort, max_devices, prefix, free_unbinds, free_unbind_period_days, hwid_use_limit, hwid_use_period_days, points, created_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     appId,
     input.name,
     input.duration_seconds,
@@ -153,6 +155,8 @@ export function createCardType(appId: string, input: SaveCardTypeInput, op: Oper
     (input.prefix ?? '').trim().toUpperCase(),
     input.free_unbinds ?? 0,
     input.free_unbind_period_days ?? 0,
+    input.hwid_use_limit ?? 0,
+    input.hwid_use_period_days ?? 0,
     input.points ?? 0,
     Date.now(),
   );
@@ -167,7 +171,8 @@ export function updateCardType(id: number, patch: Partial<SaveCardTypeInput>, op
   run(
     `UPDATE card_types SET
       name = ?, duration_seconds = ?, price = ?, agent_allowed = ?, enabled = ?, sort = ?,
-      max_devices = ?, prefix = ?, free_unbinds = ?, free_unbind_period_days = ?, points = ?
+      max_devices = ?, prefix = ?, free_unbinds = ?, free_unbind_period_days = ?,
+      hwid_use_limit = ?, hwid_use_period_days = ?, points = ?
      WHERE id = ?`,
     patch.name ?? cur.name,
     patch.duration_seconds === undefined ? cur.duration_seconds : patch.duration_seconds,
@@ -179,6 +184,8 @@ export function updateCardType(id: number, patch: Partial<SaveCardTypeInput>, op
     patch.prefix === undefined ? cur.prefix : patch.prefix.trim().toUpperCase(),
     patch.free_unbinds ?? cur.free_unbinds,
     patch.free_unbind_period_days ?? cur.free_unbind_period_days,
+    patch.hwid_use_limit ?? cur.hwid_use_limit,
+    patch.hwid_use_period_days ?? cur.hwid_use_period_days,
     patch.points ?? cur.points,
     id,
   );
@@ -595,6 +602,70 @@ export function adminRebindDevice(cardId: number, oldHwid: string, newHwid: stri
   });
 }
 
+function checkCardTypeHwidLimit(appId: string, card: CardRow, hwid: string, ip: string, now: number): void {
+  if (!card.card_type_id) return;
+  const ct = getCardType(card.card_type_id);
+  if (!ct || ct.hwid_use_limit <= 0) return;
+
+  // 同一设备再次使用同一张卡密（如自助解绑后同机重绑）不重复消耗该卡种周期配额
+  const alreadyUsedThisCard =
+    count(
+      'SELECT COUNT(*) AS c FROM card_type_hwid_uses WHERE card_type_id = ? AND hwid = ? AND card_key = ?',
+      ct.id,
+      hwid,
+      card.card_key,
+    ) > 0;
+  if (alreadyUsedThisCard) return;
+
+  const used =
+    ct.hwid_use_period_days > 0
+      ? count(
+          'SELECT COUNT(*) AS c FROM card_type_hwid_uses WHERE card_type_id = ? AND hwid = ? AND used_at >= ?',
+          ct.id,
+          hwid,
+          now - ct.hwid_use_period_days * 86400_000,
+        )
+      : count('SELECT COUNT(*) AS c FROM card_type_hwid_uses WHERE card_type_id = ? AND hwid = ?', ct.id, hwid);
+
+  if (used >= ct.hwid_use_limit) {
+    addLogSurviving('card_type_limit', {
+      appId,
+      cardKey: card.card_key,
+      ip,
+      detail: {
+        code: E.CARD_TYPE_LIMIT,
+        hwid,
+        card_type: ct.name,
+        limit: ct.hwid_use_limit,
+        period_days: ct.hwid_use_period_days,
+        used,
+      },
+    });
+    const msg =
+      ct.hwid_use_period_days > 0
+        ? `当前设备每 ${ct.hwid_use_period_days} 天最多使用 ${ct.hwid_use_limit} 次「${ct.name}」`
+        : `当前设备累计最多使用 ${ct.hwid_use_limit} 次「${ct.name}」`;
+    throw new ApiError(E.CARD_TYPE_LIMIT, msg, {
+      card_type: ct.name,
+      limit: ct.hwid_use_limit,
+      period_days: ct.hwid_use_period_days,
+      used,
+    });
+  }
+}
+
+function recordCardTypeHwidUse(appId: string, card: CardRow, hwid: string, now: number): void {
+  if (!card.card_type_id) return;
+  run(
+    'INSERT OR IGNORE INTO card_type_hwid_uses (app_id, card_type_id, hwid, card_key, used_at) VALUES (?,?,?,?,?)',
+    appId,
+    card.card_type_id,
+    hwid,
+    card.card_key,
+    now,
+  );
+}
+
 // ---------- 客户端 v2 核心业务 ----------
 
 export function clientLogin(input: {
@@ -630,6 +701,7 @@ export function clientLogin(input: {
 
     let expireAt = card.expire_at;
     if (card.status === 'unused') {
+      checkCardTypeHwidLimit(app.app_id, card, hwid, ip, now);
       expireAt = expireAtOnActivate(card.duration_seconds, now);
       run(
         `UPDATE cards SET status = 'active', activated_at = ?, expire_at = ?, last_login_at = ?, last_ip = ?, login_count = login_count + 1 WHERE id = ?`,
@@ -647,6 +719,7 @@ export function clientLogin(input: {
         now,
         ip,
       );
+      recordCardTypeHwidUse(app.app_id, card, hwid, now);
       addLog('card_activate', { appId: app.app_id, cardKey, ip, detail: { hwid, version: input.version ?? '' } });
     } else {
       const devices = getDevices(card.id);
@@ -654,6 +727,7 @@ export function clientLogin(input: {
       if (bound) {
         run('UPDATE card_devices SET last_login_at = ?, last_ip = ?, login_count = login_count + 1 WHERE id = ?', now, ip, bound.id);
       } else if (devices.length < card.max_devices) {
+        checkCardTypeHwidLimit(app.app_id, card, hwid, ip, now);
         run(
           `INSERT INTO card_devices (card_id, hwid, bound_at, last_login_at, last_ip, login_count) VALUES (?,?,?,?,?,1)`,
           card.id,
@@ -662,6 +736,7 @@ export function clientLogin(input: {
           now,
           ip,
         );
+        recordCardTypeHwidUse(app.app_id, card, hwid, now);
       } else {
         const code = card.max_devices > 1 ? E.DEVICE_LIMIT : E.HWID_MISMATCH;
         addLogSurviving('login_fail', { appId: app.app_id, cardKey, ip, detail: { code, hwid, bound: devices.length } });

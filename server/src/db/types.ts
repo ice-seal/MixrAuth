@@ -81,6 +81,8 @@ export interface CardTypeRow {
   prefix: string;
   free_unbinds: number;
   free_unbind_period_days: number;
+  hwid_use_limit: number;
+  hwid_use_period_days: number;
   points: number;
   created_at: number;
 }

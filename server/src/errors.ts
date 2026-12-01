@@ -26,6 +26,7 @@ export const E = {
   INTEGRITY_FAILED: 1027,
   FUNC_LIMIT: 1028,
   POINTS_EXHAUSTED: 1029,
+  CARD_TYPE_LIMIT: 1030,
 } as const;
 
 export type ErrorCode = (typeof E)[keyof typeof E];
@@ -57,6 +58,7 @@ export const EMSG: Record<number, string> = {
   [E.INTEGRITY_FAILED]: '程序完整性校验未通过',
   [E.FUNC_LIMIT]: '云函数今日调用次数已达上限',
   [E.POINTS_EXHAUSTED]: '点数不足',
+  [E.CARD_TYPE_LIMIT]: '当前设备已达到该卡种的周期使用次数上限',
 };
 
 export class ApiError extends Error {
