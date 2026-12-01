@@ -2,7 +2,7 @@
  * C++ SDK v2 <-> Node.js v2 真实 Socket 互操作集成测试：
  * 在存在 MSVC 的 Windows 环境下，实时编译 sdk/cpp/mixrauth.cpp + fixtures/sdk_e2e.cpp，
  * 针对真实监听的 MixrAuth Fastify 服务器验证 Windows CNG ECDSA P-256 验签、IPv4/IPv6、
- * 按应用密钥无停机轮换、解绑扣时、云函数、资源内存下载全链路。
+ * 按应用签名密钥重置、程序指纹自动上报拦截、解绑扣时、云函数、资源内存下载全链路。
  */
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -78,7 +78,7 @@ describe('C++ SDK <-> 服务端真实 Socket 互操作测试', { skip: !vcvars }
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('编译 C++ SDK 测试驱动（/std:c++17 /W4 /WX）并跑通全功能、IPv6、篡改拦截与密钥无停机轮换', async () => {
+  it('编译 C++ SDK 测试驱动（/std:c++17 /W4 /WX）并跑通全功能、IPv6、密钥重置与自动指纹拦截', async () => {
     // 编译测试驱动（通过临时 .cmd 避免 cmd.exe /c 引号剥离）
     const buildBat = path.join(tmpDir, 'build.cmd');
     fs.writeFileSync(
@@ -103,52 +103,45 @@ describe('C++ SDK <-> 服务端真实 Socket 互操作测试', { skip: !vcvars }
     const { token: adminToken, demo } = fin.json().data;
 
     // 1. 全功能真实 Socket 测试（IPv4）
-    const outFull = (await execFileAsync(exePath, [baseUrl, 'demo', demo.sign_pub, demo.demo_card, '-', 'full'], {
+    const outFull = (await execFileAsync(exePath, [baseUrl, 'demo', demo.sign_pub, demo.demo_card, 'full'], {
       encoding: 'utf8',
     })).stdout;
     assert.match(outFull, /FULL_E2E_OK/);
 
     // 2. 错误公钥拦截（返回 ERR_SIGNATURE）
     const bogusPub = generateAppSignKeyPair().sign_pub;
-    const outBad = (await execFileAsync(exePath, [baseUrl, 'demo', bogusPub, demo.demo_card, '-', 'bad_sig'], {
+    const outBad = (await execFileAsync(exePath, [baseUrl, 'demo', bogusPub, demo.demo_card, 'bad_sig'], {
       encoding: 'utf8',
     })).stdout;
     assert.match(outBad, /BAD_SIG_OK/);
 
     // 3. IPv6 [::1] 连接与验签
     if (baseUrlV6) {
-      const outV6 = (await execFileAsync(exePath, [baseUrlV6, 'demo', demo.sign_pub, demo.demo_card, '-', 'ping'], {
+      const outV6 = (await execFileAsync(exePath, [baseUrlV6, 'demo', demo.sign_pub, demo.demo_card, 'ping'], {
         encoding: 'utf8',
       })).stdout;
       assert.match(outV6, /PING_OK/);
     }
 
-    // 4. 按应用独立密钥无停机轮换（配置主公钥+备用公钥 -> 服务端升格 -> C++ 无需改代码依然验签通过）
-    const st = await app.inject({
+    // 4. 按应用独立签名密钥一键重置（重置后旧公钥拒绝、新公钥通过）
+    const rst = await app.inject({
       method: 'POST',
-      url: '/admin/api/apps/demo/sign-key/standby',
+      url: '/admin/api/apps/demo/sign-key/reset',
       headers: { authorization: `Bearer ${adminToken}` },
       payload: { password: 'AdminPassword123' },
     });
-    const nextPub = st.json().data.sign_pub_next;
-    assert.ok(nextPub);
+    assert.equal(rst.statusCode, 200);
+    const nextPub = rst.json().data.sign_pub;
+    assert.ok(nextPub && nextPub !== demo.sign_pub);
 
-    const pr = await app.inject({
-      method: 'POST',
-      url: '/admin/api/apps/demo/sign-key/promote',
-      headers: { authorization: `Bearer ${adminToken}` },
-      payload: { password: 'AdminPassword123' },
-    });
-    assert.equal(pr.statusCode, 200);
-
-    // 旧公钥 + 备用新公钥组合：升格后立刻自动走备用公钥验签通过
-    const outRotate = (await execFileAsync(exePath, [baseUrl, 'demo', demo.sign_pub, demo.demo_card, nextPub, 'ping'], {
+    // 新公钥验签通过
+    const outNewPub = (await execFileAsync(exePath, [baseUrl, 'demo', nextPub, demo.demo_card, 'ping'], {
       encoding: 'utf8',
     })).stdout;
-    assert.match(outRotate, /PING_OK/);
+    assert.match(outNewPub, /PING_OK/);
 
-    // 仅旧公钥（无备用公钥）：升格后必须拒绝
-    const outOldReject = (await execFileAsync(exePath, [baseUrl, 'demo', demo.sign_pub, demo.demo_card, '-', 'bad_sig'], {
+    // 旧公钥必须拒绝
+    const outOldReject = (await execFileAsync(exePath, [baseUrl, 'demo', demo.sign_pub, demo.demo_card, 'bad_sig'], {
       encoding: 'utf8',
     })).stdout;
     assert.match(outOldReject, /BAD_SIG_OK/);
@@ -170,7 +163,7 @@ describe('C++ SDK <-> 服务端真实 Socket 互操作测试', { skip: !vcvars }
       payload: { sha256: '0'.repeat(64), version: '1.0.0', note: 'mismatch' },
     });
     assert.equal(fakeHashRes.statusCode, 200);
-    const outIntReject = (await execFileAsync(exePath, [baseUrl, 'demo', nextPub, demo.demo_card, '-', 'integrity_reject'], {
+    const outIntReject = (await execFileAsync(exePath, [baseUrl, 'demo', nextPub, demo.demo_card, 'integrity_reject'], {
       encoding: 'utf8',
     })).stdout;
     assert.match(outIntReject, /INTEGRITY_REJECT_OK/);
@@ -184,7 +177,7 @@ describe('C++ SDK <-> 服务端真实 Socket 互操作测试', { skip: !vcvars }
       payload: { sha256: realSha256, version: '1.0.0', note: 'sdk_e2e' },
     });
     assert.equal(realHashRes.statusCode, 200);
-    const outIntOk = (await execFileAsync(exePath, [baseUrl, 'demo', nextPub, demo.demo_card, '-', 'integrity_ok'], {
+    const outIntOk = (await execFileAsync(exePath, [baseUrl, 'demo', nextPub, demo.demo_card, 'integrity_ok'], {
       encoding: 'utf8',
     })).stdout;
     assert.match(outIntOk, /INTEGRITY_PASS_OK/);

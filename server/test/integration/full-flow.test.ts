@@ -262,32 +262,18 @@ describe('MixrAuth 全链路集成测试', () => {
     assert.equal(u3.data.expire_at, beforeExp - 2 * 3600_000);
   });
 
-  it('6. 按应用独立 P-256 密钥无停机轮换（standby -> promote）', async () => {
-    const rStandby = await app.inject({
+  it('6. 按应用独立 P-256 签名密钥一键重置', async () => {
+    const rReset = await app.inject({
       method: 'POST',
-      url: '/admin/api/apps/demo/sign-key/standby',
+      url: '/admin/api/apps/demo/sign-key/reset',
       headers: { authorization: `Bearer ${adminToken}` },
       payload: { password: 'SuperPassword123' },
     });
-    assert.equal(rStandby.statusCode, 200);
-    const nextPub = rStandby.json().data.sign_pub_next;
+    assert.equal(rReset.statusCode, 200);
+    const nextPub = rReset.json().data.sign_pub;
     assert.ok(nextPub && nextPub !== demoPub);
 
-    // 备用阶段仍用旧密钥签名
-    await v2Call('/api/v1/announcements', 'demo', demoPub, {});
-
-    // 升格新密钥
-    const rPromote = await app.inject({
-      method: 'POST',
-      url: '/admin/api/apps/demo/sign-key/promote',
-      headers: { authorization: `Bearer ${adminToken}` },
-      payload: { password: 'SuperPassword123' },
-    });
-    assert.equal(rPromote.statusCode, 200);
-    assert.equal(rPromote.json().data.sign_pub, nextPub);
-    assert.equal(rPromote.json().data.sign_pub_next, null);
-
-    // 现在必须用新公钥验签通过
+    // 重置后必须用新公钥验签通过
     await v2Call('/api/v1/announcements', 'demo', nextPub, {});
     demoPub = nextPub;
   });

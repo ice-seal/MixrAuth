@@ -48,6 +48,7 @@ const ACTION_LABELS: Record<string, string> = {
   app_delete: '删除应用',
   app_freeze: '冻结应用',
   app_unfreeze: '解冻应用',
+  app_sign_key_reset: '重置签名密钥',
   app_sign_key_standby: '生成备用密钥',
   app_sign_key_promote: '切换主密钥',
   app_sign_key_clear: '清理旧密钥',

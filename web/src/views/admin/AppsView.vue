@@ -17,7 +17,6 @@ import {
   NScrollbar,
   NEmpty,
   NTooltip,
-  NAlert,
 } from 'naive-ui';
 import { Plus, RefreshCw } from 'lucide-vue-next';
 import { adminApi } from '@/lib/http';
@@ -159,7 +158,7 @@ async function removeApp(a: AppItem) {
   }
 }
 
-// SDK 密钥与轮换弹窗
+// SDK 接入与签名密钥弹窗
 const keyModalApp = ref<AppItem | null>(null);
 const keyModalOpen = computed({
   get: () => Boolean(keyModalApp.value),
@@ -167,42 +166,37 @@ const keyModalOpen = computed({
     if (!v) keyModalApp.value = null;
   },
 });
-const rotatePassword = ref('');
+const resetPassword = ref('');
+const resettingKey = ref(false);
 
 function openKeyModal(a: AppItem) {
   keyModalApp.value = a;
-  rotatePassword.value = '';
+  resetPassword.value = '';
 }
 
-async function generateStandby() {
+async function resetSignKey() {
   if (!keyModalApp.value) return;
-  if (!rotatePassword.value) return notify.error('请输入当前管理员密码');
+  if (!resetPassword.value) return notify.error('请输入当前超级管理员密码');
+  const ok = await confirmAction({
+    title: `重置应用「${keyModalApp.value.app_id}」验签密钥`,
+    message: '重置后将立即生成全新的 ECDSA P-256 密钥对。所有旧版客户端必须替换为新公钥并重新编译，否则无法通过验签，确认继续？',
+    confirmText: '确认重置',
+    danger: true,
+  });
+  if (!ok) return;
+  resettingKey.value = true;
   try {
-    const updated = await adminApi.post<AppItem>(`/apps/${encodeURIComponent(keyModalApp.value.app_id)}/sign-key/standby`, {
-      password: rotatePassword.value,
+    const updated = await adminApi.post<AppItem>(`/apps/${encodeURIComponent(keyModalApp.value.app_id)}/sign-key/reset`, {
+      password: resetPassword.value,
     });
     keyModalApp.value = updated;
-    rotatePassword.value = '';
-    notify.success('已生成备用签名密钥，请先发布同时携带主/备公钥的新版客户端');
+    resetPassword.value = '';
+    notify.success('已重置验签密钥，请及时替换客户端中的公钥常量');
     await store.loadApps();
   } catch (e: any) {
     notify.error(e.message);
-  }
-}
-
-async function promoteStandby() {
-  if (!keyModalApp.value) return;
-  if (!rotatePassword.value) return notify.error('请输入当前管理员密码');
-  try {
-    const updated = await adminApi.post<AppItem>(`/apps/${encodeURIComponent(keyModalApp.value.app_id)}/sign-key/promote`, {
-      password: rotatePassword.value,
-    });
-    keyModalApp.value = updated;
-    rotatePassword.value = '';
-    notify.success('已切换为新主签名密钥');
-    await store.loadApps();
-  } catch (e: any) {
-    notify.error(e.message);
+  } finally {
+    resettingKey.value = false;
   }
 }
 
@@ -425,20 +419,10 @@ const integrityOptions = [
       <div v-if="keyModalApp" class="flex-col" style="gap: 16px;">
         <div>
           <div class="flex-between" style="margin-bottom: 6px;">
-            <span style="font-size: 13px; font-weight: 500;">当前主公钥 (sign_pub)</span>
-            <CopyBtn :text="keyModalApp.sign_pub" button-text="复制主公钥" label="已复制主公钥" size="small" secondary />
+            <span style="font-size: 13px; font-weight: 500;">应用验签公钥 (sign_pub)</span>
+            <CopyBtn :text="keyModalApp.sign_pub" button-text="复制公钥" label="已复制验签公钥" size="small" secondary />
           </div>
           <div class="code-box code-box-wrap">{{ keyModalApp.sign_pub }}</div>
-        </div>
-
-        <div v-if="keyModalApp.sign_pub_next">
-          <div class="flex-between" style="margin-bottom: 6px;">
-            <span class="text-warning" style="font-size: 13px; font-weight: 500;">轮换过渡期备用公钥 (sign_pub_backup)</span>
-            <CopyBtn :text="keyModalApp.sign_pub_next" button-text="复制备用公钥" label="已复制备用公钥" size="small" secondary />
-          </div>
-          <NAlert type="warning" :show-icon="false">
-            <span class="mono" style="font-size: 12px; word-break: break-all;">{{ keyModalApp.sign_pub_next }}</span>
-          </NAlert>
         </div>
 
         <div>
@@ -457,19 +441,16 @@ const integrityOptions = [
 
         <div v-if="store.isSuper" class="soft-panel flex-col" style="gap: 10px;">
           <div class="flex-row" style="font-weight: 600; font-size: 13.5px;">
-            <NIcon :size="15" class="text-primary"><RefreshCw /></NIcon>
-            <span>两步无停机密钥轮换</span>
+            <NIcon :size="15" class="text-danger"><RefreshCw /></NIcon>
+            <span>重置验签密钥</span>
           </div>
-          <div class="muted" style="font-size: 12.5px;">
-            第 1 步先生成备用密钥并发布同时携带主/备公钥的客户端；待旧客户端升级完毕，第 2 步升格备用密钥为主密钥。
+          <div class="muted" style="font-size: 12.5px; line-height: 1.55;">
+            如怀疑私钥泄露，可立即生成全新 ECDSA P-256 密钥对替换旧密钥。重置后旧版客户端将无法通过验签，需替换新公钥重新编译发布。
           </div>
           <div class="toolbar-group">
-            <NInput v-model:value="rotatePassword" type="password" placeholder="输入超级管理员密码确认" style="width: 220px;" />
-            <NButton secondary @click="generateStandby">
-              1. {{ keyModalApp.sign_pub_next ? '重新生成备用密钥' : '生成备用密钥' }}
-            </NButton>
-            <NButton v-if="keyModalApp.sign_pub_next" type="primary" @click="promoteStandby">
-              2. 升格为主密钥
+            <NInput v-model:value="resetPassword" type="password" show-password-on="click" placeholder="输入超级管理员密码确认" style="width: 240px;" />
+            <NButton type="error" secondary :loading="resettingKey" @click="resetSignKey">
+              重置验签密钥
             </NButton>
           </div>
         </div>

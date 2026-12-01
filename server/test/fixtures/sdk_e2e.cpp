@@ -1,6 +1,6 @@
 /**
  * 纯 C SDK <-> Node.js 真实 Socket 互操作测试驱动（仅用于自动化测试，非用户示例）
- * 参数：sdk_e2e.exe <server_url> <app_id> <sign_pub> <card_key> [backup_pub] [mode]
+ * 参数：sdk_e2e.exe <server_url> <app_id> <sign_pub> <card_key> [mode]
  */
 #include "mixrauth.h"
 
@@ -31,7 +31,6 @@ int main(int argc, char** argv) {
   const char*      server_url;
   const char*      app_id;
   const char*      sign_pub;
-  const char*      sign_pub_backup = NULL;
   const char*      card_key;
   const char*      mode;
   const char*      version = "1.0.0";
@@ -57,7 +56,7 @@ int main(int argc, char** argv) {
   int              rc;
 
   if (argc < 5) {
-    fprintf(stderr, "usage: sdk_e2e <url> <app_id> <sign_pub> <card_key> [backup_pub] [mode]\n");
+    fprintf(stderr, "usage: sdk_e2e <url> <app_id> <sign_pub> <card_key> [mode]\n");
     return 2;
   }
 
@@ -65,13 +64,7 @@ int main(int argc, char** argv) {
   app_id = argv[2];
   sign_pub = argv[3];
   card_key = argv[4];
-  if (argc >= 6 && strcmp(argv[5], "-") != 0) sign_pub_backup = argv[5];
-  mode = (argc >= 7) ? argv[6] : "full";
-
-  if (sign_pub_backup) {
-    rc = mixrauth_set_backup_pub(sign_pub_backup);
-    if (rc != MIXRAUTH_OK) return fail("set_backup_pub", rc, mixrauth_last_msg());
-  }
+  mode = (argc >= 6) ? argv[5] : "full";
 
   if (strcmp(mode, "bad_sig") == 0) {
     rc = mixrauth_init(server_url, app_id, sign_pub, version, hwid, &app_info);
@@ -134,9 +127,6 @@ int main(int argc, char** argv) {
   }
   if (mixrauth_init(server_url, app_id, "not-a-valid-p256-key", version, hwid, &app_info) != MIXRAUTH_BAD_REQUEST) {
     return fail("expect_invalid_sign_pub_rejected", mixrauth_last_code(), mixrauth_last_msg());
-  }
-  if (mixrauth_set_backup_pub("invalid-backup") != MIXRAUTH_BAD_REQUEST) {
-    return fail("expect_invalid_backup_pub_rejected", mixrauth_last_code(), mixrauth_last_msg());
   }
   rc = mixrauth_init(server_url, app_id, sign_pub, version, "", &app_info);
   if (rc != MIXRAUTH_BAD_REQUEST) {

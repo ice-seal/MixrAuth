@@ -227,12 +227,6 @@ int mixrauth_init(
     MixrAppInfo* out_info);
 
 /**
- * [可选] 设置密钥无停机轮换过渡期的备用 ECDSA P-256 Base64 公钥（传 NULL 或空串表示清除）。
- * 可在 mixrauth_init 之前或之后调用；若格式非法则返回 MIXRAUTH_BAD_REQUEST 且不破坏原配置。
- */
-int mixrauth_set_backup_pub(const char* sign_pub_backup);
-
-/**
  * 清理 SDK 内部所有运行时资源（停止并回收后台心跳线程、关闭复用的 WinHTTP 会话、释放远程变量缓存并重置状态）。
  * 适用于程序退出前或 DLL 卸载前（请勿在 DllMain 加载器锁内或心跳回调线程内部调用）。
  * 清理后如需再次使用，重新调用 mixrauth_init(...) 即可。

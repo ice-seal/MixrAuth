@@ -1291,7 +1291,6 @@ typedef struct SdkState {
   char             server_url[512];
   char             app_id[64];
   char             sign_pub[160];
-  char             sign_pub_backup[160];
   char             version[32];
   char             hwid[128];
   char             self_hash[65];
@@ -1418,7 +1417,6 @@ typedef struct RequestCfg {
   char server_url[512];
   char app_id[64];
   char sign_pub[160];
-  char sign_pub_backup[160];
   int  timeout_ms;
 } RequestCfg;
 
@@ -1492,11 +1490,8 @@ static int post_signed_with_cfg(
     return set_last(MIXRAUTH_ERR_JSON, err_msg);
   }
 
-  /* 强制校验应用专属 ECDSA P-256 响应签名（主公钥优先，其次备用轮换公钥） */
+  /* 强制校验应用专属 ECDSA P-256 响应签名 */
   sig_ok = verify_signature(rcfg->sign_pub, rcfg->app_id, endpoint, nonce, resp_body.data, resp_body.len, x_sig);
-  if (!sig_ok && rcfg->sign_pub_backup[0]) {
-    sig_ok = verify_signature(rcfg->sign_pub_backup, rcfg->app_id, endpoint, nonce, resp_body.data, resp_body.len, x_sig);
-  }
   if (!sig_ok) {
     json_free(parsed);
     db_free(&resp_body);
@@ -1546,7 +1541,6 @@ static int post_signed(const char* endpoint, const char* req_body, int with_auth
   copy_str(rcfg.server_url, sizeof(rcfg.server_url), st->server_url);
   copy_str(rcfg.app_id, sizeof(rcfg.app_id), st->app_id);
   copy_str(rcfg.sign_pub, sizeof(rcfg.sign_pub), st->sign_pub);
-  copy_str(rcfg.sign_pub_backup, sizeof(rcfg.sign_pub_backup), st->sign_pub_backup);
   rcfg.timeout_ms = st->timeout_ms > 0 ? st->timeout_ms : 15000;
   if (with_auth) {
     if (!st->logged_in || !st->session.token[0]) {
@@ -1564,17 +1558,6 @@ static int post_signed(const char* endpoint, const char* req_body, int with_auth
 
 int mixrauth_last_code(void) { return tls_last_code; }
 const char* mixrauth_last_msg(void) { return tls_last_msg; }
-
-int mixrauth_set_backup_pub(const char* sign_pub_backup) {
-  SdkState* st = state_get();
-  if (sign_pub_backup && sign_pub_backup[0] && !is_valid_p256_pub_b64(sign_pub_backup)) {
-    return set_last(MIXRAUTH_BAD_REQUEST, "备用公钥 sign_pub_backup 格式无效");
-  }
-  EnterCriticalSection(&st->mu);
-  copy_str(st->sign_pub_backup, sizeof(st->sign_pub_backup), (sign_pub_backup && sign_pub_backup[0]) ? sign_pub_backup : "");
-  LeaveCriticalSection(&st->mu);
-  return set_last(MIXRAUTH_OK, "ok");
-}
 
 int mixrauth_init(
     const char*  server_url,
@@ -1619,10 +1602,7 @@ int mixrauth_init(
   copy_str(tmp_cfg.server_url, sizeof(tmp_cfg.server_url), server_url);
   copy_str(tmp_cfg.app_id, sizeof(tmp_cfg.app_id), app_id);
   copy_str(tmp_cfg.sign_pub, sizeof(tmp_cfg.sign_pub), sign_pub);
-  EnterCriticalSection(&st->mu);
-  copy_str(tmp_cfg.sign_pub_backup, sizeof(tmp_cfg.sign_pub_backup), st->sign_pub_backup);
-  tmp_cfg.timeout_ms = st->timeout_ms > 0 ? st->timeout_ms : 15000;
-  LeaveCriticalSection(&st->mu);
+  tmp_cfg.timeout_ms = 15000;
 
   db_init(&body);
   if (!db_append_ch(&body, '{') ||
@@ -1684,7 +1664,6 @@ void mixrauth_cleanup(void) {
   st->server_url[0] = '\0';
   st->app_id[0] = '\0';
   st->sign_pub[0] = '\0';
-  st->sign_pub_backup[0] = '\0';
   st->version[0] = '\0';
   st->hwid[0] = '\0';
   st->self_hash[0] = '\0';

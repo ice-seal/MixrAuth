@@ -1,5 +1,5 @@
 /**
- * 应用管理服务：CRUD、默认卡种、按应用独立 ECDSA P-256 密钥轮换、全局冻结/解冻、版本与指纹、远程变量、公告。
+ * 应用管理服务：CRUD、默认卡种、按应用独立 ECDSA P-256 密钥重置、全局冻结/解冻、版本与指纹、远程变量、公告。
  */
 import { all, count, one, run, transaction } from '../../db/index.js';
 import type {
@@ -17,15 +17,14 @@ import { generateAppSignKeyPair } from '../../crypto/index.js';
 import { ApiError, E } from '../../errors.js';
 import { kickApp, onlineCount } from '../cards/sessions.js';
 
-export type PublicApp = Omit<AppRow, 'sign_priv' | 'sign_priv_next'> & {
-  has_standby_key: boolean;
+export type PublicApp = Omit<AppRow, 'sign_priv' | 'sign_priv_next' | 'sign_pub_next'> & {
   card_count?: number;
   online_count?: number;
 };
 
 export function sanitizeApp(row: AppRow, withStats = false): PublicApp {
-  const { sign_priv: _p1, sign_priv_next: _p2, ...rest } = row;
-  const out: PublicApp = { ...rest, has_standby_key: !!row.sign_pub_next };
+  const { sign_priv: _p1, sign_priv_next: _p2, sign_pub_next: _p3, ...rest } = row;
+  const out: PublicApp = { ...rest };
   if (withStats) {
     out.card_count = count('SELECT COUNT(*) AS c FROM cards WHERE app_id = ?', row.app_id);
     out.online_count = onlineCount(row.app_id);
@@ -244,38 +243,18 @@ export function unfreezeApp(appId: string, op: Operator, ip?: string): { unfroze
   return { unfrozen_cards: unfrozenCards };
 }
 
-/** 按应用独立密钥轮换 — 步骤 1：生成备用 P-256 密钥对 */
-export function generateStandbySignKey(appId: string, op: Operator, ip?: string): PublicApp {
+/** 一键重置应用的 ECDSA P-256 签名密钥对（立即生效，旧版客户端需替换新公钥重新编译） */
+export function resetSignKey(appId: string, op: Operator, ip?: string): PublicApp {
   const app = getApp(appId);
   if (!app) throw new ApiError(E.APP_DISABLED, '应用不存在', undefined, 404);
   const { sign_pub, sign_priv } = generateAppSignKeyPair();
-  run('UPDATE apps SET sign_pub_next = ?, sign_priv_next = ? WHERE app_id = ?', sign_pub, sign_priv, appId);
-  addLog('app_sign_key_standby', { appId, ip, operator: op });
-  return sanitizeApp(getApp(appId)!, true);
-}
-
-/** 按应用独立密钥轮换 — 步骤 2：将备用密钥升格为主签名密钥 */
-export function promoteStandbySignKey(appId: string, op: Operator, ip?: string): PublicApp {
-  const app = getApp(appId);
-  if (!app) throw new ApiError(E.APP_DISABLED, '应用不存在', undefined, 404);
-  if (!app.sign_pub_next || !app.sign_priv_next) {
-    throw new ApiError(E.BAD_REQUEST, '请先生成备用签名密钥');
-  }
   run(
     'UPDATE apps SET sign_pub = ?, sign_priv = ?, sign_pub_next = NULL, sign_priv_next = NULL WHERE app_id = ?',
-    app.sign_pub_next,
-    app.sign_priv_next,
+    sign_pub,
+    sign_priv,
     appId,
   );
-  addLog('app_sign_key_promote', { appId, ip, operator: op });
-  return sanitizeApp(getApp(appId)!, true);
-}
-
-export function clearStandbySignKey(appId: string, op: Operator, ip?: string): PublicApp {
-  const app = getApp(appId);
-  if (!app) throw new ApiError(E.APP_DISABLED, '应用不存在', undefined, 404);
-  run('UPDATE apps SET sign_pub_next = NULL, sign_priv_next = NULL WHERE app_id = ?', appId);
-  addLog('app_sign_key_clear', { appId, ip, operator: op });
+  addLog('app_sign_key_reset', { appId, ip, operator: op });
   return sanitizeApp(getApp(appId)!, true);
 }
 

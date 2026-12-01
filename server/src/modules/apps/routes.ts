@@ -1,5 +1,5 @@
 /**
- * 应用相关后台路由：应用管理、按应用签名密钥轮换、版本、指纹、远程变量、云函数、资源文件、客户端公告。
+ * 应用相关后台路由：应用管理、签名密钥重置、版本、指纹、远程变量、云函数、资源文件、客户端公告。
  */
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -13,7 +13,6 @@ import { requireAdmin } from '../auth/index.js';
 import { idParam, isSafeHttpUrl, nullableTs, ok, opOf, parseOr400 } from '../shared.js';
 import {
   addAppHash,
-  clearStandbySignKey,
   createApp,
   deleteAnnouncement,
   deleteApp,
@@ -21,14 +20,13 @@ import {
   deleteVariable,
   deleteVersion,
   freezeApp,
-  generateStandbySignKey,
   listAnnouncements,
   listAppHashes,
   listApps,
   listVariables,
   listVersions,
-  promoteStandbySignKey,
   publishVersion,
+  resetSignKey,
   sanitizeApp,
   saveAnnouncement,
   unfreezeApp,
@@ -193,24 +191,12 @@ export function registerAppRoutes(app: FastifyInstance): void {
     return ok(reply, unfreezeApp(appId, opOf(req), req.ip));
   });
 
-  // ---------- 按应用独立 ECDSA P-256 签名密钥轮换 ----------
-  app.post('/admin/api/apps/:appId/sign-key/standby', { preHandler: requireAdmin(superOnly) }, async (req, reply) => {
+  // ---------- 按应用独立 ECDSA P-256 签名密钥一键重置 ----------
+  app.post('/admin/api/apps/:appId/sign-key/reset', { preHandler: requireAdmin(superOnly) }, async (req, reply) => {
     const { appId } = req.params as { appId: string };
     const { password } = parseOr400(confirmPasswordSchema, req.body);
     if (!verifyPassword(password, req.admin!.pass_hash)) throw new ApiError(E.BAD_REQUEST, '密码验证失败');
-    return ok(reply, generateStandbySignKey(appId, opOf(req), req.ip));
-  });
-
-  app.post('/admin/api/apps/:appId/sign-key/promote', { preHandler: requireAdmin(superOnly) }, async (req, reply) => {
-    const { appId } = req.params as { appId: string };
-    const { password } = parseOr400(confirmPasswordSchema, req.body);
-    if (!verifyPassword(password, req.admin!.pass_hash)) throw new ApiError(E.BAD_REQUEST, '密码验证失败');
-    return ok(reply, promoteStandbySignKey(appId, opOf(req), req.ip));
-  });
-
-  app.delete('/admin/api/apps/:appId/sign-key/standby', { preHandler: requireAdmin(superOnly) }, async (req, reply) => {
-    const { appId } = req.params as { appId: string };
-    return ok(reply, clearStandbySignKey(appId, opOf(req), req.ip));
+    return ok(reply, resetSignKey(appId, opOf(req), req.ip));
   });
 
   // ---------- 版本管理 ----------

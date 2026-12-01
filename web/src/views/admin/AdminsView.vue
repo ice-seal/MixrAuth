@@ -121,7 +121,7 @@ const roleOptions = [
     <div class="page-head">
       <div>
         <h1 class="page-head-title">管理员账号</h1>
-        <p class="page-head-sub">支持超级管理员（含云函数与密钥轮换）、常规管理员与只读观察者三级权限</p>
+        <p class="page-head-sub">支持超级管理员（含云函数与密钥重置）、常规管理员与只读观察者三级权限</p>
       </div>
       <NButton type="primary" @click="modalOpen = true">
         <template #icon><NIcon :size="15"><Plus /></NIcon></template>

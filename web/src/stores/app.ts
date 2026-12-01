@@ -29,8 +29,6 @@ export interface AppItem {
   status: 'enabled' | 'disabled' | 'maintenance';
   maintenance_msg: string;
   sign_pub: string;
-  sign_pub_next: string | null;
-  has_standby_key: boolean;
   latest_version: string;
   min_version: string;
   force_update: number;

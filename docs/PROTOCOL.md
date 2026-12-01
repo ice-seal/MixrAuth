@@ -54,8 +54,6 @@ MIXRAUTH-V1|<app_id>|<endpoint>|<nonce>|<raw_response_body>
 - `<raw_response_body>`：HTTP 响应体原始字节串（不要重新序列化 JSON！）；
 - 公钥格式：后台展示的 `sign_pub` 为 **65 字节非压缩 P-256 点 (`0x04 || X(32) || Y(32)`) 的 Base64**（固定 88 字符）。
 
-> **密钥无停机轮换**：客户端可同时预埋 `sign_pub` 与过渡期 `sign_pub_backup`，验签时先验主公钥、失败则试备用公钥。
-
 ---
 
 ## 2. 接口清单
