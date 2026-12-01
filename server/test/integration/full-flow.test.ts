@@ -384,6 +384,43 @@ describe('MixrAuth 全链路集成测试', () => {
     });
     assert.equal(ag2Own.statusCode, 200);
     assert.equal(ag2Own.json().data.total, 1);
+
+    // 代理销量统计（全平台排行 + 单代理含下级团队业绩 + CSV 导出）
+    const salesAll = await app.inject({
+      method: 'GET',
+      url: '/admin/api/agents/sales?range=7d',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(salesAll.statusCode, 200, salesAll.body);
+    const salesData = salesAll.json().data;
+    assert.equal(salesData.summary.total_cards, 1);
+    assert.equal(salesData.summary.total_amount, 3500);
+    assert.equal(salesData.summary.active_agents, 1);
+    assert.equal(salesData.by_card_type.length, 1);
+    assert.equal(salesData.by_card_type[0].card_type, '月卡');
+    const ag1Rank = salesData.by_agent.find((a: any) => a.agent_id === ag1Id);
+    assert.equal(ag1Rank.own_cards, 0);
+    assert.equal(ag1Rank.team_cards, 1);
+    assert.equal(ag1Rank.team_amount, 3500);
+
+    const salesSub = await app.inject({
+      method: 'GET',
+      url: `/admin/api/agents/sales?range=today&agent_id=${ag1Id}&include_sub=1`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(salesSub.statusCode, 200);
+    assert.equal(salesSub.json().data.granularity, 'hour');
+    assert.equal(salesSub.json().data.trend.length, 24);
+    assert.equal(salesSub.json().data.summary.total_cards, 1);
+
+    const salesCsv = await app.inject({
+      method: 'GET',
+      url: '/admin/api/agents/sales/export?range=30d',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(salesCsv.statusCode, 200);
+    assert.match(salesCsv.body, /agent1/);
+    assert.match(salesCsv.body, /35\.00/);
   });
 
   it('8. 云函数沙箱安全：失败自动退点 & 拒绝 async Promise', async () => {

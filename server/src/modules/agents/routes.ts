@@ -17,6 +17,7 @@ import {
   deleteAgent,
   deleteAgentNotice,
   getAgentCardTypePerms,
+  getAgentSalesStats,
   getDirectChildrenCount,
   getSubtreeIds,
   listAgentNotices,
@@ -25,6 +26,7 @@ import {
   saveAgentNotice,
   transferToSubAgent,
   updateAgent,
+  type AgentSalesRange,
 } from './service.js';
 
 const writeRoles = ['super_admin', 'admin'] as ('super_admin' | 'admin')[];
@@ -91,8 +93,73 @@ const agentNoticeSchema = z.object({
   end_at: nullableTs.optional(),
 });
 
+const VALID_SALES_RANGES = new Set<AgentSalesRange>(['today', '7d', '30d', 'month', 'all', 'custom']);
+
+function parseSalesQuery(q: Record<string, string | undefined>) {
+  const rawRange = (q.range ?? '7d') as AgentSalesRange;
+  const range: AgentSalesRange = VALID_SALES_RANGES.has(rawRange) ? rawRange : '7d';
+  const startAt = q.start_at ? Number(q.start_at) : undefined;
+  const endAt = q.end_at ? Number(q.end_at) : undefined;
+  return {
+    range,
+    start_at: Number.isFinite(startAt) ? startAt : undefined,
+    end_at: Number.isFinite(endAt) ? endAt : undefined,
+    app_id: q.app_id || undefined,
+    agent_id: q.agent_id ? idParam(q.agent_id, '代理 ID') : undefined,
+    include_sub: q.include_sub === '1' || q.include_sub === 'true',
+  };
+}
+
 export function registerAgentRoutes(app: FastifyInstance): void {
   // ================= 管理员侧代理管理 =================
+  app.get('/admin/api/agents/sales', { preHandler: requireAdmin() }, async (req, reply) => {
+    const q = (req.query ?? {}) as Record<string, string | undefined>;
+    return ok(reply, getAgentSalesStats(parseSalesQuery(q)));
+  });
+
+  app.get('/admin/api/agents/sales/export', { preHandler: requireAdmin() }, async (req, reply) => {
+    const q = (req.query ?? {}) as Record<string, string | undefined>;
+    const stats = getAgentSalesStats(parseSalesQuery(q));
+    const header = [
+      '排名',
+      '代理账号',
+      '昵称',
+      '层级',
+      '上级代理',
+      '状态',
+      '个人制卡',
+      '个人已激活',
+      '个人拿货额(元)',
+      '团队总制卡',
+      '团队已激活',
+      '团队总拿货额(元)',
+    ];
+    const lines = [
+      '\uFEFF' + header.join(','),
+      ...stats.by_agent.map((a, idx) =>
+        [
+          idx + 1,
+          a.username,
+          a.nickname,
+          `L${a.level}`,
+          a.parent_username || '直属',
+          a.status === 'enabled' ? '正常' : '冻结',
+          a.own_cards,
+          a.own_active,
+          (a.own_amount / 100).toFixed(2),
+          a.team_cards,
+          a.team_active,
+          (a.team_amount / 100).toFixed(2),
+        ]
+          .map(csvCell)
+          .join(','),
+      ),
+    ];
+    reply.header('Content-Type', 'text/csv; charset=utf-8');
+    reply.header('Content-Disposition', 'attachment; filename="agent-sales.csv"');
+    return reply.send(lines.join('\r\n'));
+  });
+
   app.get('/admin/api/agents', { preHandler: requireAdmin() }, async (req, reply) => {
     const q = (req.query ?? {}) as Record<string, string | undefined>;
     const p = paging(q, 1000);

@@ -481,6 +481,326 @@ export function listBalanceLogs(agentId: number | undefined, page: number, pageS
   return { total, items };
 }
 
+// ---------- 代理销量统计与业绩排行 ----------
+
+export type AgentSalesRange = 'today' | '7d' | '30d' | 'month' | 'all' | 'custom';
+
+export interface AgentSalesQuery {
+  range?: AgentSalesRange;
+  start_at?: number;
+  end_at?: number;
+  app_id?: string;
+  agent_id?: number;
+  include_sub?: boolean;
+}
+
+function startOfLocalDay(ts: number): number {
+  const d = new Date(ts);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
+function formatMonthDay(ts: number): string {
+  const d = new Date(ts);
+  return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+export function getAgentSalesStats(q: AgentSalesQuery) {
+  const now = Date.now();
+  const todayStart = startOfLocalDay(now);
+  const range: AgentSalesRange = q.range ?? '7d';
+
+  let startMs: number | null = null;
+  let endMs: number | null = null;
+  let hourly = false;
+
+  if (range === 'today') {
+    startMs = todayStart;
+    endMs = todayStart + 86400_000 - 1;
+    hourly = true;
+  } else if (range === '7d') {
+    startMs = todayStart - 6 * 86400_000;
+    endMs = now;
+  } else if (range === '30d') {
+    startMs = todayStart - 29 * 86400_000;
+    endMs = now;
+  } else if (range === 'month') {
+    const d = new Date(todayStart);
+    d.setDate(1);
+    startMs = d.getTime();
+    endMs = now;
+  } else if (range === 'custom' && q.start_at && q.end_at) {
+    const s = startOfLocalDay(Math.min(q.start_at, q.end_at));
+    const e = startOfLocalDay(Math.max(q.start_at, q.end_at)) + 86400_000 - 1;
+    startMs = s;
+    endMs = e;
+    if (e - s < 86400_000) hourly = true;
+  }
+
+  let scopeIds: number[] | null = null;
+  if (q.agent_id !== undefined) {
+    const ag = getAgent(q.agent_id);
+    if (!ag || ag.status === 'deleted') throw new ApiError(E.BAD_REQUEST, '代理不存在', undefined, 404);
+    scopeIds = q.include_sub ? getSubtreeIds(ag) : [ag.id];
+  }
+
+  const where: string[] = [];
+  const params: (string | number)[] = [];
+  if (scopeIds) {
+    if (scopeIds.length === 0) {
+      where.push('1 = 0');
+    } else {
+      where.push(`c.owner_agent_id IN (${scopeIds.map(() => '?').join(',')})`);
+      params.push(...scopeIds);
+    }
+  } else {
+    where.push('c.owner_agent_id IS NOT NULL');
+  }
+  if (q.app_id) {
+    where.push('c.app_id = ?');
+    params.push(q.app_id);
+  }
+  if (startMs !== null) {
+    where.push('c.created_at >= ?');
+    params.push(startMs);
+  }
+  if (endMs !== null) {
+    where.push('c.created_at <= ?');
+    params.push(endMs);
+  }
+  const sqlWhere = where.join(' AND ');
+
+  const sumRow = one<{
+    total_cards: number;
+    active_cards: number;
+    unused_cards: number;
+    total_amount: number;
+    active_agents: number;
+  }>(
+    `SELECT
+       COUNT(*) AS total_cards,
+       COALESCE(SUM(CASE WHEN c.activated_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS active_cards,
+       COALESCE(SUM(CASE WHEN c.status = 'unused' THEN 1 ELSE 0 END), 0) AS unused_cards,
+       COALESCE(SUM(c.cost), 0) AS total_amount,
+       COUNT(DISTINCT c.owner_agent_id) AS active_agents
+     FROM cards c
+     WHERE ${sqlWhere}`,
+    ...params,
+  );
+
+  const totalCards = Number(sumRow?.total_cards ?? 0);
+  const activeCards = Number(sumRow?.active_cards ?? 0);
+  const unusedCards = Number(sumRow?.unused_cards ?? 0);
+  const totalAmount = Number(sumRow?.total_amount ?? 0);
+  const activeAgents = Number(sumRow?.active_agents ?? 0);
+  const activationRate = totalCards > 0 ? Math.round((activeCards / totalCards) * 100) : 0;
+
+  const byCardType = all<{
+    app_id: string;
+    card_type: string;
+    cards: number;
+    active: number;
+    unused: number;
+    amount: number;
+  }>(
+    `SELECT
+       c.app_id,
+       c.card_type,
+       COUNT(*) AS cards,
+       COALESCE(SUM(CASE WHEN c.activated_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS active,
+       COALESCE(SUM(CASE WHEN c.status = 'unused' THEN 1 ELSE 0 END), 0) AS unused,
+       COALESCE(SUM(c.cost), 0) AS amount
+     FROM cards c
+     WHERE ${sqlWhere}
+     GROUP BY c.app_id, c.card_type
+     ORDER BY amount DESC, cards DESC`,
+    ...params,
+  ).map((r) => ({
+    app_id: r.app_id,
+    card_type: r.card_type,
+    cards: Number(r.cards),
+    active: Number(r.active),
+    unused: Number(r.unused),
+    amount: Number(r.amount),
+  }));
+
+  // 按代理聚合本人销量，再基于物化路径聚合团队（含全部下级）销量
+  const ownMap = new Map<number, { cards: number; active: number; unused: number; amount: number }>();
+  for (const r of all<{
+    agent_id: number;
+    cards: number;
+    active: number;
+    unused: number;
+    amount: number;
+  }>(
+    `SELECT
+       c.owner_agent_id AS agent_id,
+       COUNT(*) AS cards,
+       COALESCE(SUM(CASE WHEN c.activated_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS active,
+       COALESCE(SUM(CASE WHEN c.status = 'unused' THEN 1 ELSE 0 END), 0) AS unused,
+       COALESCE(SUM(c.cost), 0) AS amount
+     FROM cards c
+     WHERE ${sqlWhere}
+     GROUP BY c.owner_agent_id`,
+    ...params,
+  )) {
+    ownMap.set(Number(r.agent_id), {
+      cards: Number(r.cards),
+      active: Number(r.active),
+      unused: Number(r.unused),
+      amount: Number(r.amount),
+    });
+  }
+
+  const agentRows = scopeIds
+    ? all<{
+        id: number;
+        username: string;
+        nickname: string;
+        level: number;
+        parent_id: number | null;
+        path: string;
+        status: string;
+        parent_username: string | null;
+      }>(
+        `SELECT a.id, a.username, a.nickname, a.level, a.parent_id, a.path, a.status, p.username AS parent_username
+         FROM agents a
+         LEFT JOIN agents p ON p.id = a.parent_id
+         WHERE a.status != 'deleted' AND a.id IN (${scopeIds.map(() => '?').join(',')})`,
+        ...scopeIds,
+      )
+    : all<{
+        id: number;
+        username: string;
+        nickname: string;
+        level: number;
+        parent_id: number | null;
+        path: string;
+        status: string;
+        parent_username: string | null;
+      }>(
+        `SELECT a.id, a.username, a.nickname, a.level, a.parent_id, a.path, a.status, p.username AS parent_username
+         FROM agents a
+         LEFT JOIN agents p ON p.id = a.parent_id
+         WHERE a.status != 'deleted'`,
+      );
+
+  const byAgent = agentRows
+    .map((a) => {
+      const own = ownMap.get(a.id) ?? { cards: 0, active: 0, unused: 0, amount: 0 };
+      let teamCards = 0;
+      let teamActive = 0;
+      let teamUnused = 0;
+      let teamAmount = 0;
+      for (const b of agentRows) {
+        if (b.id === a.id || (a.path && b.path.startsWith(a.path))) {
+          const s = ownMap.get(b.id);
+          if (s) {
+            teamCards += s.cards;
+            teamActive += s.active;
+            teamUnused += s.unused;
+            teamAmount += s.amount;
+          }
+        }
+      }
+      return {
+        agent_id: a.id,
+        username: a.username,
+        nickname: a.nickname,
+        level: a.level,
+        parent_username: a.parent_username,
+        status: a.status,
+        own_cards: own.cards,
+        own_active: own.active,
+        own_unused: own.unused,
+        own_amount: own.amount,
+        team_cards: teamCards,
+        team_active: teamActive,
+        team_unused: teamUnused,
+        team_amount: teamAmount,
+      };
+    })
+    .sort(
+      (x, y) =>
+        y.team_amount - x.team_amount ||
+        y.team_cards - x.team_cards ||
+        y.own_amount - x.own_amount ||
+        y.own_cards - x.own_cards ||
+        x.agent_id - y.agent_id,
+    );
+
+  // 趋势序列：今日/单日按 24 小时分桶，多日按天分桶（all 展示近 30 天）
+  const trendStart = startMs !== null ? startMs : todayStart - 29 * 86400_000;
+  const trendEnd = endMs !== null ? endMs : now;
+  const trendWhere = [...where];
+  const trendParams = [...params];
+  if (startMs === null) {
+    trendWhere.push('c.created_at >= ?');
+    trendParams.push(trendStart);
+  }
+  const cardRows = all<{ created_at: number; activated_at: number | null; cost: number }>(
+    `SELECT c.created_at, c.activated_at, c.cost FROM cards c WHERE ${trendWhere.join(' AND ')}`,
+    ...trendParams,
+  );
+
+  const trend: Array<{ label: string; cards: number; active: number; amount: number }> = [];
+  if (hourly) {
+    const buckets = Array.from({ length: 24 }, (_, hour) => ({
+      label: `${String(hour).padStart(2, '0')}:00`,
+      cards: 0,
+      active: 0,
+      amount: 0,
+    }));
+    for (const r of cardRows) {
+      const idx = Math.floor((r.created_at - trendStart) / 3600_000);
+      if (idx >= 0 && idx < 24) {
+        buckets[idx]!.cards += 1;
+        if (r.activated_at !== null) buckets[idx]!.active += 1;
+        buckets[idx]!.amount += Number(r.cost ?? 0);
+      }
+    }
+    trend.push(...buckets);
+  } else {
+    const startDay = startOfLocalDay(trendStart);
+    const endDay = startOfLocalDay(trendEnd);
+    const totalDays = Math.min(90, Math.max(1, Math.floor((endDay - startDay) / 86400_000) + 1));
+    const effectiveStart = endDay - (totalDays - 1) * 86400_000;
+    const buckets = Array.from({ length: totalDays }, (_, i) => ({
+      label: formatMonthDay(effectiveStart + i * 86400_000),
+      cards: 0,
+      active: 0,
+      amount: 0,
+    }));
+    for (const r of cardRows) {
+      const idx = Math.floor((startOfLocalDay(r.created_at) - effectiveStart) / 86400_000);
+      if (idx >= 0 && idx < totalDays) {
+        buckets[idx]!.cards += 1;
+        if (r.activated_at !== null) buckets[idx]!.active += 1;
+        buckets[idx]!.amount += Number(r.cost ?? 0);
+      }
+    }
+    trend.push(...buckets);
+  }
+
+  return {
+    range,
+    granularity: hourly ? 'hour' : 'day',
+    start_at: startMs,
+    end_at: endMs,
+    summary: {
+      total_cards: totalCards,
+      active_cards: activeCards,
+      unused_cards: unusedCards,
+      total_amount: totalAmount,
+      active_agents: activeAgents,
+      activation_rate: activationRate,
+    },
+    trend,
+    by_card_type: byCardType,
+    by_agent: byAgent,
+  };
+}
+
 // ---------- 代理公告 ----------
 
 export function listAgentNotices(): AgentNoticeRow[] {

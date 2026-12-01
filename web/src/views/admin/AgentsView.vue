@@ -37,6 +37,7 @@ import { CARD_STATUS_TAG } from '@/theme/yingqing';
 import { useAppStore } from '@/stores/app';
 import { confirmAction, notify } from '@/ui/toast';
 import CopyBtn from '@/components/CopyBtn.vue';
+import AgentSalesPanel from '@/components/AgentSalesPanel.vue';
 
 interface AgentPermItem {
   card_type_id: number;
@@ -74,8 +75,8 @@ interface AgentItem {
 type TreeKey = 'root' | number;
 
 const store = useAppStore();
-const tab = ref<'agents' | 'ledger' | 'notices'>('agents');
-const detailTab = ref<'children' | 'perms' | 'cards'>('children');
+const tab = ref<'agents' | 'sales' | 'ledger' | 'notices'>('agents');
+const detailTab = ref<'children' | 'perms' | 'cards' | 'sales'>('children');
 const detailTabsRef = ref<TabsInst | null>(null);
 
 // 选中代理的名下卡密状态
@@ -203,7 +204,7 @@ function selectNode(key: TreeKey) {
         pid = agentMap.value.get(pid)!.parent_id;
       }
       expandedKeys.value = [...next];
-      if (detailTab.value !== 'cards') {
+      if (detailTab.value !== 'cards' && detailTab.value !== 'sales') {
         if (ag.level >= 3 && ag.sub_agent_count === 0) {
           detailTab.value = 'perms';
         } else if (detailTab.value === 'perms' && ag.sub_agent_count > 0) {
@@ -212,6 +213,12 @@ function selectNode(key: TreeKey) {
       }
     }
   }
+}
+
+function jumpToAgentSales(agentId: number) {
+  tab.value = 'agents';
+  detailTab.value = 'sales';
+  selectNode(agentId);
 }
 
 async function loadAgentCards() {
@@ -965,6 +972,7 @@ const subRowProps = (row: AgentItem) => ({
 
     <NTabs v-model:value="tab" type="line" style="flex-shrink: 0;">
       <NTab name="agents">代理架构 ({{ agentTotal }})</NTab>
+      <NTab name="sales">销量统计</NTab>
       <NTab name="ledger">余额流水 ({{ ledgerTotal }})</NTab>
       <NTab name="notices">代理公告 ({{ notices.length }})</NTab>
     </NTabs>
@@ -1132,13 +1140,14 @@ const subRowProps = (row: AgentItem) => ({
           </div>
         </NCard>
 
-        <!-- 下方 Tab 表格卡片：直属下级 + 授权卡种与拿货价 + 名下卡密 -->
+        <!-- 下方 Tab 表格卡片：直属下级 + 授权卡种与拿货价 + 名下卡密 + 销量统计 -->
         <NCard bordered class="table-card-fill">
           <div class="agent-subcard-bar">
             <NTabs ref="detailTabsRef" v-model:value="detailTab" type="line" size="small" style="flex: 1;">
               <NTab name="children">直属下级 ({{ directChildren.length }})</NTab>
               <NTab name="perms">授权卡种与拿货价 ({{ selectedAgent.perms.length }})</NTab>
               <NTab name="cards">名下卡密 ({{ selectedAgent.card_count }})</NTab>
+              <NTab name="sales">销量统计</NTab>
             </NTabs>
             <NButton
               v-if="detailTab === 'children' && store.canWrite && selectedAgent.level < 3"
@@ -1195,6 +1204,15 @@ const subRowProps = (row: AgentItem) => ({
             :bordered="false"
             :scroll-x="680"
             flex-height
+          />
+
+          <AgentSalesPanel
+            v-else-if="detailTab === 'sales'"
+            mode="agent"
+            :agent-id="selectedAgent.id"
+            :agent-name="selectedAgent.username"
+            :has-sub="selectedAgent.sub_agent_count > 0"
+            @select-agent="selectNode"
           />
 
           <template v-else>
@@ -1286,6 +1304,8 @@ const subRowProps = (row: AgentItem) => ({
         </div>
       </NCard>
     </div>
+
+    <AgentSalesPanel v-else-if="tab === 'sales'" mode="global" @select-agent="jumpToAgentSales" />
 
     <NCard v-else-if="tab === 'ledger'" bordered class="table-card-fill">
       <NDataTable :columns="ledgerColumns" :data="ledger" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="820" flex-height remote />
