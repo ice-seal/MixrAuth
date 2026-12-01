@@ -28,9 +28,14 @@ static int fail(const char* step, int code, const char* msg) {
 }
 
 int main(int argc, char** argv) {
-  MixrConfig       cfg;
+  const char*      server_url;
+  const char*      app_id;
+  const char*      sign_pub;
+  const char*      sign_pub_backup = NULL;
   const char*      card_key;
   const char*      mode;
+  const char*      version = "1.0.0";
+  const char*      hwid = "C-E2E-HWID-001";
   MixrAppInfo      app_info;
   MixrUpdateInfo   upd;
   MixrAnnouncement anns[16];
@@ -56,19 +61,20 @@ int main(int argc, char** argv) {
     return 2;
   }
 
-  memset(&cfg, 0, sizeof(cfg));
-  cfg.server_url = argv[1];
-  cfg.app_id = argv[2];
-  cfg.sign_pub = argv[3];
+  server_url = argv[1];
+  app_id = argv[2];
+  sign_pub = argv[3];
   card_key = argv[4];
-  if (argc >= 6 && strcmp(argv[5], "-") != 0) cfg.sign_pub_backup = argv[5];
+  if (argc >= 6 && strcmp(argv[5], "-") != 0) sign_pub_backup = argv[5];
   mode = (argc >= 7) ? argv[6] : "full";
-  cfg.version = "1.0.0";
-  cfg.hwid = "C-E2E-HWID-001";
-  cfg.timeout_ms = 15000;
+
+  if (sign_pub_backup) {
+    rc = mixrauth_set_backup_pub(sign_pub_backup);
+    if (rc != MIXRAUTH_OK) return fail("set_backup_pub", rc, mixrauth_last_msg());
+  }
 
   if (strcmp(mode, "bad_sig") == 0) {
-    rc = mixrauth_init_ex(&cfg, &app_info);
+    rc = mixrauth_init(server_url, app_id, sign_pub, version, hwid, &app_info);
     if (rc != MIXRAUTH_ERR_SIGNATURE) {
       return fail("bad_sig_expect_ERR_SIGNATURE", rc, mixrauth_last_msg());
     }
@@ -77,9 +83,29 @@ int main(int argc, char** argv) {
   }
 
   if (strcmp(mode, "ping") == 0) {
-    rc = mixrauth_init_ex(&cfg, &app_info);
+    rc = mixrauth_init(server_url, app_id, sign_pub, version, hwid, &app_info);
     if (rc != MIXRAUTH_OK) return fail("ping_init", rc, mixrauth_last_msg());
     printf("PING_OK\n");
+    return 0;
+  }
+
+  if (strcmp(mode, "integrity_reject") == 0) {
+    rc = mixrauth_init(server_url, app_id, sign_pub, version, hwid, &app_info);
+    if (rc != MIXRAUTH_OK) return fail("integrity_reject_init", rc, mixrauth_last_msg());
+    rc = mixrauth_login(card_key, &lg);
+    if (rc != MIXRAUTH_INTEGRITY_FAILED) {
+      return fail("integrity_reject_expect_1027", rc, mixrauth_last_msg());
+    }
+    printf("INTEGRITY_REJECT_OK\n");
+    return 0;
+  }
+
+  if (strcmp(mode, "integrity_ok") == 0) {
+    rc = mixrauth_init(server_url, app_id, sign_pub, version, hwid, &app_info);
+    if (rc != MIXRAUTH_OK) return fail("integrity_ok_init", rc, mixrauth_last_msg());
+    rc = mixrauth_login(card_key, &lg);
+    if (rc != MIXRAUTH_OK) return fail("integrity_ok_login", rc, mixrauth_last_msg());
+    printf("INTEGRITY_PASS_OK\n");
     return 0;
   }
 
@@ -103,29 +129,24 @@ int main(int argc, char** argv) {
   if (mixrauth_query(card_key, &q0) != MIXRAUTH_BAD_REQUEST) {
     return fail("expect_uninit_query_rejected", mixrauth_last_code(), mixrauth_last_msg());
   }
-  if (mixrauth_init(cfg.server_url, cfg.app_id, "", cfg.version, cfg.hwid, &app_info) != MIXRAUTH_BAD_REQUEST) {
+  if (mixrauth_init(server_url, app_id, "", version, hwid, &app_info) != MIXRAUTH_BAD_REQUEST) {
     return fail("expect_empty_sign_pub_rejected", mixrauth_last_code(), mixrauth_last_msg());
   }
-  if (mixrauth_init(cfg.server_url, cfg.app_id, "not-a-valid-p256-key", cfg.version, cfg.hwid, &app_info) != MIXRAUTH_BAD_REQUEST) {
+  if (mixrauth_init(server_url, app_id, "not-a-valid-p256-key", version, hwid, &app_info) != MIXRAUTH_BAD_REQUEST) {
     return fail("expect_invalid_sign_pub_rejected", mixrauth_last_code(), mixrauth_last_msg());
   }
-  {
-    MixrConfig bad_bak = cfg;
-    bad_bak.sign_pub_backup = "invalid-backup";
-    if (mixrauth_init_ex(&bad_bak, &app_info) != MIXRAUTH_BAD_REQUEST) {
-      return fail("expect_invalid_backup_pub_rejected", mixrauth_last_code(), mixrauth_last_msg());
-    }
+  if (mixrauth_set_backup_pub("invalid-backup") != MIXRAUTH_BAD_REQUEST) {
+    return fail("expect_invalid_backup_pub_rejected", mixrauth_last_code(), mixrauth_last_msg());
   }
-  rc = mixrauth_init(cfg.server_url, cfg.app_id, cfg.sign_pub, cfg.version, "", &app_info);
+  rc = mixrauth_init(server_url, app_id, sign_pub, version, "", &app_info);
   if (rc != MIXRAUTH_BAD_REQUEST) {
     return fail("expect_missing_hwid_rejected", rc, mixrauth_last_msg());
   }
 
-  /* 1. init（传入开发者自己的 hwid，一次拉齐心跳间隔、解绑扣时、试用开关、更新与公告） */
-  rc = (cfg.sign_pub_backup == NULL)
-           ? mixrauth_init(cfg.server_url, cfg.app_id, cfg.sign_pub, cfg.version, cfg.hwid, &app_info)
-           : mixrauth_init_ex(&cfg, &app_info);
-  if (rc != MIXRAUTH_OK || strcmp(app_info.app_id, cfg.app_id) != 0 || app_info.heartbeat_interval <= 0) {
+  /* 1. init（唯一入口，默认自动计算并上报当前 EXE 的 SHA-256，无需额外参数） */
+  mixrauth_set_timeout(15000);
+  rc = mixrauth_init(server_url, app_id, sign_pub, version, hwid, &app_info);
+  if (rc != MIXRAUTH_OK || strcmp(app_info.app_id, app_id) != 0 || app_info.heartbeat_interval <= 0) {
     return fail("init", rc, mixrauth_last_msg());
   }
   if (fabs(app_info.unbind_deduct_hours - 2.0) > 1e-6 || !app_info.trial_enabled) {
@@ -134,13 +155,13 @@ int main(int argc, char** argv) {
   if (strcmp(app_info.update.latest_version, "1.0.0") != 0 || app_info.announcement_count <= 0) {
     return fail("init_update_or_ann", rc, "unexpected update or announcements");
   }
-  if (!mixrauth_is_initialized() || strcmp(mixrauth_hwid(buf, sizeof(buf)), cfg.hwid) != 0) {
+  if (!mixrauth_is_initialized() || strcmp(mixrauth_hwid(buf, sizeof(buf)), hwid) != 0) {
     return fail("hwid_cached", 0, "hwid not stored");
   }
 
   /* 1b. 事务式 init 校验：再次 init 失败（无效地址）不可破坏已有的初始化状态 */
-  rc = mixrauth_init("http://127.0.0.1:1", cfg.app_id, cfg.sign_pub, cfg.version, "OTHER-HWID", &app_info);
-  if (rc == MIXRAUTH_OK || !mixrauth_is_initialized() || strcmp(mixrauth_hwid(buf, sizeof(buf)), cfg.hwid) != 0) {
+  rc = mixrauth_init("http://127.0.0.1:1", app_id, sign_pub, version, "OTHER-HWID", &app_info);
+  if (rc == MIXRAUTH_OK || !mixrauth_is_initialized() || strcmp(mixrauth_hwid(buf, sizeof(buf)), hwid) != 0) {
     return fail("failed_reinit_preserved_state", rc, mixrauth_last_msg());
   }
 
@@ -303,7 +324,7 @@ int main(int argc, char** argv) {
   if (mixrauth_is_initialized() != 0 || mixrauth_is_logged_in() != 0) {
     return fail("cleanup_reset", 0, "expected cleared state after cleanup");
   }
-  rc = mixrauth_init(cfg.server_url, cfg.app_id, cfg.sign_pub, cfg.version, cfg.hwid, &app_info);
+  rc = mixrauth_init(server_url, app_id, sign_pub, version, hwid, &app_info);
   if (rc != MIXRAUTH_OK || !mixrauth_is_initialized()) {
     return fail("reinit_after_cleanup", rc, mixrauth_last_msg());
   }

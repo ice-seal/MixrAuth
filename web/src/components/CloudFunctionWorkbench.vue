@@ -351,13 +351,13 @@ const cppCallSnippet = computed(() => {
   }
   const cEscaped = compactJson.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
   return [
-    `/* 先完成 mixrauth_login() 或 mixrauth_trial_start() 登录后调用 */`,
+    `/* 先完成 mixrauth_login() 或 mixrauth_trial() 登录后调用 */`,
     `char result[4096] = {0};`,
     `int rc = mixrauth_call("${fnName}", "${cEscaped}", result, sizeof(result));`,
     `if (rc == MIXRAUTH_OK) {`,
     `  printf("返回 JSON: %s\\n", result);`,
     `} else {`,
-    `  printf("调用失败 (%d): %s\\n", rc, mixrauth_last_error());`,
+    `  printf("调用失败 (%d): %s\\n", rc, mixrauth_last_msg());`,
     `}`,
   ].join('\n');
 });

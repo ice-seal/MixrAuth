@@ -123,7 +123,7 @@ int main(void) {
   InitializeCriticalSection(&g_io_mu);
   SetConsoleCtrlHandler(on_console_ctrl, TRUE);
 
-  /* 1. 初始化 */
+  /* 1. 初始化（SDK 会自动计算并在登录/试用时上报当前 EXE 的 SHA-256 指纹） */
   rc = mixrauth_init(kServerUrl, kAppId, kSignPub, "1.0.0", kMyHwid, &info);
   if (rc != MIXRAUTH_OK) {
     printf("初始化失败 (%d): %s\n", rc, mixrauth_last_msg());
@@ -132,11 +132,15 @@ int main(void) {
   }
   printf("%s\n", mixrauth_last_msg());
   printf("  应用: %s (%s)\n", info.app_name, info.app_id);
-  printf("  策略: 状态=%s | 心跳=%ds | 解绑扣时=%.1fh | 版本=%s\n",
+  printf("  策略: 状态=%s | 心跳=%ds | 解绑扣时=%.1fh | 版本=%s | 指纹校验=%s\n",
          info.status,
          info.heartbeat_interval,
          info.unbind_deduct_hours,
-         info.update.latest_version);
+         info.update.latest_version,
+         info.integrity_mode);
+  if (mixrauth_self_sha256(buf1)) {
+    printf("  本机 EXE SHA-256: %s\n", buf1);
+  }
   for (i = 0; i < info.announcement_count; ++i) {
     printf("  公告: %s\n", info.announcements[i].title);
   }

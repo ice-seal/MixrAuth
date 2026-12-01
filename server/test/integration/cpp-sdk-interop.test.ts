@@ -5,6 +5,7 @@
  * 按应用密钥无停机轮换、解绑扣时、云函数、资源内存下载全链路。
  */
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { execFile, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -151,5 +152,41 @@ describe('C++ SDK <-> 服务端真实 Socket 互操作测试', { skip: !vcvars }
       encoding: 'utf8',
     })).stdout;
     assert.match(outOldReject, /BAD_SIG_OK/);
+
+    // 5. 程序指纹自动上报与服务端强制拦截（无需客户端传额外开关，mixrauth_init 默认自动上报自身 EXE 的 SHA-256）
+    const enRes = await app.inject({
+      method: 'PUT',
+      url: '/admin/api/apps/demo',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { integrity_mode: 'enforce' },
+    });
+    assert.equal(enRes.statusCode, 200);
+
+    // 登记一条不匹配的假指纹 -> 强制拦截必须返回 MIXRAUTH_INTEGRITY_FAILED (1027)
+    const fakeHashRes = await app.inject({
+      method: 'POST',
+      url: '/admin/api/apps/demo/hashes',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { sha256: '0'.repeat(64), version: '1.0.0', note: 'mismatch' },
+    });
+    assert.equal(fakeHashRes.statusCode, 200);
+    const outIntReject = (await execFileAsync(exePath, [baseUrl, 'demo', nextPub, demo.demo_card, '-', 'integrity_reject'], {
+      encoding: 'utf8',
+    })).stdout;
+    assert.match(outIntReject, /INTEGRITY_REJECT_OK/);
+
+    // 登记 sdk_e2e.exe 真实 SHA-256 -> 无需改动任何客户端代码直接验签登录通过
+    const realSha256 = crypto.createHash('sha256').update(fs.readFileSync(exePath)).digest('hex');
+    const realHashRes = await app.inject({
+      method: 'POST',
+      url: '/admin/api/apps/demo/hashes',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { sha256: realSha256, version: '1.0.0', note: 'sdk_e2e' },
+    });
+    assert.equal(realHashRes.statusCode, 200);
+    const outIntOk = (await execFileAsync(exePath, [baseUrl, 'demo', nextPub, demo.demo_card, '-', 'integrity_ok'], {
+      encoding: 'utf8',
+    })).stdout;
+    assert.match(outIntOk, /INTEGRITY_PASS_OK/);
   });
 });

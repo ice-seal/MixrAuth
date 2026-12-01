@@ -48,7 +48,7 @@ mixrauth_start_heartbeat(on_invalid, 0, on_beat, NULL);
 
 | 能力 | 函数 |
 | --- | --- |
-| 初始化与释放清理 | `mixrauth_init(url, app_id, sign_pub, "1.0.0", hwid, &info)` / `mixrauth_init_ex(&cfg, &info)` / `mixrauth_cleanup()` |
+| 初始化与释放清理 | `mixrauth_init(url, app_id, sign_pub, "1.0.0", hwid, &info)`（默认自动上报当前 EXE SHA-256）/ `mixrauth_cleanup()` |
 | 卡密登录 / 免费试用 / 退出 | `mixrauth_login(card, &sess)` / `mixrauth_trial(&sess)` / `mixrauth_logout()` |
 | 后台定时心跳（跟随服务端间隔自动热更新） | `mixrauth_start_heartbeat(on_invalid, 0, on_beat, userdata)` / `mixrauth_stop_heartbeat()` |
 | 查询卡密 & 解绑扣时预告 | `mixrauth_query(card, &info)`（`info.next_unbind_deduct_hours`） |
@@ -58,6 +58,18 @@ mixrauth_start_heartbeat(on_invalid, 0, on_beat, NULL);
 | 卡密云端 KV 存取 | `mixrauth_card_data_set(k, v)` / `mixrauth_card_data_get(k, buf, sz, &exists)` / `mixrauth_card_data_del(k)` |
 | 资源文件加载到磁盘或内存 | `mixrauth_download_resource(...)` / `mixrauth_download_resource_mem(...)` + `mixrauth_free(ptr)` |
 | 反调试检测与风险上报 | `mixrauth_guard_check()` / `mixrauth_report("warn", reason, detail, 0)` |
+| 程序指纹（SHA-256）自算 | `mixrauth_self_sha256(hex)` / `mixrauth_file_sha256(path, hex)` |
 | 本地时间/剩余时长格式化 | `mixrauth_format_duration(sec, buf, sz)` / `mixrauth_format_time(ms, buf, sz)` |
 | 最近一次结果提示与状态码 | `mixrauth_last_msg()` / `mixrauth_last_code()` |
-| 密钥无停机轮换 | 通过 `mixrauth_init_ex(&cfg, &info)` 同时设置 `cfg.sign_pub` 与 `cfg.sign_pub_backup` |
+| 密钥无停机轮换 / 自定义超时 | 在 `mixrauth_init` 前（或任意时刻）调用 `mixrauth_set_backup_pub(backup_pub)` / `mixrauth_set_timeout(ms)` |
+
+## 程序指纹校验（EXE SHA-256 白名单）
+
+客户端**无需额外参数或开关**：调用 `mixrauth_init(...)` 时 SDK 会自动计算当前运行 `.exe` 的 SHA-256，并在 `mixrauth_login` / `mixrauth_trial` 时随请求自动上报 `binary_hash`，是否校验完全由后台控制：
+
+1. 编译发布最终版（加壳/签名后）`.exe` 后，计算其 64 位小写 SHA-256：
+   - PowerShell：`(Get-FileHash .\YourApp.exe -Algorithm SHA256).Hash.ToLower()`
+   - CMD：`certutil -hashfile YourApp.exe SHA256`
+   - 或在调试版中调用 `mixrauth_self_sha256(hex)` 直接打印
+2. 将算出的 64 位指纹粘贴到后台 **「安全风控 → 程序 EXE SHA-256 白名单」** 登记。
+3. 在后台 **「应用管理 → 配置」** 中将「程序指纹校验模式」切换为 **仅记录 (`log`)** 或 **强制拦截 (`enforce`)** 即可生效（客户端未命中白名单时 `mixrauth_login` 返回 `MIXRAUTH_INTEGRITY_FAILED` / `1027`）。

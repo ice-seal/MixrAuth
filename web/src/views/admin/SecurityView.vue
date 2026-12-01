@@ -16,10 +16,11 @@ import {
   NPopconfirm,
   NScrollbar,
   NEmpty,
+  NModal,
   type DataTableColumns,
 } from 'naive-ui';
 import type { EChartsCoreOption } from 'echarts/core';
-import { Plus, Download, Search, ShieldAlert, Hash, Ban, Sparkles, Trash2 } from 'lucide-vue-next';
+import { Plus, Download, Search, ShieldAlert, Hash, Ban, Sparkles, Trash2, BookOpen } from 'lucide-vue-next';
 import { adminApi } from '@/lib/http';
 import { fmtTime } from '@/lib/format';
 import { auditActionLabel, auditActionTagType, auditDetailSummary } from '@/lib/audit';
@@ -34,7 +35,20 @@ const tab = ref<'risk' | 'trials' | 'blacklist' | 'logs'>('risk');
 
 // 程序指纹 + 风控事件
 const hashes = ref<any[]>([]);
+const hashGuideOpen = ref(false);
 const hashForm = reactive({ sha256: '', version: '', note: '' });
+const hashPsCmd = '(Get-FileHash .\\YourApp.exe -Algorithm SHA256).Hash.ToLower()';
+const hashCppSnippet = [
+  '/* SDK 调用 mixrauth_init(...) 时会自动计算并上报当前 EXE 的 SHA-256，无需额外参数 */',
+  'MixrAppInfo info;',
+  'MixrSession sess;',
+  'if (mixrauth_init(kServerUrl, kAppId, kSignPub, "1.0.0", kMyHwid, &info) != MIXRAUTH_OK) return 1;',
+  'int rc = mixrauth_login(kCardKey, &sess);',
+  'if (rc == MIXRAUTH_INTEGRITY_FAILED) { /* 错误码 1027：未命中白名单 */',
+  '  printf("程序指纹校验未通过: %s\\n", mixrauth_last_msg());',
+  '  return 1;',
+  '}',
+].join('\n');
 const risks = ref<any[]>([]);
 const riskTotal = ref(0);
 
@@ -418,10 +432,16 @@ const integrityLabel = computed(() => {
           </template>
         </NCard>
 
-        <!-- 右 10 列：程序 SHA-256 白名单（列表内部滚动 + 底部登记） -->
+        <!-- 右 50%：程序 SHA-256 白名单（列表内部滚动 + 底部登记） -->
         <NCard title="程序 EXE SHA-256 白名单" bordered class="eq-card sec-right">
           <template #header-extra>
-            <NTag size="small" :bordered="false" :type="integrityLabel.type">{{ integrityLabel.text }}</NTag>
+            <div class="flex-row" style="gap: 8px;">
+              <NButton text size="small" type="primary" @click="hashGuideOpen = true">
+                <template #icon><NIcon :size="13"><BookOpen /></NIcon></template>
+                接入说明
+              </NButton>
+              <NTag size="small" :bordered="false" :type="integrityLabel.type">{{ integrityLabel.text }}</NTag>
+            </div>
           </template>
 
           <div class="card-scroll-body">
@@ -552,6 +572,50 @@ const integrityLabel = computed(() => {
         </div>
       </NCard>
     </template>
+
+    <!-- 程序指纹校验 SDK 接入说明弹窗 -->
+    <NModal v-model:show="hashGuideOpen" preset="card" title="程序指纹校验（EXE SHA-256）接入说明" style="width: 600px; max-width: 94vw;">
+      <div class="flex-col" style="gap: 14px;">
+        <div class="soft-panel">
+          <div style="font-size: 13px; font-weight: 600; margin-bottom: 4px;">客户端零配置自动上报</div>
+          <p class="text-secondary" style="margin: 0; font-size: 12.5px; line-height: 1.6;">
+            C/C++ SDK 在调用 <code class="mono">mixrauth_init(...)</code> 时会自动计算当前运行 <code class="mono">.exe</code> 的 SHA-256，并在登录或试用时自动上报；是否开启拦截完全由服务端「程序指纹校验模式」控制，老版本客户端无需改动代码即可直接生效。
+          </p>
+        </div>
+
+        <div>
+          <div class="flex-between" style="margin-bottom: 6px;">
+            <span style="font-size: 12.5px; font-weight: 500;">1. 获取正式发布 EXE 的 64 位 SHA-256（PowerShell）</span>
+            <CopyBtn :text="hashPsCmd" button-text="复制命令" label="已复制 PowerShell 命令" size="tiny" secondary />
+          </div>
+          <pre class="code-box" style="margin: 0; font-size: 11.5px;">{{ hashPsCmd }}</pre>
+          <div class="muted" style="font-size: 11.5px; margin-top: 4px;">
+            也可在 CMD 执行 <code class="mono">certutil -hashfile YourApp.exe SHA256</code>，或在调试程序内调用 <code class="mono">mixrauth_self_sha256(hex)</code> 打印。
+          </div>
+        </div>
+
+        <div>
+          <div class="flex-between" style="margin-bottom: 6px;">
+            <span style="font-size: 12.5px; font-weight: 500;">2. 客户端错误处理示例</span>
+            <CopyBtn :text="hashCppSnippet" button-text="复制代码" label="已复制 C++ 示例" size="tiny" secondary />
+          </div>
+          <pre class="code-box" style="margin: 0; font-size: 11.5px;">{{ hashCppSnippet }}</pre>
+        </div>
+
+        <div class="soft-panel" style="font-size: 12px; line-height: 1.65;">
+          <div><strong>未开启（off）</strong>：忽略上报的指纹。</div>
+          <div><strong>仅记录（log）</strong>：未命中白名单仍放行登录，但在左侧风控面板写入「完整性拦截」告警。</div>
+          <div><strong>强制拦截（enforce）</strong>：未命中白名单直接拒绝登录并返回 <code class="mono">MIXRAUTH_INTEGRITY_FAILED (1027)</code>（白名单为空时不拦截，登记首条后生效）。</div>
+        </div>
+      </div>
+
+      <template #footer>
+        <div class="flex-between">
+          <span class="muted" style="font-size: 12px;">每次发布新版（加壳/签名后）记得先在此登记新指纹</span>
+          <NButton type="primary" size="small" @click="hashGuideOpen = false; router.push('/apps')">前往应用配置切换模式</NButton>
+        </div>
+      </template>
+    </NModal>
   </div>
 </template>
 

@@ -1565,6 +1565,24 @@ static int post_signed(const char* endpoint, const char* req_body, int with_auth
 int mixrauth_last_code(void) { return tls_last_code; }
 const char* mixrauth_last_msg(void) { return tls_last_msg; }
 
+int mixrauth_set_backup_pub(const char* sign_pub_backup) {
+  SdkState* st = state_get();
+  if (sign_pub_backup && sign_pub_backup[0] && !is_valid_p256_pub_b64(sign_pub_backup)) {
+    return set_last(MIXRAUTH_BAD_REQUEST, "备用公钥 sign_pub_backup 格式无效");
+  }
+  EnterCriticalSection(&st->mu);
+  copy_str(st->sign_pub_backup, sizeof(st->sign_pub_backup), (sign_pub_backup && sign_pub_backup[0]) ? sign_pub_backup : "");
+  LeaveCriticalSection(&st->mu);
+  return set_last(MIXRAUTH_OK, "ok");
+}
+
+void mixrauth_set_timeout(int timeout_ms) {
+  SdkState* st = state_get();
+  EnterCriticalSection(&st->mu);
+  st->timeout_ms = timeout_ms > 0 ? timeout_ms : 15000;
+  LeaveCriticalSection(&st->mu);
+}
+
 int mixrauth_init(
     const char*  server_url,
     const char*  app_id,
@@ -1572,18 +1590,6 @@ int mixrauth_init(
     const char*  version,
     const char*  hwid,
     MixrAppInfo* out_info) {
-  MixrConfig cfg;
-  memset(&cfg, 0, sizeof(cfg));
-  cfg.server_url = server_url;
-  cfg.app_id = app_id;
-  cfg.sign_pub = sign_pub;
-  cfg.version = (version && version[0]) ? version : "1.0.0";
-  cfg.hwid = hwid;
-  cfg.timeout_ms = 15000;
-  return mixrauth_init_ex(&cfg, out_info);
-}
-
-int mixrauth_init_ex(const MixrConfig* cfg, MixrAppInfo* out_info) {
   SdkState*    st = state_get();
   RequestCfg   tmp_cfg;
   const char*  ver;
@@ -1594,43 +1600,41 @@ int mixrauth_init_ex(const MixrConfig* cfg, MixrAppInfo* out_info) {
   int          code;
   MixrAppInfo* info = NULL;
 
-  if (!cfg || !cfg->server_url || !cfg->server_url[0]) {
+  if (!server_url || !server_url[0]) {
     return set_last(MIXRAUTH_BAD_REQUEST, "缺少服务端地址 server_url");
   }
-  if (!cfg->app_id || !cfg->app_id[0]) {
+  if (!app_id || !app_id[0]) {
     return set_last(MIXRAUTH_BAD_REQUEST, "缺少应用标识 app_id");
   }
-  if (!cfg->sign_pub || !cfg->sign_pub[0]) {
+  if (!sign_pub || !sign_pub[0]) {
     return set_last(MIXRAUTH_BAD_REQUEST, "缺少验签公钥 sign_pub");
   }
-  if (!is_valid_p256_pub_b64(cfg->sign_pub)) {
+  if (!is_valid_p256_pub_b64(sign_pub)) {
     return set_last(MIXRAUTH_BAD_REQUEST, "验签公钥 sign_pub 格式无效（应为 Base64 编码的 65 字节 P-256 公钥）");
   }
-  if (cfg->sign_pub_backup && cfg->sign_pub_backup[0] && !is_valid_p256_pub_b64(cfg->sign_pub_backup)) {
-    return set_last(MIXRAUTH_BAD_REQUEST, "备用公钥 sign_pub_backup 格式无效");
-  }
-  if (!cfg->hwid || !cfg->hwid[0]) {
+  if (!hwid || !hwid[0]) {
     return set_last(MIXRAUTH_BAD_REQUEST, "请先自行获取机器码并传入 hwid 参数");
   }
 
-  ver = (cfg->version && cfg->version[0]) ? cfg->version : "1.0.0";
+  ver = (version && version[0]) ? version : "1.0.0";
   self_hash[0] = '\0';
-  if (cfg->send_binary_hash) {
-    mixrauth_self_sha256(self_hash);
-  }
+  /* 默认自动计算当前运行 EXE 的 SHA-256，登录/试用时自动上报；是否校验完全由服务端策略决定 */
+  mixrauth_self_sha256(self_hash);
 
   /* 事务式初始化：先用临时配置完成网络请求与验签，失败时不破坏既有可用状态 */
   memset(&tmp_cfg, 0, sizeof(tmp_cfg));
-  copy_str(tmp_cfg.server_url, sizeof(tmp_cfg.server_url), cfg->server_url);
-  copy_str(tmp_cfg.app_id, sizeof(tmp_cfg.app_id), cfg->app_id);
-  copy_str(tmp_cfg.sign_pub, sizeof(tmp_cfg.sign_pub), cfg->sign_pub);
-  copy_str(tmp_cfg.sign_pub_backup, sizeof(tmp_cfg.sign_pub_backup), cfg->sign_pub_backup ? cfg->sign_pub_backup : "");
-  tmp_cfg.timeout_ms = cfg->timeout_ms > 0 ? cfg->timeout_ms : 15000;
+  copy_str(tmp_cfg.server_url, sizeof(tmp_cfg.server_url), server_url);
+  copy_str(tmp_cfg.app_id, sizeof(tmp_cfg.app_id), app_id);
+  copy_str(tmp_cfg.sign_pub, sizeof(tmp_cfg.sign_pub), sign_pub);
+  EnterCriticalSection(&st->mu);
+  copy_str(tmp_cfg.sign_pub_backup, sizeof(tmp_cfg.sign_pub_backup), st->sign_pub_backup);
+  tmp_cfg.timeout_ms = st->timeout_ms > 0 ? st->timeout_ms : 15000;
+  LeaveCriticalSection(&st->mu);
 
   db_init(&body);
   if (!db_append_ch(&body, '{') ||
       !jb_field_str(&body, &first, "version", ver) ||
-      !jb_field_str(&body, &first, "hwid", cfg->hwid) ||
+      !jb_field_str(&body, &first, "hwid", hwid) ||
       !db_append_ch(&body, '}')) {
     db_free(&body);
     return set_last(MIXRAUTH_ERR_BUFFER, "构造初始化请求失败（内存不足）");
@@ -1658,9 +1662,8 @@ int mixrauth_init_ex(const MixrConfig* cfg, MixrAppInfo* out_info) {
   copy_str(st->server_url, sizeof(st->server_url), tmp_cfg.server_url);
   copy_str(st->app_id, sizeof(st->app_id), tmp_cfg.app_id);
   copy_str(st->sign_pub, sizeof(st->sign_pub), tmp_cfg.sign_pub);
-  copy_str(st->sign_pub_backup, sizeof(st->sign_pub_backup), tmp_cfg.sign_pub_backup);
   copy_str(st->version, sizeof(st->version), ver);
-  copy_str(st->hwid, sizeof(st->hwid), cfg->hwid);
+  copy_str(st->hwid, sizeof(st->hwid), hwid);
   copy_str(st->self_hash, sizeof(st->self_hash), self_hash);
   st->timeout_ms = tmp_cfg.timeout_ms;
   st->app_info = *info;

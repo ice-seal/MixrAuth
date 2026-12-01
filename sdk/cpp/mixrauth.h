@@ -72,21 +72,6 @@ typedef enum MixrCode {
 /** MixrAppInfo 中单次最多携带的公告条数（超出部分可调用 mixrauth_announcements 拉取） */
 #define MIXRAUTH_MAX_ANNOUNCEMENTS 6
 
-/**
- * 高级初始化配置（传给 mixrauth_init_ex）。
- * 使用前请先 memset(&cfg, 0, sizeof(cfg)) 再填充所需字段。
- */
-typedef struct MixrConfig {
-  const char* server_url;       /* [必填] 服务端根地址，如 "https://auth.mixrnet.com"（末尾无需斜杠） */
-  const char* app_id;           /* [必填] 应用标识，如 "demo" */
-  const char* sign_pub;         /* [必填] 该应用的 ECDSA P-256 Base64 验签公钥（65 字节非压缩格式，不可为空） */
-  const char* sign_pub_backup;  /* [可选] 密钥无停机轮换过渡期备用公钥；不用时传 NULL */
-  const char* version;          /* [可选] 当前客户端版本号，如 "1.0.0"；传 NULL 默认 "1.0.0" */
-  const char* hwid;             /* [必填] 机器码，由开发者按自身策略自行采集后传入，不可为空 */
-  int         send_binary_hash; /* [可选] 1=登录/试用时自动计算并上报当前 EXE 的 SHA-256 指纹；0=关闭 */
-  int         timeout_ms;       /* [可选] HTTP 超时时间（毫秒），<=0 默认 15000 */
-} MixrConfig;
-
 /** 应用版本更新策略信息 */
 typedef struct MixrUpdateInfo {
   char latest_version[32];      /* 服务端配置的最新版本号 */
@@ -107,7 +92,7 @@ typedef struct MixrAnnouncement {
 } MixrAnnouncement;
 
 /**
- * 应用公共初始化信息（由 mixrauth_init / mixrauth_init_ex 一次拉回）。
+ * 应用公共初始化信息（由 mixrauth_init 一次拉回）。
  * 适合在软件启动、用户登录前用于渲染界面、检查维护/更新/公告与展示试用入口。
  */
 typedef struct MixrAppInfo {
@@ -222,7 +207,9 @@ typedef void (*MixrHeartbeatCallback)(int code, const char* msg, const MixrSessi
 
 /**
  * 初始化 SDK 并向服务端拉取当前应用的公共策略（无状态，不依赖登录）。
- * 强制校验 sign_pub 格式与响应 ECDSA P-256 签名；若初始化失败，不会破坏此前已成功的初始化或登录状态。
+ * 强制校验 sign_pub 格式与响应 ECDSA P-256 签名；初始化时默认自动计算当前运行 EXE 的 SHA-256，
+ * 并在登录 / 试用时自动随请求上报（是否校验由服务端应用的「程序指纹校验模式」决定）。
+ * 若初始化失败，不会破坏此前已成功的初始化或登录状态。
  * @param server_url 服务端根地址，如 "https://auth.mixrnet.com"
  * @param app_id     应用标识，如 "demo"
  * @param sign_pub   该应用的 ECDSA P-256 Base64 验签公钥（必填，不可为空）
@@ -240,12 +227,16 @@ int mixrauth_init(
     MixrAppInfo* out_info);
 
 /**
- * 高级初始化（支持备用轮换公钥 sign_pub_backup、二进制指纹上报 send_binary_hash 与自定义超时）。
- * @param cfg      指向已填充的 MixrConfig 结构体（不可为 NULL）
- * @param out_info [可选] 接收应用公共配置，可传 NULL
- * @return MIXRAUTH_OK (0) 表示成功，非 0 表示失败
+ * [可选] 设置密钥无停机轮换过渡期的备用 ECDSA P-256 Base64 公钥（传 NULL 或空串表示清除）。
+ * 可在 mixrauth_init 之前或之后调用；若格式非法则返回 MIXRAUTH_BAD_REQUEST 且不破坏原配置。
  */
-int mixrauth_init_ex(const MixrConfig* cfg, MixrAppInfo* out_info);
+int mixrauth_set_backup_pub(const char* sign_pub_backup);
+
+/**
+ * [可选] 设置 HTTP 请求超时时间（毫秒）；<= 0 时恢复默认 15000 ms。
+ * 可在 mixrauth_init 之前或之后调用。
+ */
+void mixrauth_set_timeout(int timeout_ms);
 
 /**
  * 清理 SDK 内部所有运行时资源（停止并回收后台心跳线程、关闭复用的 WinHTTP 会话、释放远程变量缓存并重置状态）。
