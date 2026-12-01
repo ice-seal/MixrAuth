@@ -28,7 +28,7 @@ import {
   type TabsInst,
   type TreeOption,
 } from 'naive-ui';
-import { Plus, Search, ChevronsUpDown, Network, Wallet, UserPlus, Pencil, Trash2, Download, Megaphone } from 'lucide-vue-next';
+import { Plus, Search, ChevronsUpDown, Network, Shield, Wallet, UserPlus, Pencil, Trash2, Download, Megaphone } from 'lucide-vue-next';
 import { adminApi } from '@/lib/http';
 import { AGENT_CAP_LABELS, fmtTime, fmtYuan } from '@/lib/format';
 import { useAppStore } from '@/stores/app';
@@ -68,22 +68,25 @@ interface AgentItem {
   created_at: number;
 }
 
-type TreeKey = 'root' | number;
+type TreeKey = 'admin' | 'root' | number;
 
 const store = useAppStore();
 const detailTab = ref<'cards' | 'ledger'>('cards');
 const rootTab = ref<'cards' | 'ledger'>('cards');
 const detailTabsRef = ref<TabsInst | null>(null);
 const rootTabsRef = ref<TabsInst | null>(null);
+const adminCardsPanelRef = ref<InstanceType<typeof AgentCardsPanel> | null>(null);
 const agentCardsPanelRef = ref<InstanceType<typeof AgentCardsPanel> | null>(null);
 const rootCardsPanelRef = ref<InstanceType<typeof AgentCardsPanel> | null>(null);
 
 const agents = ref<AgentItem[]>([]);
 const agentTotal = ref(0);
+const adminCardCount = ref(0);
 const agentSearch = ref('');
 const selectedKey = ref<TreeKey>('root');
 const expandedKeys = ref<Array<string | number>>(['root']);
 const allCardTypes = ref<Array<{ id: number; app_id: string; name: string; price: number }>>([]);
+const allPlatformCardTypes = ref<Array<{ id: number; app_id: string; name: string; price: number }>>([]);
 
 const ledger = ref<any[]>([]);
 const ledgerTotal = ref(0);
@@ -135,6 +138,11 @@ const treeData = computed<TreeOption[]>(() => {
   };
   return [
     {
+      key: 'admin',
+      label: '管理员直属',
+      isAdmin: true,
+    },
+    {
       key: 'root',
       label: '全部代理',
       isRoot: true,
@@ -182,6 +190,7 @@ function filterTreeNode(pattern: string, option: TreeOption): boolean {
   const q = pattern.trim().toLowerCase();
   if (!q) return true;
   if (option.isRoot) return false;
+  if (option.isAdmin) return '管理员直属'.includes(q);
   const ag = option.agent as AgentItem | undefined;
   if (!ag) return false;
   return (
@@ -191,9 +200,9 @@ function filterTreeNode(pattern: string, option: TreeOption): boolean {
   );
 }
 
-watch(selectedKey, () => {
+watch(selectedKey, (val) => {
   ledgerPage.value = 1;
-  if (mountedReady.value) {
+  if (mountedReady.value && val !== 'admin') {
     loadLedger();
   }
   nextTick(() => {
@@ -226,6 +235,9 @@ const levelStats = computed(() => {
 });
 
 function renderTreePrefix({ option }: { option: TreeOption }) {
+  if (option.isAdmin) {
+    return h(NIcon, { size: 15, class: 'text-primary' }, { default: () => h(Shield) });
+  }
   if (option.isRoot) {
     return h(NIcon, { size: 15, class: 'text-primary' }, { default: () => h(Network) });
   }
@@ -238,6 +250,9 @@ function renderTreePrefix({ option }: { option: TreeOption }) {
 }
 
 function renderTreeLabel({ option }: { option: TreeOption }) {
+  if (option.isAdmin) {
+    return h('span', { style: 'font-weight: 600;' }, '管理员直属');
+  }
   if (option.isRoot) {
     return h('span', { style: 'font-weight: 600;' }, '全部代理');
   }
@@ -251,6 +266,9 @@ function renderTreeLabel({ option }: { option: TreeOption }) {
 }
 
 function renderTreeSuffix({ option }: { option: TreeOption }) {
+  if (option.isAdmin) {
+    return h('span', { class: 'mono muted', style: 'font-size: 11.5px;' }, `${adminCardCount.value}张`);
+  }
   if (option.isRoot) {
     return h('span', { class: 'mono muted', style: 'font-size: 11.5px;' }, String(agentTotal.value));
   }
@@ -260,29 +278,32 @@ function renderTreeSuffix({ option }: { option: TreeOption }) {
 }
 
 async function loadAllCardTypes() {
-  const res: any[] = [];
+  const agentCts: any[] = [];
+  const allCts: any[] = [];
   for (const a of store.apps) {
     const cts = await adminApi.get<any[]>(`/apps/${encodeURIComponent(a.app_id)}/card-types`);
-    for (const ct of cts) if (ct.agent_allowed && ct.enabled) res.push(ct);
+    for (const ct of cts) {
+      allCts.push(ct);
+      if (ct.agent_allowed && ct.enabled) agentCts.push(ct);
+    }
   }
-  allCardTypes.value = res;
+  allCardTypes.value = agentCts;
+  allPlatformCardTypes.value = allCts;
 }
 
 async function loadAgents(preferredId?: number) {
-  const r = await adminApi.get<{ total: number; items: AgentItem[] }>('/agents?page=1&pageSize=1000');
+  const r = await adminApi.get<{ total: number; items: AgentItem[]; admin_card_count?: number }>('/agents?page=1&pageSize=1000');
   agents.value = r.items;
   agentTotal.value = r.total;
+  adminCardCount.value = Number(r.admin_card_count ?? 0);
   expandedKeys.value = [...allExpandableKeys.value];
 
   if (preferredId && agentMap.value.has(preferredId)) {
     selectNode(preferredId);
   } else if (typeof selectedKey.value === 'number' && !agentMap.value.has(selectedKey.value)) {
-    selectedKey.value = rootAgents.value[0]?.id ?? 'root';
-  } else if (selectedKey.value === 'root' && rootAgents.value.length > 0 && preferredId === undefined) {
-    // 首次加载时若未手动点总平台，默认聚焦首位一级代理，直接展示完整工作台
-    if (!initializedOnce.value) {
-      selectedKey.value = rootAgents.value[0]!.id;
-    }
+    selectedKey.value = rootAgents.value[0]?.id ?? 'admin';
+  } else if (selectedKey.value === 'root' && preferredId === undefined && !initializedOnce.value) {
+    selectedKey.value = rootAgents.value[0]?.id ?? 'admin';
   }
   initializedOnce.value = true;
 }
@@ -548,6 +569,7 @@ async function delNotice(id: number) {
 function levelLabel(level: number): string {
   if (level <= 1) return '一级代理';
   if (level === 2) return '二级代理';
+  if (level === 3) return '三级代理';
   return `${level}级代理`;
 }
 
@@ -690,7 +712,6 @@ const ledgerColumns = computed<DataTableColumns<any>>(() => [
 
         <NScrollbar style="flex: 1; min-height: 0;" content-style="padding: 8px 10px;">
           <NTree
-            v-if="agentTotal > 0"
             class="agent-org-tree"
             show-line
             block-line
@@ -705,11 +726,6 @@ const ledgerColumns = computed<DataTableColumns<any>>(() => [
             :render-suffix="renderTreeSuffix"
             @update:selected-keys="(keys: Array<string | number>) => { if (keys.length) selectNode(keys[0] as TreeKey); }"
           />
-          <NEmpty v-else size="small" description="暂无代理商" style="padding: 40px 0;">
-            <template #extra>
-              <NButton v-if="store.canWrite" size="small" type="primary" @click="openCreate(null)">新增一级代理</NButton>
-            </template>
-          </NEmpty>
         </NScrollbar>
 
         <div class="table-card-footer" style="padding: 8px 12px; min-height: 40px;">
@@ -719,8 +735,35 @@ const ledgerColumns = computed<DataTableColumns<any>>(() => [
         </div>
       </NCard>
 
+      <!-- 右侧：选中「管理员直属」节点，查管理员自己生成的卡密与销量 -->
+      <NCard v-if="selectedKey === 'admin'" bordered class="table-card-fill">
+        <div class="agent-subcard-bar" style="padding-top: 10px; padding-bottom: 10px;">
+          <div class="flex-row" style="gap: 8px;">
+            <span style="font-size: 14px; font-weight: 600;">管理员直属 · 卡密与销量</span>
+            <NTag size="small" :bordered="false" type="info" class="mono">{{ adminCardCount }} 张</NTag>
+          </div>
+          <div class="toolbar-group" style="gap: 6px; flex-shrink: 0;">
+            <NButton size="tiny" secondary @click="adminCardsPanelRef?.exportCards('csv')">
+              <template #icon><NIcon :size="12"><Download /></NIcon></template>
+              导出 CSV
+            </NButton>
+            <NButton size="tiny" secondary @click="adminCardsPanelRef?.exportCards('txt')">
+              <template #icon><NIcon :size="12"><Download /></NIcon></template>
+              导出 TXT
+            </NButton>
+          </div>
+        </div>
+
+        <AgentCardsPanel
+          ref="adminCardsPanelRef"
+          :admin-only="true"
+          :card-types="allPlatformCardTypes"
+          @cards-changed="loadAgents()"
+        />
+      </NCard>
+
       <!-- 右侧：选中具体代理的紧凑资料条 + 卡密与销量 / 余额流水 -->
-      <div v-if="selectedAgent" class="agent-detail-col">
+      <div v-else-if="selectedAgent" class="agent-detail-col">
         <NCard bordered size="small" class="agent-profile-card">
           <div class="agent-profile-head">
             <div class="flex-row" style="gap: 8px; flex-wrap: wrap; min-width: 0;">

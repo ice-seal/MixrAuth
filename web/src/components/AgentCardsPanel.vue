@@ -15,7 +15,7 @@ import {
   type DataTableColumns,
 } from 'naive-ui';
 import { RotateCcw, Search } from 'lucide-vue-next';
-import { adminApi } from '@/lib/http';
+import { adminApi, agentApi } from '@/lib/http';
 import { fmtDuration, fmtTime, fmtYuan } from '@/lib/format';
 import { CARD_STATUS_TAG } from '@/theme/yingqing';
 import { useAppStore } from '@/stores/app';
@@ -44,12 +44,20 @@ interface CardSalesStats {
 type TimePreset = 'all' | 'today' | '7d' | '30d' | 'month' | 'custom';
 type ActivationState = 'all' | 'activated' | 'unactivated';
 
-const props = defineProps<{
-  agentId?: number;
-  agentName?: string;
-  hasSub?: boolean;
-  cardTypes?: Array<{ id: number; app_id: string; name: string }>;
-}>();
+const props = withDefaults(
+  defineProps<{
+    portal?: 'admin' | 'agent';
+    adminOnly?: boolean;
+    agentId?: number;
+    agentName?: string;
+    hasSub?: boolean;
+    cardTypes?: Array<{ id?: number; card_type_id?: number; app_id: string; name: string }>;
+  }>(),
+  {
+    portal: 'admin',
+    adminOnly: false,
+  },
+);
 
 const emit = defineEmits<{
   'select-agent': [agentId: number];
@@ -57,6 +65,9 @@ const emit = defineEmits<{
 }>();
 
 const store = useAppStore();
+const isAgentPortal = computed(() => props.portal === 'agent');
+const api = computed(() => (isAgentPortal.value ? agentApi : adminApi));
+const agentCaps = computed(() => new Set(store.agent?.caps ?? []));
 
 const loading = ref(false);
 const cards = ref<any[]>([]);
@@ -86,10 +97,31 @@ const activationStateOptions = [
   { label: '未激活', value: 'unactivated' },
 ];
 
-const appOptions = computed(() => [
-  { label: '全部应用', value: '' },
-  ...store.apps.map((a) => ({ label: a.name || a.app_id, value: a.app_id })),
-]);
+const distinctAgentApps = computed(() => {
+  const m = new Map<string, string>();
+  for (const ct of props.cardTypes ?? []) {
+    if (ct.app_id) m.set(ct.app_id, ct.app_id);
+  }
+  for (const item of stats.value.by_card_type) {
+    if (item.app_id) m.set(item.app_id, item.app_id);
+  }
+  return [...m.keys()];
+});
+
+const showAppCol = computed(() => (isAgentPortal.value ? distinctAgentApps.value.length > 1 : store.apps.length > 1));
+
+const appOptions = computed(() => {
+  if (isAgentPortal.value) {
+    return [
+      { label: '全部应用', value: '' },
+      ...distinctAgentApps.value.map((id) => ({ label: id, value: id })),
+    ];
+  }
+  return [
+    { label: '全部应用', value: '' },
+    ...store.apps.map((a) => ({ label: a.name || a.app_id, value: a.app_id })),
+  ];
+});
 
 const cardTypeOptions = computed(() => {
   const names = new Set<string>();
@@ -109,9 +141,32 @@ const cardTypeOptions = computed(() => {
   ];
 });
 
-const showAppCol = computed(() => store.apps.length > 1);
-const showOwnerCol = computed(() => !props.agentId || (scope.value === 'subtree' && Boolean(props.hasSub)));
-const tableScrollX = computed(() => 750 + (showAppCol.value ? 72 : 0) + (showOwnerCol.value ? 78 : 0));
+const showScopeToggle = computed(() => !props.adminOnly && Boolean(props.hasSub) && (isAgentPortal.value || props.agentId !== undefined));
+const showCost = computed(() => !props.adminOnly);
+const showOwnerCol = computed(() => {
+  if (props.adminOnly) return false;
+  if (isAgentPortal.value) return scope.value === 'subtree' && Boolean(props.hasSub);
+  return props.agentId === undefined || (scope.value === 'subtree' && Boolean(props.hasSub));
+});
+
+const hasAnyRowAction = computed(() => {
+  if (!isAgentPortal.value) return true;
+  return (
+    agentCaps.value.has('freeze') ||
+    agentCaps.value.has('ban') ||
+    agentCaps.value.has('unbind') ||
+    agentCaps.value.has('delete_unused')
+  );
+});
+
+const tableScrollX = computed(
+  () =>
+    540 +
+    (showAppCol.value ? 72 : 0) +
+    (showCost.value ? 74 : 0) +
+    (showOwnerCol.value ? 78 : 0) +
+    (hasAnyRowAction.value ? 136 : 0),
+);
 
 const multiAppInChips = computed(() => {
   const set = new Set(stats.value.by_card_type.map((x) => x.app_id));
@@ -161,7 +216,18 @@ function resolveTimeBounds(): { start_at?: number; end_at?: number } {
 
 function buildQueryParams(forExport = false): URLSearchParams {
   const qs = new URLSearchParams();
-  if (props.agentId !== undefined) {
+
+  if (isAgentPortal.value) {
+    const myId = store.agent?.id;
+    if (props.agentId !== undefined && props.agentId !== myId) {
+      qs.set('owner_agent_id', String(props.agentId));
+      if (scope.value === 'subtree' && props.hasSub) qs.set('include_sub', '1');
+    } else {
+      qs.set('scope', scope.value === 'subtree' && props.hasSub ? 'subtree' : 'mine');
+    }
+  } else if (props.adminOnly) {
+    qs.set('admin_only', '1');
+  } else if (props.agentId !== undefined) {
     qs.set('owner_agent_id', String(props.agentId));
     if (scope.value === 'subtree' && props.hasSub) qs.set('include_sub', '1');
   } else {
@@ -195,7 +261,7 @@ function buildQueryParams(forExport = false): URLSearchParams {
 async function loadCards() {
   loading.value = true;
   try {
-    const r = await adminApi.get<{ total: number; items: any[]; stats?: CardSalesStats }>(
+    const r = await api.value.get<{ total: number; items: any[]; stats?: CardSalesStats }>(
       `/cards?${buildQueryParams(false)}`,
     );
     cards.value = r.items;
@@ -256,9 +322,13 @@ function resetFilters() {
 async function exportCards(format: 'csv' | 'txt') {
   const qs = buildQueryParams(true);
   qs.set('format', format);
-  const prefix = props.agentName ? `${props.agentName}-cards` : 'all-agent-cards';
+  const prefix = props.adminOnly
+    ? 'admin-direct-cards'
+    : props.agentName
+      ? `${props.agentName}-cards`
+      : 'all-agent-cards';
   try {
-    await adminApi.download('GET', `/cards/export?${qs}`, `${prefix}.${format}`);
+    await api.value.download('GET', `/cards/export?${qs}`, `${prefix}.${format}`);
   } catch (e: any) {
     notify.error(e.message);
   }
@@ -266,7 +336,7 @@ async function exportCards(format: 'csv' | 'txt') {
 
 async function execCardAction(card: any, action: 'freeze' | 'unfreeze' | 'ban' | 'unban' | 'unbind_all' | 'delete') {
   try {
-    await adminApi.post('/cards/batch', { ids: [card.id], action });
+    await api.value.post('/cards/batch', { ids: [card.id], action });
     notify.success('操作已生效');
     await loadCards();
     emit('cards-changed');
@@ -341,12 +411,17 @@ const columns = computed<DataTableColumns<any>>(() => [
         c.status === 'unused' ? fmtDuration(c.duration_seconds) : fmtDuration(c.remaining_seconds),
       ),
   },
-  {
-    title: '拿货成本',
-    key: 'cost',
-    width: 74,
-    render: (c) => h('span', { class: 'mono text-secondary', style: 'font-size:12px;white-space:nowrap;' }, fmtYuan(c.cost)),
-  },
+  ...(showCost.value
+    ? [
+        {
+          title: '拿货成本',
+          key: 'cost',
+          width: 74,
+          render: (c: any) =>
+            h('span', { class: 'mono text-secondary', style: 'font-size:12px;white-space:nowrap;' }, fmtYuan(c.cost)),
+        },
+      ]
+    : []),
   ...(showOwnerCol.value
     ? [
         {
@@ -371,71 +446,90 @@ const columns = computed<DataTableColumns<any>>(() => [
         },
       ]
     : []),
-  {
-    title: '操作',
-    key: 'actions',
-    width: 136,
-    fixed: 'right',
-    render: (c) =>
-      store.canWrite
-        ? h('div', { style: 'display:inline-flex;align-items:center;gap:6px;white-space:nowrap;' }, [
-            c.display_status !== 'banned'
-              ? h(
-                  NButton,
-                  {
-                    text: true,
-                    size: 'small',
-                    type: c.frozen_by ? 'warning' : 'default',
-                    onClick: () => execCardAction(c, c.frozen_by ? 'unfreeze' : 'freeze'),
-                  },
-                  () => (c.frozen_by ? '解冻' : '冻结'),
-                )
-              : null,
-            h(
-              NButton,
-              {
-                text: true,
-                size: 'small',
-                type: c.status === 'banned' ? 'success' : 'error',
-                onClick: () => execCardAction(c, c.status === 'banned' ? 'unban' : 'ban'),
-              },
-              () => (c.status === 'banned' ? '解封' : '封禁'),
-            ),
-            c.bound_devices > 0
-              ? h(
-                  NButton,
-                  { text: true, size: 'small', type: 'primary', onClick: () => execCardAction(c, 'unbind_all') },
-                  () => '解绑',
-                )
-              : null,
-            h(
-              NPopconfirm,
-              { onPositiveClick: () => execCardAction(c, 'delete') },
-              {
-                trigger: () => h(NButton, { text: true, size: 'small', type: 'error' }, () => '删除'),
-                default: () => `确认删除卡密「${c.card_key}」？`,
-              },
-            ),
-          ])
-        : h('span', { class: 'muted' }, '只读'),
-  },
+  ...(hasAnyRowAction.value
+    ? [
+        {
+          title: '操作',
+          key: 'actions',
+          width: 136,
+          fixed: 'right' as const,
+          render: (c: any) => {
+            if (!isAgentPortal.value && !store.canWrite) {
+              return h('span', { class: 'muted' }, '只读');
+            }
+            const allowFreeze = isAgentPortal.value ? agentCaps.value.has('freeze') : true;
+            const allowBan = isAgentPortal.value ? agentCaps.value.has('ban') : true;
+            const allowUnbind = isAgentPortal.value ? agentCaps.value.has('unbind') : true;
+            const allowDelete = isAgentPortal.value
+              ? agentCaps.value.has('delete_unused') && c.status === 'unused'
+              : true;
+
+            const btns = [
+              allowFreeze && c.display_status !== 'banned'
+                ? h(
+                    NButton,
+                    {
+                      text: true,
+                      size: 'small',
+                      type: c.frozen_by ? 'warning' : 'default',
+                      onClick: () => execCardAction(c, c.frozen_by ? 'unfreeze' : 'freeze'),
+                    },
+                    () => (c.frozen_by ? '解冻' : '冻结'),
+                  )
+                : null,
+              allowBan
+                ? h(
+                    NButton,
+                    {
+                      text: true,
+                      size: 'small',
+                      type: c.status === 'banned' ? 'success' : 'error',
+                      onClick: () => execCardAction(c, c.status === 'banned' ? 'unban' : 'ban'),
+                    },
+                    () => (c.status === 'banned' ? '解封' : '封禁'),
+                  )
+                : null,
+              allowUnbind && c.bound_devices > 0
+                ? h(
+                    NButton,
+                    { text: true, size: 'small', type: 'primary', onClick: () => execCardAction(c, 'unbind_all') },
+                    () => '解绑',
+                  )
+                : null,
+              allowDelete
+                ? h(
+                    NPopconfirm,
+                    { onPositiveClick: () => execCardAction(c, 'delete') },
+                    {
+                      trigger: () => h(NButton, { text: true, size: 'small', type: 'error' }, () => '删除'),
+                      default: () => `确认删除卡密「${c.card_key}」？`,
+                    },
+                  )
+                : null,
+            ].filter(Boolean);
+
+            return btns.length > 0
+              ? h('div', { style: 'display:inline-flex;align-items:center;gap:6px;white-space:nowrap;' }, btns)
+              : h('span', { class: 'muted' }, '—');
+          },
+        },
+      ]
+    : []),
 ]);
 
 const scopeFooterHint = computed(() => {
-  if (props.agentId === undefined) return '（全部代理商制作）';
+  if (props.adminOnly) return '（管理员直属生成）';
+  if (!isAgentPortal.value && props.agentId === undefined) return '（全部代理商制作）';
   return scope.value === 'subtree' && props.hasSub ? '（含全部下级代理）' : '（仅该代理本人制作）';
 });
 
-watch(
-  () => props.agentId,
-  () => {
-    scope.value = 'mine';
-    selectedCardType.value = '';
-    query.value = '';
-    page.value = 1;
-    loadCards();
-  },
-);
+watch([() => props.agentId, () => props.adminOnly], () => {
+  scope.value = 'mine';
+  selectedCardType.value = '';
+  query.value = '';
+  page.value = 1;
+  loadCards();
+});
 
 onMounted(() => {
   loadCards();
@@ -453,7 +547,7 @@ defineExpose({
     <div class="acp-toolbar">
       <div class="acp-toolbar-row">
         <NRadioGroup
-          v-if="agentId !== undefined && hasSub"
+          v-if="showScopeToggle"
           :value="scope"
           size="small"
           @update:value="(v: 'mine' | 'subtree') => { scope = v; reloadFromFirstPage(); }"
@@ -489,7 +583,7 @@ defineExpose({
 
       <div class="acp-toolbar-row">
         <NSelect
-          v-if="store.apps.length > 1"
+          v-if="showAppCol"
           :value="selectedAppId"
           :options="appOptions"
           size="small"
@@ -539,11 +633,13 @@ defineExpose({
           <span class="acp-stat-label">制卡数</span>
           <span class="acp-stat-val mono">{{ stats.total_cards }} 张</span>
         </div>
-        <span class="acp-stat-sep" />
-        <div class="acp-stat-item">
-          <span class="acp-stat-label">拿货额</span>
-          <span class="acp-stat-val mono text-primary">{{ fmtYuan(stats.total_amount) }}</span>
-        </div>
+        <template v-if="showCost">
+          <span class="acp-stat-sep" />
+          <div class="acp-stat-item">
+            <span class="acp-stat-label">拿货额</span>
+            <span class="acp-stat-val mono text-primary">{{ fmtYuan(stats.total_amount) }}</span>
+          </div>
+        </template>
         <span class="acp-stat-sep" />
         <div class="acp-stat-item">
           <span class="acp-stat-label">已激活</span>
@@ -564,11 +660,13 @@ defineExpose({
           <span class="acp-stat-label">已激活销量</span>
           <span class="acp-stat-val mono">{{ stats.total_cards }} 张</span>
         </div>
-        <span class="acp-stat-sep" />
-        <div class="acp-stat-item">
-          <span class="acp-stat-label">对应拿货额</span>
-          <span class="acp-stat-val mono text-primary">{{ fmtYuan(stats.total_amount) }}</span>
-        </div>
+        <template v-if="showCost">
+          <span class="acp-stat-sep" />
+          <div class="acp-stat-item">
+            <span class="acp-stat-label">对应拿货额</span>
+            <span class="acp-stat-val mono text-primary">{{ fmtYuan(stats.total_amount) }}</span>
+          </div>
+        </template>
         <span class="acp-stat-sep" />
         <div class="acp-stat-item">
           <span class="acp-stat-label">使用中</span>
@@ -586,11 +684,13 @@ defineExpose({
           <span class="acp-stat-label">未激活库存</span>
           <span class="acp-stat-val mono">{{ stats.total_cards }} 张</span>
         </div>
-        <span class="acp-stat-sep" />
-        <div class="acp-stat-item">
-          <span class="acp-stat-label">对应拿货额</span>
-          <span class="acp-stat-val mono text-primary">{{ fmtYuan(stats.total_amount) }}</span>
-        </div>
+        <template v-if="showCost">
+          <span class="acp-stat-sep" />
+          <div class="acp-stat-item">
+            <span class="acp-stat-label">对应拿货额</span>
+            <span class="acp-stat-val mono text-primary">{{ fmtYuan(stats.total_amount) }}</span>
+          </div>
+        </template>
       </div>
 
       <div v-if="stats.by_card_type.length > 0" class="acp-type-chips">
@@ -617,7 +717,7 @@ defineExpose({
           @click="toggleCardTypeChip(item.card_type, item.app_id)"
         >
           <span>{{ multiAppInChips ? `${item.app_id} · ` : '' }}{{ item.card_type }}</span>
-          <span class="mono acp-chip-num">{{ item.cards }}张 · {{ fmtYuan(item.amount) }}</span>
+          <span class="mono acp-chip-num">{{ item.cards }}张{{ showCost ? ` · ${fmtYuan(item.amount)}` : '' }}</span>
         </button>
       </div>
     </div>

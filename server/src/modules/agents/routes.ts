@@ -119,7 +119,10 @@ export function registerAgentRoutes(app: FastifyInstance): void {
   app.get('/admin/api/agents', { preHandler: requireAdmin() }, async (req, reply) => {
     const q = (req.query ?? {}) as Record<string, string | undefined>;
     const p = paging(q, 1000);
-    return ok(reply, listAgents({ q: q.q, page: p.page, pageSize: p.pageSize }));
+    return ok(reply, {
+      ...listAgents({ q: q.q, page: p.page, pageSize: p.pageSize }),
+      admin_card_count: count('SELECT COUNT(*) AS c FROM cards WHERE owner_agent_id IS NULL'),
+    });
   });
 
   app.post('/admin/api/agents', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
@@ -342,8 +345,11 @@ export function registerAgentRoutes(app: FastifyInstance): void {
   // 下级代理
   app.get('/agent/api/sub-agents', { preHandler: requireAgent('sub_agent') }, async (req, reply) => {
     const q = (req.query ?? {}) as Record<string, string | undefined>;
-    const p = paging(q);
-    return ok(reply, listAgents({ subtreeOf: req.agent!, q: q.q, page: p.page, pageSize: p.pageSize }));
+    const p = paging(q, 1000);
+    return ok(reply, {
+      ...listAgents({ subtreeOf: req.agent!, q: q.q, page: p.page, pageSize: p.pageSize }),
+      my_card_count: count('SELECT COUNT(*) AS c FROM cards WHERE owner_agent_id = ?', req.agent!.id),
+    });
   });
 
   app.post('/agent/api/sub-agents', { preHandler: requireAgent('sub_agent') }, async (req, reply) => {

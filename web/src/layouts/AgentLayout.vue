@@ -66,13 +66,18 @@ function renderIcon(icon: Component) {
 const routeTitles: Record<string, string> = {
   '/agent/dashboard': '工作台概览',
   '/agent/make': '制卡中心',
-  '/agent/cards': '卡密与销量',
-  '/agent/sub-agents': '下级代理',
+  '/agent/cards': '代理与卡密',
   '/agent/balance-logs': '余额流水',
   '/agent/account': '账号安全',
 };
 
-const currentTitle = computed(() => routeTitles[route.path] ?? '代理工作台');
+const currentTitle = computed(() => {
+  if (route.path === '/agent/cards') {
+    const caps = new Set(store.agent?.caps ?? []);
+    return caps.has('sub_agent') ? '代理与卡密' : '卡密与销量';
+  }
+  return routeTitles[route.path] ?? '代理工作台';
+});
 
 const menuOptions = computed<MenuOption[]>(() => {
   const caps = new Set(store.agent?.caps ?? []);
@@ -84,8 +89,11 @@ const menuOptions = computed<MenuOption[]>(() => {
       children: [
         { label: '工作台概览', key: '/agent/dashboard', icon: renderIcon(LayoutDashboard) },
         { label: '制卡中心', key: '/agent/make', icon: renderIcon(PlusCircle) },
-        { label: '卡密与销量', key: '/agent/cards', icon: renderIcon(KeyRound) },
-        ...(caps.has('sub_agent') ? [{ label: '下级代理', key: '/agent/sub-agents', icon: renderIcon(Users) }] : []),
+        {
+          label: caps.has('sub_agent') ? '代理与卡密' : '卡密与销量',
+          key: '/agent/cards',
+          icon: renderIcon(caps.has('sub_agent') ? Users : KeyRound),
+        },
         { label: '余额流水', key: '/agent/balance-logs', icon: renderIcon(ReceiptText) },
         { label: '账号安全', key: '/agent/account', icon: renderIcon(UserCircle) },
       ],

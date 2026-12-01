@@ -23,7 +23,6 @@ import AgentLoginView from '@/views/agent/AgentLoginView.vue';
 import AgentDashboardView from '@/views/agent/AgentDashboardView.vue';
 import AgentMakeCardsView from '@/views/agent/AgentMakeCardsView.vue';
 import AgentCardsView from '@/views/agent/AgentCardsView.vue';
-import AgentSubAgentsView from '@/views/agent/AgentSubAgentsView.vue';
 import AgentBalanceLogsView from '@/views/agent/AgentBalanceLogsView.vue';
 import AgentAccountView from '@/views/agent/AgentAccountView.vue';
 
@@ -68,7 +67,7 @@ const router = createRouter({
         { path: 'dashboard', name: 'agent-dashboard', component: AgentDashboardView },
         { path: 'make', name: 'agent-make', component: AgentMakeCardsView },
         { path: 'cards', name: 'agent-cards', component: AgentCardsView },
-        { path: 'sub-agents', name: 'agent-sub-agents', component: AgentSubAgentsView },
+        { path: 'sub-agents', redirect: '/agent/cards' },
         { path: 'balance-logs', name: 'agent-balance-logs', component: AgentBalanceLogsView },
         { path: 'account', name: 'agent-account', component: AgentAccountView },
       ],

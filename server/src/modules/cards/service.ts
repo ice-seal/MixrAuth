@@ -499,6 +499,7 @@ export interface ListCardsFilter {
   batch_id?: string;
   q?: string;
   owner_agent_ids?: number[];
+  admin_only?: boolean;
   agents_only?: boolean;
   time_field?: 'created' | 'activated';
   start_at?: number;
@@ -551,6 +552,8 @@ export function listCards(f: ListCardsFilter): {
       return f.with_stats ? { total: 0, items: [], stats: { ...EMPTY_CARD_STATS, by_card_type: [] } } : { total: 0, items: [] };
     }
     pushCond(`c.owner_agent_id IN (${f.owner_agent_ids.map(() => '?').join(',')})`, ...f.owner_agent_ids);
+  } else if (f.admin_only) {
+    pushCond('c.owner_agent_id IS NULL');
   } else if (f.agents_only) {
     pushCond('c.owner_agent_id IS NOT NULL');
   }

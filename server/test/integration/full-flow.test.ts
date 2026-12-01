@@ -496,6 +496,16 @@ describe('MixrAuth 全链路集成测试', () => {
       headers: { authorization: `Bearer ${ag2Token}` },
     });
     assert.equal(ag2Forbidden.statusCode, 403);
+
+    // 管理员直属卡密（owner_agent_id IS NULL）筛选排除代理卡密
+    const adminDirect = await app.inject({
+      method: 'GET',
+      url: '/admin/api/cards?admin_only=1&with_stats=1',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(adminDirect.statusCode, 200);
+    assert.ok(adminDirect.json().data.total >= 1);
+    assert.ok(adminDirect.json().data.items.every((c: any) => c.owner_agent_id === null));
   });
 
   it('8. 云函数沙箱安全：失败自动退点 & 拒绝 async Promise', async () => {
