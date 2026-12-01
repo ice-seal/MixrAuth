@@ -49,7 +49,7 @@ export function seedDemoApp(op: Operator = SYSTEM_OP, ip?: string): DemoSeedSumm
     createApp(
       {
         app_id: appId,
-        name: '演示应用 (SDK 开箱测试)',
+        name: '演示应用',
         latest_version: '1.0.0',
         heartbeat_interval: 30,
         allow_multi_login: false,

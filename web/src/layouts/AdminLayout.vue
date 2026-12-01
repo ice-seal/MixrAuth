@@ -309,7 +309,8 @@ const isAppRoute = computed(() => appRoutes.includes(route.path));
               :value="store.activeApp?.app_id ?? null"
               :options="appSelectOptions"
               :render-label="renderAppOptionLabel"
-              filterable
+              :consistent-menu-width="false"
+              :menu-props="{ style: 'min-width: 240px;' }"
               size="medium"
               placeholder="选择应用"
               class="app-switcher-select"
