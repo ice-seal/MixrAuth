@@ -93,18 +93,20 @@ async function make() {
           </n-form-item>
 
           <n-form-item label="制卡数量（1~200）">
-            <div class="toolbar-group">
-              <n-input-number v-model:value="form.count" :min="1" :max="200" style="width: 112px;" />
-              <n-button
-                v-for="q in [1, 5, 10, 20, 50, 100]"
-                :key="q"
-                :type="form.count === q ? 'primary' : 'default'"
-                :secondary="form.count !== q"
-                class="mono"
-                @click="form.count = q"
-              >
-                {{ q }}
-              </n-button>
+            <div class="qty-preset-row">
+              <n-input-number v-model:value="form.count" :min="1" :max="200" style="width: 116px; flex-shrink: 0;" />
+              <div class="qty-preset-btns">
+                <n-button
+                  v-for="q in [1, 5, 10, 20, 50, 100]"
+                  :key="q"
+                  :type="form.count === q ? 'primary' : 'default'"
+                  :secondary="form.count !== q"
+                  class="mono"
+                  @click="form.count = q"
+                >
+                  {{ q }}
+                </n-button>
+              </div>
             </div>
           </n-form-item>
 

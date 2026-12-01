@@ -143,6 +143,83 @@ pre,
   gap: 8px;
 }
 
+/* 表格卡片内置一体化顶栏（全站列表页唯一标准，统一 28px small 控件基线） */
+.table-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-height: 48px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--yq-divider);
+  background-color: var(--yq-surface);
+  flex-shrink: 0;
+}
+
+.table-toolbar.has-tabs {
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+.table-toolbar-left,
+.table-toolbar-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.table-toolbar.has-tabs .table-toolbar-right {
+  padding: 6px 0;
+}
+
+.table-toolbar-tabs {
+  width: auto !important;
+  flex-shrink: 0;
+}
+
+.table-toolbar-tabs .n-tabs-nav {
+  margin-bottom: -1px;
+}
+
+.table-toolbar-tabs .n-tabs-nav--line-type .n-tabs-nav-scroll-content {
+  border-bottom: none !important;
+}
+
+/* 规范两列表单栅格与制卡数量预设行 */
+.form-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 14px;
+}
+
+.qty-preset-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.qty-preset-btns {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+
+@media (max-width: 640px) {
+  .form-grid-2 {
+    grid-template-columns: 1fr;
+  }
+  .qty-preset-row {
+    flex-wrap: wrap;
+  }
+}
+
 /* 表格卡片撑满剩余高度 + 内部 flex-height 滚动 */
 .table-card-fill {
   flex: 1;

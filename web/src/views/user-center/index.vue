@@ -44,8 +44,8 @@ async function changePass() {
       </div>
     </div>
 
-    <div class="grid-2-col">
-      <n-card title="账号档案" bordered>
+    <div class="grid-2-col" style="max-width: 1120px; align-items: stretch;">
+      <n-card title="账号档案" bordered class="eq-card">
         <n-descriptions :column="1" label-placement="left" bordered size="small">
           <n-descriptions-item label="登录账号">
             <span class="mono">{{ authStore.userInfo?.username }}</span>
@@ -83,9 +83,12 @@ async function changePass() {
             </div>
           </n-descriptions-item>
         </n-descriptions>
+        <template #footer>
+          <span class="muted" style="font-size: 12px;">角色权限与数据范围由平台管理员统一分配</span>
+        </template>
       </n-card>
 
-      <n-card title="修改登录密码" bordered>
+      <n-card title="修改登录密码" bordered class="eq-card">
         <n-form label-placement="top" @submit.prevent="changePass">
           <n-form-item label="当前密码">
             <n-input v-model:value="form.old_password" type="password" show-password-on="click" placeholder="输入当前登录密码" />
@@ -93,16 +96,21 @@ async function changePass() {
           <n-form-item label="新密码（至少 8 位）">
             <n-input v-model:value="form.new_password" type="password" show-password-on="click" placeholder="设置新的登录密码" />
           </n-form-item>
-          <n-form-item label="确认新密码">
-            <n-input v-model:value="form.confirm" type="password" show-password-on="click" placeholder="再次输入新密码" />
+          <n-form-item label="确认新密码" :show-feedback="false">
+            <n-input v-model:value="form.confirm" type="password" show-password-on="click" placeholder="再次输入新密码" @keyup.enter="changePass" />
           </n-form-item>
-          <n-button type="primary" :loading="busy" attr-type="submit">
-            <template #icon>
-              <n-icon :size="14"><KeyRound /></n-icon>
-            </template>
-            确认修改并重新登录
-          </n-button>
         </n-form>
+        <template #footer>
+          <div class="flex-between">
+            <span class="muted" style="font-size: 12px;">保存后将自动退出当前会话</span>
+            <n-button type="primary" size="small" :loading="busy" @click="changePass">
+              <template #icon>
+                <n-icon :size="14"><KeyRound /></n-icon>
+              </template>
+              确认修改并重新登录
+            </n-button>
+          </div>
+        </template>
       </n-card>
     </div>
   </div>

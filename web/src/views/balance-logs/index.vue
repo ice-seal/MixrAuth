@@ -95,6 +95,7 @@ const columns = computed<DataTableColumns<any>>(() => [
     title: '变动金额',
     key: 'delta',
     width: 120,
+    align: 'right',
     render: l =>
       h(
         'span',
@@ -109,6 +110,7 @@ const columns = computed<DataTableColumns<any>>(() => [
     title: '变动后余额',
     key: 'balance_after',
     width: 120,
+    align: 'right',
     render: l => h('span', { class: 'mono', style: 'font-size:12.5px;' }, fmtYuan(l.balance_after)),
   },
   {
@@ -137,16 +139,6 @@ const columns = computed<DataTableColumns<any>>(() => [
         </p>
       </div>
       <div class="toolbar-group">
-        <n-select
-          v-if="authStore.isAdmin"
-          v-model:value="selectedAgentId"
-          :options="agentOptions"
-          filterable
-          clearable
-          placeholder="筛选代理"
-          style="width: 170px;"
-          @update:value="page = 1; load()"
-        />
         <n-tag v-if="authStore.isAgent && authStore.userInfo?.agent_profile" size="medium" :bordered="false" type="success" class="mono">
           当前余额 {{ fmtYuan(authStore.userInfo.agent_profile.balance) }}
         </n-tag>
@@ -160,6 +152,22 @@ const columns = computed<DataTableColumns<any>>(() => [
     </div>
 
     <n-card bordered class="table-card-fill">
+      <div v-if="authStore.isAdmin" class="table-toolbar">
+        <div class="table-toolbar-left">
+          <n-select
+            v-model:value="selectedAgentId"
+            :options="agentOptions"
+            size="small"
+            filterable
+            clearable
+            placeholder="筛选代理账号"
+            style="width: 200px;"
+            @update:value="page = 1; load()"
+          />
+          <n-button v-if="selectedAgentId !== null" size="small" quaternary @click="selectedAgentId = null; page = 1; load()">重置</n-button>
+        </div>
+        <span class="mono muted" style="font-size: 12px;">共 {{ total }} 条流水记录</span>
+      </div>
       <n-data-table
         :columns="columns"
         :data="items"

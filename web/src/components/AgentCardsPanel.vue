@@ -54,16 +54,20 @@ const props = withDefaults(
     agentId?: number
     agentName?: string
     hasSub?: boolean
+    scope?: 'mine' | 'subtree'
+    hideScopeToggle?: boolean
     cardTypes?: Array<{ id?: number, card_type_id?: number, app_id: string, app_name?: string, name: string }>
   }>(),
   {
     adminOnly: false,
+    hideScopeToggle: false,
   },
 )
 
 const emit = defineEmits<{
   'select-agent': [agentId: number]
   'cards-changed': []
+  'update:scope': [value: 'mine' | 'subtree']
 }>()
 
 const appStore = useAppStore()
@@ -83,7 +87,14 @@ const stats = ref<CardSalesStats>({
   by_card_type: [],
 })
 
-const scope = ref<'mine' | 'subtree'>('mine')
+const scope = ref<'mine' | 'subtree'>(props.scope ?? 'mine')
+watch(() => props.scope, (next) => {
+  if (next && next !== scope.value) {
+    scope.value = next
+    page.value = 1
+    loadCards()
+  }
+})
 const timePreset = ref<TimePreset>('all')
 const customRange = ref<[number, number] | null>(null)
 const activationState = ref<ActivationState>('all')
@@ -480,6 +491,7 @@ const columns = computed<DataTableColumns<any>>(() => [
     title: '剩余时长',
     key: 'remaining',
     width: 88,
+    align: 'right',
     render: c =>
       h(
         'span',
@@ -493,6 +505,7 @@ const columns = computed<DataTableColumns<any>>(() => [
           title: '拿货成本',
           key: 'cost',
           width: 74,
+          align: 'right' as const,
           render: (c: any) =>
             h('span', { class: 'mono text-secondary', style: 'font-size:12px;white-space:nowrap;' }, fmtYuan(c.cost)),
         },
@@ -528,6 +541,7 @@ const columns = computed<DataTableColumns<any>>(() => [
           title: '操作',
           key: 'actions',
           width: 168,
+          align: 'right' as const,
           fixed: 'right' as const,
           render: (c: any) => {
             const canDeleteRow = allowDelete.value && (!authStore.isAgent || (c.status === 'unused' && !c.frozen_by))
@@ -602,6 +616,7 @@ const scopeFooterHint = computed(() => {
 
 watch([() => props.agentId, () => props.adminOnly], () => {
   scope.value = 'mine'
+  emit('update:scope', 'mine')
   selectedCardType.value = ''
   query.value = ''
   page.value = 1
@@ -620,40 +635,42 @@ defineExpose({
 
 <template>
   <div class="acp-wrap">
-    <!-- 筛选条：时间范围 + 激活状态 + 卡类型 + 搜索 -->
+    <!-- 筛选条：时间范围左右齐平 + 条件筛选与搜索 -->
     <div class="acp-toolbar">
-      <div class="acp-toolbar-row">
-        <NRadioGroup
-          v-if="showScopeToggle"
-          :value="scope"
-          size="small"
-          @update:value="(v: 'mine' | 'subtree') => { scope = v; reloadFromFirstPage(); }"
-        >
-          <NRadioButton value="mine">仅本人</NRadioButton>
-          <NRadioButton value="subtree">含下级</NRadioButton>
-        </NRadioGroup>
+      <div class="acp-toolbar-row acp-row-between">
+        <div class="acp-toolbar-group">
+          <NRadioGroup
+            v-if="showScopeToggle && !hideScopeToggle"
+            :value="scope"
+            size="small"
+            @update:value="(v: 'mine' | 'subtree') => { scope = v; emit('update:scope', v); reloadFromFirstPage(); }"
+          >
+            <NRadioButton value="mine">仅本人</NRadioButton>
+            <NRadioButton value="subtree">含下级</NRadioButton>
+          </NRadioGroup>
 
-        <NRadioGroup
-          :value="timePreset === 'custom' ? '' : timePreset"
-          size="small"
-          @update:value="(v: TimePreset) => selectPreset(v)"
-        >
-          <NRadioButton value="all">全部</NRadioButton>
-          <NRadioButton value="today">今日</NRadioButton>
-          <NRadioButton value="7d">近 7 天</NRadioButton>
-          <NRadioButton value="30d">近 30 天</NRadioButton>
-          <NRadioButton value="month">本月</NRadioButton>
-        </NRadioGroup>
+          <NRadioGroup
+            :value="timePreset === 'custom' ? '' : timePreset"
+            size="small"
+            @update:value="(v: TimePreset) => selectPreset(v)"
+          >
+            <NRadioButton value="all">全部</NRadioButton>
+            <NRadioButton value="today">今日</NRadioButton>
+            <NRadioButton value="7d">近 7 天</NRadioButton>
+            <NRadioButton value="30d">近 30 天</NRadioButton>
+            <NRadioButton value="month">本月</NRadioButton>
+          </NRadioGroup>
+        </div>
 
         <NDatePicker
           :value="customRange"
           type="datetimerange"
           size="small"
           clearable
-          format="yyyy/MM/dd HH:mm:ss"
-          start-placeholder="开始时间"
-          end-placeholder="结束时间"
-          style="width: 368px; max-width: 100%;"
+          format="yyyy/MM/dd HH:mm"
+          start-placeholder="开始日期"
+          end-placeholder="结束日期"
+          style="width: 288px; max-width: 100%;"
           @update:value="onCustomRangeChange"
         />
       </div>
@@ -664,14 +681,14 @@ defineExpose({
           :value="selectedAppId"
           :options="appOptions"
           size="small"
-          style="width: 112px;"
+          style="width: 116px;"
           @update:value="(v: string) => { selectedAppId = v; selectedCardType = ''; reloadFromFirstPage(); }"
         />
         <NSelect
           :value="activationState"
           :options="activationStateOptions"
           size="small"
-          style="width: 108px;"
+          style="width: 106px;"
           @update:value="(v: ActivationState) => { activationState = v; reloadFromFirstPage(); }"
         />
         <NSelect
@@ -687,7 +704,7 @@ defineExpose({
           size="small"
           clearable
           placeholder="搜卡密 / 备注 / 批次"
-          style="width: 196px;"
+          style="flex: 1; min-width: 168px; max-width: 260px;"
           @keyup.enter="reloadFromFirstPage"
           @clear="reloadFromFirstPage"
         >
@@ -859,6 +876,17 @@ defineExpose({
 }
 
 .acp-toolbar-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.acp-row-between {
+  justify-content: space-between;
+}
+
+.acp-toolbar-group {
   display: flex;
   align-items: center;
   flex-wrap: wrap;

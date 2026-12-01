@@ -29,7 +29,7 @@ import {
   type DataTableColumns,
   type DataTableRowKey,
 } from 'naive-ui';
-import { Plus, Upload, Download, Search, MoreHorizontal, Lock, Unlink, Trash2 } from 'lucide-vue-next';
+import { Plus, Upload, Download, Search, MoreHorizontal, Lock, Unlink, Trash2, ChevronDown, RotateCcw } from 'lucide-vue-next';
 import { consoleApi } from '@/service';
 import { fmtDuration, fmtTime } from '@/lib/format';
 import { CARD_STATUS_TAG } from '@/theme/yingqing';
@@ -122,6 +122,21 @@ const cardTypeFilterOptions = computed(() => [
   { label: '全部卡类型', value: '' },
   ...cardTypes.value.map((ct) => ({ label: ct.name, value: ct.name })),
 ]);
+
+const exportOptions = [
+  { label: '导出 TXT 文本（每行一张）', key: 'txt' },
+  { label: '导出 CSV 表格（含详情）', key: 'csv' },
+];
+
+const hasActiveFilters = computed(() => Boolean(filterStatus.value || filterCardType.value || search.value.trim()));
+
+function resetFilters() {
+  filterStatus.value = '';
+  filterCardType.value = '';
+  search.value = '';
+  page.value = 1;
+  load();
+}
 
 // 批量生成卡密
 const genOpen = ref(false);
@@ -491,6 +506,7 @@ const columns = computed<DataTableColumns<any>>(() => [
     title: '剩余时长',
     key: 'remaining',
     width: 92,
+    align: 'right',
     render: (c) =>
       h(
         'span',
@@ -502,6 +518,7 @@ const columns = computed<DataTableColumns<any>>(() => [
     title: '剩余点数',
     key: 'points',
     width: 88,
+    align: 'right',
     render: (c) =>
       c.points !== null
         ? h(
@@ -515,6 +532,7 @@ const columns = computed<DataTableColumns<any>>(() => [
     title: '已绑设备',
     key: 'bound_devices',
     width: 76,
+    align: 'right',
     render: (c) => h('span', { class: 'mono text-secondary', style: 'font-size:12px;white-space:nowrap;' }, `${c.bound_devices} / ${c.max_devices}`),
   },
   {
@@ -538,6 +556,7 @@ const columns = computed<DataTableColumns<any>>(() => [
     title: '操作',
     key: 'actions',
     width: 162,
+    align: 'right',
     fixed: 'right',
     render: (c) => {
       const moreOptions: any[] = [];
@@ -622,14 +641,15 @@ const columns = computed<DataTableColumns<any>>(() => [
         <p class="page-head-sub">共 <strong class="mono" style="color: var(--yq-ink);">{{ total }}</strong> 张卡密 · 支持时长卡、永久卡、点卡与多设备绑定</p>
       </div>
       <div class="toolbar-group">
-        <NButton secondary @click="exportCards('txt')">
-          <template #icon><NIcon :size="14"><Download /></NIcon></template>
-          导出 TXT
-        </NButton>
-        <NButton secondary @click="exportCards('csv')">
-          <template #icon><NIcon :size="14"><Download /></NIcon></template>
-          导出 CSV
-        </NButton>
+        <NDropdown trigger="click" :options="exportOptions" @select="(key: 'txt' | 'csv') => exportCards(key)">
+          <NButton secondary>
+            <template #icon><NIcon :size="14"><Download /></NIcon></template>
+            <span class="flex-row" style="gap: 4px;">
+              导出
+              <NIcon :size="13"><ChevronDown /></NIcon>
+            </span>
+          </NButton>
+        </NDropdown>
         <NTooltip :disabled="canGenerate">
           <template #trigger>
             <NButton secondary :disabled="!canGenerate" @click="openImport">
@@ -651,46 +671,49 @@ const columns = computed<DataTableColumns<any>>(() => [
       </div>
     </div>
 
-    <!-- 严格 34px 对齐筛选栏 -->
-    <NCard bordered size="small" :content-style="{ padding: '12px 16px' }" style="flex-shrink: 0;">
-      <div class="toolbar-row">
-        <NRadioGroup
-          :value="filterStatus"
-          size="medium"
-          @update:value="(v: string) => { filterStatus = v; page = 1; load(); }"
-        >
-          <NRadioButton v-for="t in statusTabs" :key="t.v" :value="t.v" :label="t.label" />
-        </NRadioGroup>
+    <!-- 一体化表格工作区：顶部 28px 筛选条 + 内部滚动表格 + 底部分页 -->
+    <NCard bordered class="table-card-fill">
+      <div class="table-toolbar">
+        <div class="table-toolbar-left">
+          <NRadioGroup
+            :value="filterStatus"
+            size="small"
+            @update:value="(v: string) => { filterStatus = v; page = 1; load(); }"
+          >
+            <NRadioButton v-for="t in statusTabs" :key="t.v" :value="t.v" :label="t.label" />
+          </NRadioGroup>
+        </div>
 
-        <div class="toolbar-group">
+        <div class="table-toolbar-right">
           <NSelect
             :value="filterCardType"
             :options="cardTypeFilterOptions"
-            size="medium"
+            size="small"
             filterable
-            style="width: 148px;"
+            style="width: 136px;"
             @update:value="(v: string) => { filterCardType = v; page = 1; load(); }"
           />
           <NInput
             v-model:value="search"
-            size="medium"
+            size="small"
             clearable
             placeholder="搜索卡密 / 硬件码 / 备注"
-            style="width: 224px;"
+            style="width: 210px;"
             @keyup.enter="page = 1; load()"
             @clear="page = 1; load()"
           >
             <template #prefix>
-              <NIcon :size="14" class="muted"><Search /></NIcon>
+              <NIcon :size="13" class="muted"><Search /></NIcon>
             </template>
           </NInput>
-          <NButton secondary size="medium" @click="page = 1; load()">查询</NButton>
+          <NButton secondary size="small" @click="page = 1; load()">查询</NButton>
+          <NButton v-if="hasActiveFilters" quaternary size="small" @click="resetFilters">
+            <template #icon><NIcon :size="13"><RotateCcw /></NIcon></template>
+            重置
+          </NButton>
         </div>
       </div>
-    </NCard>
 
-    <!-- 撑满剩余高度的纯 Naive UI 表格卡片（内部 flex-height 滚动） -->
-    <NCard bordered class="table-card-fill">
       <NDataTable
         v-model:checked-row-keys="selected"
         class="cards-main-table"
@@ -755,11 +778,11 @@ const columns = computed<DataTableColumns<any>>(() => [
             <CopyBtn :text="detail.card_key" button-text="复制" label="已复制卡密" size="small" secondary />
           </div>
 
-          <!-- 28px 生命周期快捷操作条 -->
-          <div v-if="hasAnyBatchPerm" class="flex-row" style="flex-wrap: wrap; gap: 8px;">
+          <!-- 28px 常规调整操作条（危险操作收口至抽屉底栏，避免折行漂移） -->
+          <div v-if="canManageAdvanced || (canFreeze && detail.display_status !== 'banned' && detail.frozen_by !== 'app')" class="flex-row" style="flex-wrap: wrap; gap: 8px;">
             <NButton v-if="canManageAdvanced" size="small" secondary @click="openAdjust('time', [detail.id], detail.id)">补时/扣时</NButton>
             <NButton v-if="canManageAdvanced" size="small" secondary @click="openAdjust('points', [detail.id], detail.id)">增减点数</NButton>
-            <NButton v-if="canManageAdvanced" size="small" secondary @click="openAdjust('unbinds', [detail.id], detail.id, detail.extra_unbinds ?? 0)">额外解绑次数</NButton>
+            <NButton v-if="canManageAdvanced" size="small" secondary @click="openAdjust('unbinds', [detail.id], detail.id, detail.extra_unbinds ?? 0)">额外解绑</NButton>
             <NButton v-if="canManageAdvanced" size="small" secondary @click="openNoteModal([detail.id], detail.note || '', detail.id)">修改备注</NButton>
             <NButton
               v-if="canFreeze && detail.display_status !== 'banned' && detail.frozen_by !== 'app'"
@@ -769,18 +792,6 @@ const columns = computed<DataTableColumns<any>>(() => [
               @click="execCardAction([detail.id], detail.frozen_by ? 'unfreeze' : 'freeze', {}, detail.id)"
             >
               {{ detail.frozen_by ? '解冻' : '冻结' }}
-            </NButton>
-            <NButton
-              v-if="canBan"
-              size="small"
-              secondary
-              :type="detail.status === 'banned' ? 'success' : 'error'"
-              @click="detail.status === 'banned' ? execCardAction([detail.id], 'unban', {}, detail.id) : openBanModal([detail.id], detail.id)"
-            >
-              {{ detail.status === 'banned' ? '解封' : '封禁' }}
-            </NButton>
-            <NButton v-if="canDelete" size="small" quaternary type="error" style="margin-left: auto;" @click="execCardAction([detail.id], 'delete', {}, detail.id)">
-              删除
             </NButton>
           </div>
 
@@ -903,6 +914,31 @@ const columns = computed<DataTableColumns<any>>(() => [
             </div>
           </div>
         </div>
+
+        <template v-if="detail && (canBan || canDelete)" #footer>
+          <div class="flex-between" style="width: 100%;">
+            <NButton
+              v-if="canDelete"
+              size="small"
+              quaternary
+              type="error"
+              @click="execCardAction([detail.id], 'delete', {}, detail.id)"
+            >
+              <template #icon><NIcon :size="13"><Trash2 /></NIcon></template>
+              删除卡密
+            </NButton>
+            <span v-else />
+            <NButton
+              v-if="canBan"
+              size="small"
+              secondary
+              :type="detail.status === 'banned' ? 'success' : 'error'"
+              @click="detail.status === 'banned' ? execCardAction([detail.id], 'unban', {}, detail.id) : openBanModal([detail.id], detail.id)"
+            >
+              {{ detail.status === 'banned' ? '解除封禁' : '封禁卡密' }}
+            </NButton>
+          </div>
+        </template>
       </NDrawerContent>
     </NDrawer>
 

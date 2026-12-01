@@ -388,17 +388,17 @@ const integrityOptions = [
     </NScrollbar>
 
     <!-- 新建/编辑应用 Modal（680px） -->
-    <NModal v-model:show="editOpen" preset="card" :title="editingAppId ? `编辑应用 · ${editingAppId}` : '新建应用'" style="width: 680px;">
+    <NModal v-model:show="editOpen" preset="card" :title="editingAppId ? `编辑应用 · ${editingAppId}` : '新建应用'" style="width: 680px; max-width: 94vw;">
       <NForm label-placement="top">
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px;">
+        <div class="form-grid-2">
           <NFormItem label="应用标识 (app_id)">
             <NInput v-model:value="appForm.app_id" :disabled="!!editingAppId" placeholder="如 my-tool" class="mono" />
           </NFormItem>
           <NFormItem label="应用名称">
             <NInput v-model:value="appForm.name" placeholder="如 我的工具" />
           </NFormItem>
-          <NFormItem v-if="editingAppId" label="运行状态">
-            <NSelect v-model:value="appForm.status" :options="statusOptions" />
+          <NFormItem label="运行状态">
+            <NSelect v-model:value="appForm.status" :options="statusOptions" :disabled="!editingAppId" />
           </NFormItem>
           <NFormItem label="程序指纹校验模式">
             <NSelect v-model:value="appForm.integrity_mode" :options="integrityOptions" />
@@ -409,7 +409,7 @@ const integrityOptions = [
           <NInput v-model:value="appForm.maintenance_msg" placeholder="系统维护中，预计 30 分钟恢复" />
         </NFormItem>
 
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px;">
+        <div class="form-grid-2">
           <NFormItem label="心跳间隔（秒）">
             <NInputNumber v-model:value="appForm.heartbeat_interval" :min="5" :max="3600" style="width: 100%;" />
           </NFormItem>
@@ -476,8 +476,8 @@ const integrityOptions = [
           <div class="muted" style="font-size: 12.5px; line-height: 1.55;">
             如怀疑私钥泄露，可立即生成全新 ECDSA P-256 密钥对替换旧密钥。重置后旧版客户端将无法通过验签，需替换新公钥重新编译发布。
           </div>
-          <div class="toolbar-group">
-            <NInput v-model:value="resetPassword" type="password" show-password-on="click" placeholder="输入超级管理员密码确认" style="width: 240px;" />
+          <div class="flex-row" style="width: 100%;">
+            <NInput v-model:value="resetPassword" type="password" show-password-on="click" placeholder="输入超级管理员密码确认" style="flex: 1; min-width: 200px;" />
             <NButton type="error" secondary :loading="resettingKey" @click="resetSignKey">
               重置验签密钥
             </NButton>
@@ -502,19 +502,17 @@ const integrityOptions = [
             <NFormItem label="更新包下载地址 (http/https)">
               <NInput v-model:value="verForm.update_url" placeholder="https://..." />
             </NFormItem>
-            <div style="display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: end;">
-              <NFormItem label="更新包 MD5（可选）">
-                <NInput v-model:value="verForm.update_md5" class="mono" />
-              </NFormItem>
-              <div class="flex-row" style="margin-bottom: 24px;">
-                <NSwitch v-model:value="verForm.force_update" size="small" />
-                <span style="font-size: 13px;">强制更新</span>
-              </div>
-            </div>
-            <NFormItem label="更新日志" :show-feedback="false">
-              <NInput v-model:value="verForm.update_notes" type="textarea" :rows="2" />
+            <NFormItem label="更新包 MD5（可选）">
+              <NInput v-model:value="verForm.update_md5" placeholder="留空不校验下载包哈希" class="mono" />
             </NFormItem>
-            <div style="display: flex; justify-content: flex-end; margin-top: 12px;">
+            <NFormItem label="更新日志">
+              <NInput v-model:value="verForm.update_notes" type="textarea" :rows="2" placeholder="说明本次版本修复或新增内容" />
+            </NFormItem>
+            <div class="flex-between" style="padding-top: 4px;">
+              <div class="flex-row">
+                <NSwitch v-model:value="verForm.force_update" size="small" />
+                <span style="font-size: 13px;">强制更新（客户端需升级后方可使用）</span>
+              </div>
               <NButton type="primary" @click="publishVer">发布并设为当前版本</NButton>
             </div>
           </NForm>

@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { computed, h, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import {
@@ -288,6 +288,7 @@ const logColumns: DataTableColumns<AuditRow> = [
     title: '时间',
     key: 'created_at',
     width: 140,
+    align: 'right',
     render: (row) =>
       h('span', { class: 'mono muted', style: 'font-size:11.5px;white-space:nowrap;' }, fmtTime(row.created_at)),
   },
@@ -314,12 +315,14 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
     title: '使用中',
     key: 'active',
     width: 72,
+    align: 'right',
     render: (row) => h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, String(row.active)),
   },
   {
     title: '剩余可用',
     key: 'unused',
     width: 82,
+    align: 'right',
     render: (row) => {
       const cls = row.total > 0 && row.unused === 0 ? 'text-warning' : row.unused > 0 ? 'text-primary' : 'muted';
       return h('span', { class: `mono ${cls}`, style: 'font-size:12.5px;font-weight:600;' }, String(row.unused));
@@ -353,6 +356,7 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
     title: '总计',
     key: 'total',
     width: 64,
+    align: 'right',
     render: (row) => h('span', { class: 'mono', style: 'font-size:12.5px;font-weight:500;' }, String(row.total)),
   },
 ];
@@ -372,12 +376,16 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
         </p>
       </div>
       <div class="toolbar-group">
+        <NButton v-if="store.activeApp" secondary @click="sdkModalOpen = true">
+          <template #icon><NIcon :size="14"><Code2 /></NIcon></template>
+          SDK 接入
+        </NButton>
         <NButton secondary :loading="loading" @click="load">
-          <template #icon><NIcon :size="15"><RefreshCw /></NIcon></template>
+          <template #icon><NIcon :size="14"><RefreshCw /></NIcon></template>
           刷新
         </NButton>
         <NButton v-if="authStore.hasPerm('cards:read')" type="primary" @click="router.push('/cards')">
-          <template #icon><NIcon :size="15"><Plus /></NIcon></template>
+          <template #icon><NIcon :size="14"><Plus /></NIcon></template>
           {{ authStore.hasPerm('cards:generate') ? '管理卡密' : '查看卡密' }}
         </NButton>
       </div>
@@ -535,7 +543,10 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
 
         <NCard title="各卡种库存与消耗" bordered class="eq-card eq-card-flush">
           <template #header-extra>
-            <span class="mono muted" style="font-size: 12px;">共 {{ data.card_type_stats.length }} 个卡种</span>
+            <NButton text size="small" type="primary" @click="router.push('/card-types')">
+              管理卡种
+              <template #icon><NIcon :size="13"><ArrowRight /></NIcon></template>
+            </NButton>
           </template>
           <NDataTable
             v-if="data.card_type_stats.length > 0"
@@ -555,16 +566,9 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
             </NEmpty>
           </div>
           <template #footer>
-            <div class="flex-between">
-              <NButton v-if="store.activeApp" size="small" secondary @click="sdkModalOpen = true">
-                <template #icon><NIcon :size="14"><Code2 /></NIcon></template>
-                SDK 接入代码
-              </NButton>
-              <span v-else class="muted" style="font-size: 12px;">选择应用后可查看 SDK 接入配置</span>
-              <NButton text size="small" type="primary" @click="router.push('/card-types')">
-                管理卡种
-                <template #icon><NIcon :size="13"><ArrowRight /></NIcon></template>
-              </NButton>
+            <div class="flex-between" style="font-size: 12px;">
+              <span class="muted">共 <strong class="mono" style="color: var(--yq-ink);">{{ data.card_type_stats.length }}</strong> 个卡种规则</span>
+              <span class="mono muted">剩余可用 {{ data.totals.unused }} 张</span>
             </div>
           </template>
         </NCard>

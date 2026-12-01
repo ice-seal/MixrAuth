@@ -118,14 +118,14 @@ const captchaOptions = [
       当前账号为只读查看权限，仅具备系统设置写权限的超级管理员可修改平台配置或导出数据库备份。
     </NAlert>
 
-    <!-- 严格 50% 中轴等高双栏（与全站 4 列/2 列栅格同轴） -->
+    <!-- 严格 50% 中轴等高双栏：所有卡片操作统一收口至 #footer 右下角 -->
     <div class="grid-2-col" style="flex: 1; min-height: 0; align-items: stretch;">
       <NCard title="常规配置" bordered class="eq-card">
         <template #header-extra>
           <span class="muted" style="font-size: 12px;">全平台全局生效</span>
         </template>
 
-        <NForm label-placement="left" :label-width="136" label-align="left">
+        <NForm label-placement="top">
           <NFormItem label="品牌名称">
             <NInput v-model:value="form.brand_name" :maxlength="40" placeholder="如 MixrAuth" :disabled="!canWriteSettings" />
           </NFormItem>
@@ -135,18 +135,20 @@ const captchaOptions = [
           <NFormItem label="登录图形验证码">
             <NSelect v-model:value="form.login_captcha" :options="captchaOptions" :disabled="!canWriteSettings" />
           </NFormItem>
-          <NFormItem label="业务日志留存(天)">
-            <NInputNumber v-model:value="form.log_retention_days" :min="0" :max="3650" :disabled="!canWriteSettings" style="width: 100%;" />
-          </NFormItem>
-          <NFormItem label="审计日志留存(天)" :show-feedback="false">
-            <NInputNumber v-model:value="form.log_retention_op_days" :min="0" :max="3650" :disabled="!canWriteSettings" style="width: 100%;" />
-          </NFormItem>
+          <div class="form-grid-2">
+            <NFormItem label="业务日志留存（天）" :show-feedback="false">
+              <NInputNumber v-model:value="form.log_retention_days" :min="0" :max="3650" :disabled="!canWriteSettings" style="width: 100%;" />
+            </NFormItem>
+            <NFormItem label="审计日志留存（天）" :show-feedback="false">
+              <NInputNumber v-model:value="form.log_retention_op_days" :min="0" :max="3650" :disabled="!canWriteSettings" style="width: 100%;" />
+            </NFormItem>
+          </div>
         </NForm>
 
         <template #footer>
           <div class="flex-between">
             <span class="muted" style="font-size: 12px;">0 表示永久留存不自动清理</span>
-            <NButton v-if="canWriteSettings" type="primary" :loading="saving" @click="saveSettings">
+            <NButton v-if="canWriteSettings" type="primary" size="small" :loading="saving" @click="saveSettings">
               <template #icon><NIcon :size="14"><Save /></NIcon></template>
               保存设置
             </NButton>
@@ -157,10 +159,7 @@ const captchaOptions = [
       <div class="flex-col" style="height: 100%; gap: 14px; min-width: 0;">
         <NCard v-if="canWriteSettings" title="数据库快照热备" bordered class="eq-card" style="height: auto;">
           <template #header-extra>
-            <NButton size="small" secondary :loading="backingUp" @click="downloadBackup">
-              <template #icon><NIcon :size="14"><Download /></NIcon></template>
-              下载 .db 快照
-            </NButton>
+            <span class="mono muted" style="font-size: 12px;">SQLite WAL</span>
           </template>
           <p class="text-secondary" style="margin: 0; font-size: 13px; line-height: 1.65;">
             导出包含全部应用、独立 ECDSA 签名密钥、卡密、代理账本与系统设置的单文件 SQLite 完整热备快照，过程不阻塞线上验签与心跳读写。
@@ -168,26 +167,39 @@ const captchaOptions = [
           <p class="muted" style="margin: 8px 0 0; font-size: 12px; line-height: 1.55;">
             提示：云端静态资源文件的二进制实体存储在服务端 <code class="mono">data/blobs/</code> 目录，整站迁移时请连同该目录一起备份。
           </p>
+          <template #footer>
+            <div class="flex-between">
+              <span class="muted" style="font-size: 12px;">热备导出不影响客户端在线校验</span>
+              <NButton size="small" secondary :loading="backingUp" @click="downloadBackup">
+                <template #icon><NIcon :size="14"><Download /></NIcon></template>
+                下载 .db 快照
+              </NButton>
+            </div>
+          </template>
         </NCard>
 
         <NCard title="个人账号与密码安全" bordered class="eq-card" style="flex: 1;">
-          <div class="flex-col" style="gap: 12px;">
-            <div class="soft-panel flex-row" style="gap: 10px; padding: 12px 14px;">
-              <NIcon :size="18" class="text-primary"><ShieldCheck /></NIcon>
-              <div style="font-size: 13px; line-height: 1.6;">
-                <div>当前登录账号：<strong class="mono">{{ authStore.userInfo?.username }}</strong>（{{ authStore.roleLabel }}）</div>
-                <div class="muted" style="font-size: 12px;">
-                  个人资料查看、登录密码修改与会话安全管理已统一收口至「账号与安全」中心。
-                </div>
+          <template #header-extra>
+            <NTag size="small" :bordered="false" type="primary">{{ authStore.roleLabel }}</NTag>
+          </template>
+          <div class="soft-panel flex-row" style="gap: 10px; padding: 12px 14px;">
+            <NIcon :size="18" class="text-primary"><ShieldCheck /></NIcon>
+            <div style="font-size: 13px; line-height: 1.6;">
+              <div>当前登录账号：<strong class="mono">{{ authStore.userInfo?.username }}</strong></div>
+              <div class="muted" style="font-size: 12px;">
+                个人资料查看、登录密码修改与会话安全管理已统一收口至「账号与安全」中心。
               </div>
             </div>
-            <div>
-              <NButton secondary type="primary" @click="router.push('/user-center')">
-                前往账号与安全修改密码
+          </div>
+          <template #footer>
+            <div class="flex-between">
+              <span class="muted" style="font-size: 12px;">修改密码后将自动退出并重新验证</span>
+              <NButton size="small" secondary type="primary" @click="router.push('/user-center')">
+                前往账号与安全
                 <template #icon><NIcon :size="14"><ArrowRight /></NIcon></template>
               </NButton>
             </div>
-          </div>
+          </template>
         </NCard>
       </div>
     </div>

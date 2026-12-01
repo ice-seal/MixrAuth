@@ -299,6 +299,7 @@ const usesColumns = computed<DataTableColumns<HwidUseItem>>(() => {
       title: '操作',
       key: 'actions',
       width: 88,
+      align: 'right',
       fixed: 'right',
       render: (row) =>
         canWriteCardTypes.value
@@ -337,12 +338,14 @@ const columns = computed<DataTableColumns<any>>(() => [
     title: '有效时长',
     key: 'duration_seconds',
     width: 84,
+    align: 'right',
     render: (ct) => h('span', { class: 'mono', style: 'font-size:12.5px;' }, fmtDuration(ct.duration_seconds)),
   },
   {
     title: '附带点数',
     key: 'points',
     width: 84,
+    align: 'right',
     render: (ct) =>
       ct.points > 0
         ? h('span', { class: 'mono text-primary', style: 'font-size:12.5px;' }, `${ct.points} 点`)
@@ -352,12 +355,14 @@ const columns = computed<DataTableColumns<any>>(() => [
     title: '代理基准价',
     key: 'price',
     width: 98,
+    align: 'right',
     render: (ct) => h('span', { class: 'mono', style: 'font-size:13px;' }, fmtYuan(ct.price)),
   },
   {
     title: '设备上限',
     key: 'max_devices',
     width: 84,
+    align: 'right',
     render: (ct) => h('span', { class: 'mono text-secondary' }, `${ct.max_devices} 台`),
   },
   {
@@ -444,6 +449,7 @@ const columns = computed<DataTableColumns<any>>(() => [
     title: '操作',
     key: 'actions',
     width: 152,
+    align: 'right',
     fixed: 'right',
     render: (ct) =>
       h('div', { style: 'display:inline-flex;align-items:center;gap:10px;white-space:nowrap;' }, [
@@ -512,9 +518,10 @@ const columns = computed<DataTableColumns<any>>(() => [
           <NSwitch v-model:value="form.is_permanent" />
         </div>
 
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px;">
-          <NFormItem v-if="!form.is_permanent" label="有效时长（小时，720=30天）">
-            <NInputNumber v-model:value="form.duration_hours" :min="0.1" style="width: 100%;" />
+        <div class="form-grid-2">
+          <NFormItem :label="form.is_permanent ? '有效时长（永久卡不计时）' : '有效时长（小时，720=30天）'">
+            <NInput v-if="form.is_permanent" value="永久有效" disabled />
+            <NInputNumber v-else v-model:value="form.duration_hours" :min="0.1" style="width: 100%;" />
           </NFormItem>
           <NFormItem label="附带点数（0 表示非点卡）">
             <NInputNumber v-model:value="form.points" :min="0" style="width: 100%;" />
@@ -585,15 +592,16 @@ const columns = computed<DataTableColumns<any>>(() => [
           <div class="toolbar-group" style="flex: 1; min-width: 240px;">
             <NInput
               v-model:value="usesQuery"
+              size="small"
               placeholder="搜索机器码 HWID 或卡密"
               clearable
-              style="max-width: 280px;"
+              style="width: 260px;"
               @keyup.enter="() => { usesPage = 1; loadHwidUses(); }"
               @clear="() => { usesPage = 1; loadHwidUses(); }"
             >
-              <template #prefix><NIcon :size="14"><Search /></NIcon></template>
+              <template #prefix><NIcon :size="13" class="muted"><Search /></NIcon></template>
             </NInput>
-            <NButton secondary @click="() => { usesPage = 1; loadHwidUses(); }">查询</NButton>
+            <NButton size="small" secondary @click="() => { usesPage = 1; loadHwidUses(); }">查询</NButton>
           </div>
           <NPopconfirm v-if="canWriteCardTypes && usesTotal > 0" @positive-click="() => resetHwidUse()">
             <template #trigger>

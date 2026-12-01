@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { DataTableColumns, TabsInst, TreeOption } from 'naive-ui'
 import {
+  ChevronDown,
   ChevronsUpDown,
   Download,
   Network,
@@ -82,6 +83,11 @@ const expandedKeys = ref<Array<string | number>>(isAdmin.value ? ['root'] : ['se
 const detailTab = ref<'cards' | 'ledger'>('cards')
 const detailTabsRef = ref<TabsInst | null>(null)
 const cardsPanelRef = ref<InstanceType<typeof AgentCardsPanel> | null>(null)
+const cardScope = ref<'mine' | 'subtree'>('mine')
+const exportOptions = [
+  { label: '导出 CSV 表格（含明细）', key: 'csv' },
+  { label: '导出 TXT 文本（每行一张）', key: 'txt' },
+]
 
 // 授权可用卡种池（管理员为全站支持代理的卡种；代理为本人已授权的卡种）
 const allCardTypes = ref<Array<{ id: number, app_id: string, app_name?: string, name: string, price: number }>>([])
@@ -202,6 +208,7 @@ function toggleExpandAll() {
 
 function selectNode(key: TreeKey) {
   selectedKey.value = key
+  cardScope.value = 'mine'
   if (typeof key === 'number') {
     const ag = agentMap.value.get(key)
     if (ag) {
@@ -750,6 +757,7 @@ const ledgerColumns = computed<DataTableColumns<any>>(() => [
     title: '变动金额',
     key: 'delta',
     width: 110,
+    align: 'right',
     render: l =>
       h(
         'span',
@@ -761,6 +769,7 @@ const ledgerColumns = computed<DataTableColumns<any>>(() => [
     title: '变动后余额',
     key: 'balance_after',
     width: 110,
+    align: 'right',
     render: l => h('span', { class: 'mono', style: 'font-size:12px;' }, fmtYuan(l.balance_after)),
   },
   {
@@ -771,6 +780,10 @@ const ledgerColumns = computed<DataTableColumns<any>>(() => [
     render: l => h('span', { class: 'text-secondary', style: 'font-size:12px;' }, l.note || '—'),
   },
 ])
+
+const showCardScopeToggle = computed(
+  () => !isAdminDirectSelected.value && Boolean(activePanelHasSub.value) && (isAgent.value || activePanelAgentId.value !== undefined),
+)
 
 function exportCurrentCards(format: 'csv' | 'txt') {
   cardsPanelRef.value?.exportCards(format)
@@ -1020,14 +1033,23 @@ function exportCurrentCards(format: 'csv' | 'txt') {
             </div>
 
             <div v-if="!isAdmin || isAdminDirectSelected || detailTab === 'cards'" class="aw-profile-actions">
-              <n-button size="small" secondary @click="exportCurrentCards('csv')">
-                <template #icon><n-icon :size="13"><Download /></n-icon></template>
-                导出 CSV
-              </n-button>
-              <n-button size="small" secondary @click="exportCurrentCards('txt')">
-                <template #icon><n-icon :size="13"><Download /></n-icon></template>
-                导出 TXT
-              </n-button>
+              <n-radio-group
+                v-if="showCardScopeToggle"
+                v-model:value="cardScope"
+                size="small"
+              >
+                <n-radio-button value="mine">仅本人</n-radio-button>
+                <n-radio-button value="subtree">含下级</n-radio-button>
+              </n-radio-group>
+              <n-dropdown trigger="click" :options="exportOptions" @select="(key: 'csv' | 'txt') => exportCurrentCards(key)">
+                <n-button size="small" secondary>
+                  <template #icon><n-icon :size="13"><Download /></n-icon></template>
+                  <span class="flex-row" style="gap: 4px;">
+                    导出
+                    <n-icon :size="12"><ChevronDown /></n-icon>
+                  </span>
+                </n-button>
+              </n-dropdown>
             </div>
           </div>
 
@@ -1035,6 +1057,8 @@ function exportCurrentCards(format: 'csv' | 'txt') {
           <AgentCardsPanel
             v-show="!isAdmin || isAdminDirectSelected || detailTab === 'cards'"
             ref="cardsPanelRef"
+            v-model:scope="cardScope"
+            hide-scope-toggle
             :admin-only="isAdminDirectSelected"
             :agent-id="activePanelAgentId"
             :agent-name="activePanelAgentName"

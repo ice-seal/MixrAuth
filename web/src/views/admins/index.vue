@@ -141,6 +141,7 @@ const columns = computed<DataTableColumns<any>>(() => [
     title: '操作',
     key: 'actions',
     width: 128,
+    align: 'right',
     fixed: 'right',
     render: (a) =>
       a.id !== authStore.userInfo?.id

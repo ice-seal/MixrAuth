@@ -201,6 +201,15 @@ async function copyActivePubKey() {
               </template>
               复制当前应用 ECDSA P-256 公钥
             </n-tooltip>
+            <n-tag
+              v-if="appStore.activeApp?.heartbeat_interval"
+              size="small"
+              type="success"
+              :bordered="false"
+              class="mono yq-hb-tag"
+            >
+              心跳 {{ appStore.activeApp.heartbeat_interval }}s
+            </n-tag>
           </template>
         </div>
       </template>
@@ -226,17 +235,6 @@ async function copyActivePubKey() {
         </template>
 
         <template v-else>
-          <!-- 管理员在应用工作区展示实时心跳周期 -->
-          <n-tag
-            v-if="showAppSelector && appStore.activeApp?.heartbeat_interval"
-            size="small"
-            type="success"
-            :bordered="false"
-            class="mono"
-          >
-            心跳 {{ appStore.activeApp.heartbeat_interval }}s
-          </n-tag>
-
           <!-- 代理实时余额快捷胶囊 -->
           <n-tag
             v-if="authStore.isAgent && authStore.userInfo?.agent_profile"
@@ -389,9 +387,13 @@ async function copyActivePubKey() {
   height: 100%;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   padding-left: 20px;
   min-width: 0;
+}
+
+.yq-hb-tag {
+  flex-shrink: 0;
 }
 
 .yq-nav-right {

@@ -161,6 +161,7 @@ const columns = computed<DataTableColumns<any>>(() => [
     title: '操作',
     key: 'actions',
     width: 84,
+    align: 'right',
     fixed: 'right',
     render: s =>
       canKick.value
@@ -187,18 +188,6 @@ const columns = computed<DataTableColumns<any>>(() => [
         </p>
       </div>
       <div class="toolbar-group">
-        <n-input
-          v-model:value="search"
-          clearable
-          placeholder="搜索卡密 / 设备码 / IP"
-          style="width: 230px;"
-          @keyup.enter="page = 1; load()"
-          @clear="page = 1; load()"
-        >
-          <template #prefix>
-            <n-icon :size="14" class="muted"><Search /></n-icon>
-          </template>
-        </n-input>
         <n-button secondary :loading="loading" @click="load">
           <template #icon>
             <n-icon :size="14"><RefreshCw /></n-icon>
@@ -260,6 +249,26 @@ const columns = computed<DataTableColumns<any>>(() => [
     </div>
 
     <n-card bordered class="table-card-fill">
+      <div class="table-toolbar">
+        <div class="table-toolbar-left">
+          <n-input
+            v-model:value="search"
+            size="small"
+            clearable
+            placeholder="搜索卡密 / 设备码 / IP"
+            style="width: 240px;"
+            @keyup.enter="page = 1; load()"
+            @clear="page = 1; load()"
+          >
+            <template #prefix>
+              <n-icon :size="13" class="muted"><Search /></n-icon>
+            </template>
+          </n-input>
+          <n-button size="small" secondary @click="page = 1; load()">查询</n-button>
+          <n-button v-if="search.trim()" size="small" quaternary @click="search = ''; page = 1; load()">重置</n-button>
+        </div>
+        <span class="mono muted" style="font-size: 12px;">共 {{ total }} 个在线会话</span>
+      </div>
       <n-data-table
         :columns="columns"
         :data="items"

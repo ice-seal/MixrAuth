@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import {
@@ -211,19 +211,21 @@ async function quickMake() {
               </NFormItem>
 
               <NFormItem label="制卡数量（1~200）">
-                <div class="toolbar-group" style="width: 100%;">
-                  <NInputNumber v-model:value="quickForm.count" :min="1" :max="200" style="width: 112px;" />
-                  <NButton
-                    v-for="q in [5, 10, 20, 50]"
-                    :key="q"
-                    size="medium"
-                    :type="quickForm.count === q ? 'primary' : 'default'"
-                    :secondary="quickForm.count !== q"
-                    class="mono"
-                    @click="quickForm.count = q"
-                  >
-                    {{ q }}
-                  </NButton>
+                <div class="qty-preset-row">
+                  <NInputNumber v-model:value="quickForm.count" :min="1" :max="200" style="width: 116px; flex-shrink: 0;" />
+                  <div class="qty-preset-btns">
+                    <NButton
+                      v-for="q in [5, 10, 20, 50]"
+                      :key="q"
+                      size="medium"
+                      :type="quickForm.count === q ? 'primary' : 'default'"
+                      :secondary="quickForm.count !== q"
+                      class="mono"
+                      @click="quickForm.count = q"
+                    >
+                      {{ q }}
+                    </NButton>
+                  </div>
                 </div>
               </NFormItem>
 

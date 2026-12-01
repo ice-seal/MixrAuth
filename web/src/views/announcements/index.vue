@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { DataTableColumns } from 'naive-ui'
-import { Megaphone, Plus, Search } from 'lucide-vue-next'
+import { Megaphone, Plus, RotateCcw, Search } from 'lucide-vue-next'
 import { NButton, NPopconfirm, NSwitch, NTag } from 'naive-ui'
 import { fmtTime } from '@/lib/format'
 import { consoleApi } from '@/service'
@@ -49,6 +49,18 @@ const activeTab = ref<AnnScope>(canReadClient.value ? 'client' : 'agent')
 const filterAppId = ref<string>('__all__')
 const filterStatus = ref<StatusFilter>('all')
 const keyword = ref('')
+
+const hasFilters = computed(() =>
+  (activeTab.value === 'client' && filterAppId.value !== '__all__')
+  || filterStatus.value !== 'all'
+  || Boolean(keyword.value.trim()),
+)
+
+function resetFilters() {
+  filterAppId.value = '__all__'
+  filterStatus.value = 'all'
+  keyword.value = ''
+}
 
 const clientList = ref<ClientAnnouncement[]>([])
 const agentList = ref<AgentNotice[]>([])
@@ -409,6 +421,7 @@ function buildColumns(scope: AnnScope): DataTableColumns<any> {
       title: '排序',
       key: 'sort',
       width: 68,
+      align: 'right',
       render: r => h('span', { class: 'mono text-secondary', style: 'font-size: 12.5px;' }, String(r.sort ?? 0)),
     },
     {
@@ -427,6 +440,7 @@ function buildColumns(scope: AnnScope): DataTableColumns<any> {
       title: '操作',
       key: 'actions',
       width: 112,
+      align: 'right',
       fixed: 'right',
       render: r =>
         canWrite
@@ -468,8 +482,8 @@ const agentColumns = computed(() => buildColumns('agent'))
     </div>
 
     <n-card bordered class="table-card-fill">
-      <div class="ann-bar">
-        <n-tabs v-model:value="activeTab" type="line" size="small" class="ann-tabs">
+      <div class="table-toolbar has-tabs">
+        <n-tabs v-model:value="activeTab" type="line" size="small" class="table-toolbar-tabs">
           <n-tab v-if="canReadClient" name="client">
             客户端公告
             <span class="mono muted" style="font-size: 12px; margin-left: 6px;">{{ clientList.length }}</span>
@@ -480,19 +494,19 @@ const agentColumns = computed(() => buildColumns('agent'))
           </n-tab>
         </n-tabs>
 
-        <div class="ann-filters">
+        <div class="table-toolbar-right">
           <n-select
             v-if="activeTab === 'client'"
             v-model:value="filterAppId"
             :options="appFilterOptions"
             size="small"
-            style="width: 184px;"
+            style="width: 176px;"
           />
           <n-select
             v-model:value="filterStatus"
             :options="statusOptions"
             size="small"
-            style="width: 112px;"
+            style="width: 108px;"
           />
           <n-input
             v-model:value="keyword"
@@ -505,6 +519,10 @@ const agentColumns = computed(() => buildColumns('agent'))
               <n-icon :size="13" class="muted"><Search /></n-icon>
             </template>
           </n-input>
+          <n-button v-if="hasFilters" size="small" quaternary @click="resetFilters">
+            <template #icon><n-icon :size="13"><RotateCcw /></n-icon></template>
+            重置
+          </n-button>
         </div>
       </div>
 
@@ -627,33 +645,3 @@ const agentColumns = computed(() => buildColumns('agent'))
     </n-modal>
   </div>
 </template>
-
-<style scoped>
-.ann-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 0 18px;
-  min-height: 48px;
-  border-bottom: 1px solid var(--yq-divider);
-  flex-shrink: 0;
-}
-
-.ann-tabs :deep(.n-tabs-nav) {
-  margin-bottom: -1px;
-}
-
-.ann-tabs :deep(.n-tabs-nav--line-type .n-tabs-nav-scroll-content) {
-  border-bottom: none !important;
-}
-
-.ann-filters {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 6px 0;
-}
-</style>

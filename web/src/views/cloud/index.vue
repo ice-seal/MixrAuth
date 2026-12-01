@@ -18,7 +18,7 @@ import {
   NTooltip,
   type DataTableColumns,
 } from 'naive-ui';
-import { Plus, Upload } from 'lucide-vue-next';
+import { Plus, Upload, Search, FileUp } from 'lucide-vue-next';
 import { consoleApi } from '@/service';
 import { fmtBytes, fmtTime } from '@/lib/format';
 import { useAppStore, useAuthStore } from '@/store';
@@ -31,6 +31,12 @@ const authStore = useAuthStore();
 const canWriteCloud = computed(() => authStore.hasPerm('cloud:write'));
 const canWriteFunctions = computed(() => authStore.hasPerm('functions:write'));
 const tab = ref<'vars' | 'functions' | 'resources'>('vars');
+const keyword = ref('');
+const resFileSize = ref(0);
+
+watch(tab, () => {
+  keyword.value = '';
+});
 
 // 1. 远程变量
 const vars = ref<any[]>([]);
@@ -185,6 +191,7 @@ async function loadResources() {
 
 function openResModal() {
   Object.assign(resForm, { name: '', filename: '', content_type: '', data_base64: '', remark: '', enabled: true, trial_visible: false });
+  resFileSize.value = 0;
   if (resFileInput.value) resFileInput.value.value = '';
   resModal.value = true;
 }
@@ -193,6 +200,7 @@ function onPickFile(e: Event) {
   const file = (e.target as HTMLInputElement).files?.[0];
   if (!file) return;
   resForm.filename = file.name;
+  resFileSize.value = file.size;
   if (!resForm.name) resForm.name = file.name.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 64);
   resForm.content_type = file.type || 'application/octet-stream';
   const reader = new FileReader();
@@ -256,6 +264,24 @@ async function loadAll() {
 watch(() => store.activeAppId, loadAll);
 onMounted(loadAll);
 
+const filteredVars = computed(() => {
+  const kw = keyword.value.trim().toLowerCase();
+  if (!kw) return vars.value;
+  return vars.value.filter((v) => `${v.key} ${v.value} ${v.remark || ''}`.toLowerCase().includes(kw));
+});
+
+const filteredFuncs = computed(() => {
+  const kw = keyword.value.trim().toLowerCase();
+  if (!kw) return funcs.value;
+  return funcs.value.filter((f) => `${f.name} ${f.remark || ''}`.toLowerCase().includes(kw));
+});
+
+const filteredResources = computed(() => {
+  const kw = keyword.value.trim().toLowerCase();
+  if (!kw) return resources.value;
+  return resources.value.filter((r) => `${r.name} ${r.filename || ''} ${r.remark || ''} ${r.md5 || ''}`.toLowerCase().includes(kw));
+});
+
 const varColumns = computed<DataTableColumns<any>>(() => [
   {
     title: '键名',
@@ -297,6 +323,7 @@ const varColumns = computed<DataTableColumns<any>>(() => [
     title: '操作',
     key: 'actions',
     width: 112,
+    align: 'right',
     fixed: 'right',
     render: (v) =>
       canWriteCloud.value
@@ -326,6 +353,7 @@ const fnColumns = computed<DataTableColumns<any>>(() => [
     title: '单次扣点',
     key: 'cost',
     width: 88,
+    align: 'right',
     render: (f) =>
       f.cost > 0
         ? h('span', { class: 'mono text-primary', style: 'font-size:12.5px;' }, `${f.cost} 点`)
@@ -335,6 +363,7 @@ const fnColumns = computed<DataTableColumns<any>>(() => [
     title: '单卡日限',
     key: 'daily_limit',
     width: 88,
+    align: 'right',
     render: (f) =>
       f.daily_limit > 0
         ? h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, `${f.daily_limit} 次`)
@@ -344,12 +373,14 @@ const fnColumns = computed<DataTableColumns<any>>(() => [
     title: '超时上限',
     key: 'timeout_ms',
     width: 88,
+    align: 'right',
     render: (f) => h('span', { class: 'mono text-secondary', style: 'font-size:12px;' }, `${f.timeout_ms ?? 1000}ms`),
   },
   {
     title: '累计调用',
     key: 'call_count',
     width: 88,
+    align: 'right',
     render: (f) => h('span', { class: 'mono text-secondary' }, String(f.call_count)),
   },
   {
@@ -376,6 +407,7 @@ const fnColumns = computed<DataTableColumns<any>>(() => [
     title: '操作',
     key: 'actions',
     width: 146,
+    align: 'right',
     fixed: 'right',
     render: (f) =>
       canWriteFunctions.value
@@ -405,6 +437,7 @@ const resColumns = computed<DataTableColumns<any>>(() => [
     title: '大小',
     key: 'size',
     width: 88,
+    align: 'right',
     render: (r) => h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, fmtBytes(r.size)),
   },
   {
@@ -440,6 +473,7 @@ const resColumns = computed<DataTableColumns<any>>(() => [
     title: '操作',
     key: 'actions',
     width: 210,
+    align: 'right',
     fixed: 'right',
     render: (r) =>
       canWriteCloud.value
@@ -500,22 +534,41 @@ const resColumns = computed<DataTableColumns<any>>(() => [
       </div>
     </div>
 
-    <NTabs v-model:value="tab" type="line" style="flex-shrink: 0;">
-      <NTab name="vars">远程变量 ({{ vars.length }})</NTab>
-      <NTab name="functions">云函数 ({{ funcs.length }})</NTab>
-      <NTab name="resources">资源文件 ({{ resources.length }})</NTab>
-    </NTabs>
+    <NCard bordered class="table-card-fill">
+      <div class="table-toolbar has-tabs">
+        <NTabs v-model:value="tab" type="line" size="small" class="table-toolbar-tabs">
+          <NTab name="vars">
+            远程变量
+            <span class="mono muted" style="font-size: 12px; margin-left: 6px;">{{ vars.length }}</span>
+          </NTab>
+          <NTab name="functions">
+            云函数
+            <span class="mono muted" style="font-size: 12px; margin-left: 6px;">{{ funcs.length }}</span>
+          </NTab>
+          <NTab name="resources">
+            资源文件
+            <span class="mono muted" style="font-size: 12px; margin-left: 6px;">{{ resources.length }}</span>
+          </NTab>
+        </NTabs>
 
-    <NCard v-if="tab === 'vars'" bordered class="table-card-fill">
-      <NDataTable :columns="varColumns" :data="vars" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="960" flex-height />
-    </NCard>
+        <div class="table-toolbar-right">
+          <NInput
+            v-model:value="keyword"
+            size="small"
+            clearable
+            :placeholder="tab === 'vars' ? '搜索键名 / 变量值 / 备注' : tab === 'functions' ? '搜索函数名 / 说明' : '搜索资源标识 / 文件名 / 备注'"
+            style="width: 224px;"
+          >
+            <template #prefix>
+              <NIcon :size="13" class="muted"><Search /></NIcon>
+            </template>
+          </NInput>
+        </div>
+      </div>
 
-    <NCard v-else-if="tab === 'functions'" bordered class="table-card-fill">
-      <NDataTable :columns="fnColumns" :data="funcs" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="980" flex-height />
-    </NCard>
-
-    <NCard v-else bordered class="table-card-fill">
-      <NDataTable :columns="resColumns" :data="resources" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="1120" flex-height />
+      <NDataTable v-if="tab === 'vars'" :columns="varColumns" :data="filteredVars" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="960" flex-height />
+      <NDataTable v-else-if="tab === 'functions'" :columns="fnColumns" :data="filteredFuncs" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="980" flex-height />
+      <NDataTable v-else :columns="resColumns" :data="filteredResources" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="1120" flex-height />
     </NCard>
 
     <!-- 变量 Modal（520px） -->
@@ -569,7 +622,23 @@ const resColumns = computed<DataTableColumns<any>>(() => [
     <NModal v-model:show="resModal" preset="card" title="上传资源文件" style="width: 520px;">
       <NForm label-placement="top">
         <NFormItem label="选择本地文件">
-          <input ref="resFileInput" type="file" style="font-size: 13px;" @change="onPickFile" />
+          <input ref="resFileInput" type="file" style="display: none;" @change="onPickFile" />
+          <div class="soft-panel flex-between" style="width: 100%; padding: 10px 12px;">
+            <div class="flex-row" style="min-width: 0; gap: 8px;">
+              <NIcon :size="16" class="text-primary"><FileUp /></NIcon>
+              <div style="min-width: 0;">
+                <div class="truncate" style="font-size: 13px; font-weight: 500;">
+                  {{ resForm.filename || '未选择文件' }}
+                </div>
+                <div class="mono muted" style="font-size: 11.5px;">
+                  {{ resFileSize > 0 ? fmtBytes(resFileSize) : '点击右侧按钮选择要上传的本地文件' }}
+                </div>
+              </div>
+            </div>
+            <NButton size="small" secondary @click="resFileInput?.click()">
+              {{ resForm.filename ? '重新选择' : '选择文件' }}
+            </NButton>
+          </div>
         </NFormItem>
         <NFormItem label="资源标识（SDK 按此名下载）">
           <NInput v-model:value="resForm.name" :maxlength="64" placeholder="如 plugin.dll" class="mono" />
