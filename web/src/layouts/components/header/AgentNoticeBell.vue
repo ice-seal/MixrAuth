@@ -103,6 +103,20 @@ function acknowledgePopups() {
   popupOpen.value = false
 }
 
+function syncReadIdsFromStorage() {
+  if (!authStore.isAgent)
+    return
+  readIds.value = loadIdSet('read_notices')
+}
+
+onMounted(() => {
+  window.addEventListener('mixrauth:notices-read', syncReadIdsFromStorage)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('mixrauth:notices-read', syncReadIdsFromStorage)
+})
+
 watch(
   () => [authStore.isAgent, authStore.userInfo?.id] as const,
   () => {

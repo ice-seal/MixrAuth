@@ -6,7 +6,7 @@
  */
 import { all, one, run, transaction } from '../../db/index.js';
 import type { CloudFunctionRow } from '../../db/types.js';
-import { addLog, getVars } from '../../core/audit.js';
+import { addLog, addLogSurviving, getVars } from '../../core/audit.js';
 import { localDayIndex } from '../../core/card-state.js';
 import { ApiError, E } from '../../errors.js';
 import { runInWorkerPool } from '../../worker/function-pool.js';
@@ -108,6 +108,12 @@ export async function callFunction(
         day,
       );
       if ((existing?.n ?? 0) >= fn.daily_limit) {
+        addLogSurviving('func_limit', {
+          appId: session.appId,
+          cardKey: session.cardKey,
+          ip: session.ip,
+          detail: { name, daily_limit: fn.daily_limit, hwid: session.hwid },
+        });
         throw new ApiError(E.FUNC_LIMIT);
       }
       run(
@@ -175,13 +181,16 @@ export async function callFunction(
       }
     });
     const msg = err instanceof Error ? err.message : String(err);
-    run('UPDATE cloud_functions SET last_error = ?, last_called_at = ? WHERE id = ?', msg.slice(0, 300), Date.now(), fn.id);
-    addLog('func_error', {
-      appId: session.appId,
-      cardKey: session.cardKey,
-      ip: session.ip,
-      detail: { name, error: msg.slice(0, 200) },
-    });
+    const isTransientQueueErr = err instanceof ApiError && err.code === E.RATE_LIMIT;
+    if (!isTransientQueueErr) {
+      run('UPDATE cloud_functions SET last_error = ?, last_called_at = ? WHERE id = ?', msg.slice(0, 300), Date.now(), fn.id);
+      addLog('func_error', {
+        appId: session.appId,
+        cardKey: session.cardKey,
+        ip: session.ip,
+        detail: { name, error: msg.slice(0, 200) },
+      });
+    }
     throw err;
   }
 }

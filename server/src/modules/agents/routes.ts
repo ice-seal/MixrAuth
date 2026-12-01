@@ -111,14 +111,14 @@ export function registerAgentRoutes(app: FastifyInstance): void {
   app.post('/console/api/agents', { preHandler: requireConsole('agents:manage') }, async (req, reply) => {
     const body = parseOr400(createAgentSchema, req.body);
     const byParent = req.principal!.kind === 'agent' ? req.principal!.agent! : undefined;
-    return ok(reply, createAgent(body, opOf(req), req.ip, byParent));
+    return ok(reply, await createAgent(body, opOf(req), req.ip, byParent));
   });
 
   app.put('/console/api/agents/:id', { preHandler: requireConsole('agents:manage') }, async (req, reply) => {
     const id = idParam((req.params as { id: string }).id, '代理 ID');
     const body = parseOr400(updateAgentSchema, req.body);
     const byParent = req.principal!.kind === 'agent' ? req.principal!.agent! : undefined;
-    return ok(reply, updateAgent(id, body, opOf(req), req.ip, byParent));
+    return ok(reply, await updateAgent(id, body, opOf(req), req.ip, byParent));
   });
 
   app.delete('/console/api/agents/:id', { preHandler: requireConsole('agents:delete') }, async (req, reply) => {

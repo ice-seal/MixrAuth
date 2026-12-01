@@ -114,6 +114,7 @@ export async function buildApp(opts?: { logger?: boolean }): Promise<FastifyInst
     });
     app.setNotFoundHandler((req, reply) => {
       if (
+        (req.method !== 'GET' && req.method !== 'HEAD') ||
         req.url.startsWith('/api/') ||
         req.url.startsWith('/console/api/') ||
         req.url.startsWith('/install/api/') ||

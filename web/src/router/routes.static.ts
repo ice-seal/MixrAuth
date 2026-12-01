@@ -177,7 +177,7 @@ export const staticRoutes: AppRoute.RowRoute[] = [
     pid: null,
     name: 'userCenter',
     path: '/user-center',
-    title: '账号安全',
+    title: '账号与安全',
     group: 'channel',
     requiresAuth: true,
     icon: 'lucide:user',

@@ -34,21 +34,25 @@ function readRawMap(): Map<string, string> {
   return m;
 }
 
-export function getSystemSettings(): SystemSettings {
-  if (cache) return cache;
+function buildSystemSettings(): SystemSettings {
   const m = readRawMap();
   const cap = m.get('login_captcha');
   const login_captcha: CaptchaMode = cap === 'off' || cap === 'always' || cap === 'auto' ? cap : DEFAULTS.login_captcha;
   const days = Number(m.get('log_retention_days'));
   const opDays = Number(m.get('log_retention_op_days'));
   const brand = (m.get('brand_name') ?? '').trim();
-  cache = {
+  return {
     brand_name: brand || DEFAULTS.brand_name,
     site_url: m.get('site_url') ?? DEFAULTS.site_url,
     login_captcha,
     log_retention_days: Number.isFinite(days) && days >= 0 ? Math.floor(days) : DEFAULTS.log_retention_days,
     log_retention_op_days: Number.isFinite(opDays) && opDays >= 0 ? Math.floor(opDays) : DEFAULTS.log_retention_op_days,
   };
+}
+
+export function getSystemSettings(): SystemSettings {
+  if (cache) return cache;
+  cache = buildSystemSettings();
   return cache;
 }
 
@@ -71,8 +75,9 @@ export function updateSystemSettings(patch: Partial<SystemSettings>): SystemSett
     if (patch.log_retention_days !== undefined) upsert('log_retention_days', String(Math.max(0, Math.floor(patch.log_retention_days))));
     if (patch.log_retention_op_days !== undefined) upsert('log_retention_op_days', String(Math.max(0, Math.floor(patch.log_retention_op_days))));
   });
+  // 仅失效缓存而不立即写入 cache，防止处于外层事务回滚时污染内存缓存
   cache = null;
-  return getSystemSettings();
+  return buildSystemSettings();
 }
 
 /** 管理员/代理 JWT 签名密钥：统一自动生成并持久化在 SQLite settings 表中，备份单库即完整保留 */

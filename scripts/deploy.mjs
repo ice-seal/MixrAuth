@@ -11,7 +11,7 @@
  * - 升级会改数据库结构，旧版本程序打不开新库。远端脚本会先把数据目录整个备份到 /root 下，回退靠它。
  * - 加 --build 会先在本机重新构建服务端和前端；不加就用现成的 dist（请确认它是最新的）。
  * - 加 --dry-run 只打印要传哪些文件、远端要执行什么，不连接服务器。
- * - 需要本机有 ssh 和 tar（Windows 10 及以上自带，装了 Git 也有）。
+ * - 仅需本机安装 OpenSSH 客户端（ssh）；压缩包使用内置纯 JS tar.gz 生成器，不依赖系统 tar。
  *
  * 首次部署不是这个脚本的事，见 docs/DEPLOY.md。
  */
@@ -64,7 +64,7 @@ for (const [k, v] of [
 if (build) {
   for (const dir of ['server', 'web']) {
     console.log(`\n== 构建 ${dir}`);
-    const r = spawnSync('npm', ['run', 'build'], { cwd: path.join(ROOT, dir), stdio: 'inherit', shell: true });
+    const r = spawnSync('npm', ['run', 'build'], { cwd: path.join(ROOT, dir), stdio: 'inherit', shell: process.platform === 'win32' });
     if (r.status !== 0) die(`${dir} 构建失败`);
   }
 }

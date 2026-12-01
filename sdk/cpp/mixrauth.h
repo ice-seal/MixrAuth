@@ -63,7 +63,7 @@ typedef enum MixrCode {
   MIXRAUTH_ERR_JSON           = -2,   /* 服务端返回了非法的 JSON 数据 */
   MIXRAUTH_ERR_SIGNATURE      = -3,   /* ECDSA P-256 响应验签失败（公钥错误、抓包改包或本地劫持） */
   MIXRAUTH_ERR_NONCE          = -4,   /* 服务端回显的 Nonce 与请求不一致（疑似重放攻击） */
-  MIXRAUTH_ERR_HASH           = -5,   /* 下载的文件/内存资源 MD5 与预期不一致 */
+  MIXRAUTH_ERR_HASH           = -5,   /* 下载的文件/内存资源 SHA-256 或 MD5 校验不一致 */
   MIXRAUTH_ERR_IO             = -6,   /* 本地文件创建或读写失败 */
   MIXRAUTH_ERR_BUFFER         = -7    /* 提供的输出缓冲区不足 */
 } MixrCode;
@@ -302,7 +302,9 @@ int mixrauth_logout(void);
 
 /**
  * 启动后台定时心跳线程（若已有旧心跳线程会先安全停止）。
- * @param on_invalid   [可选] 会话失效回调（被踢/封禁/冻结/到期时触发）；传 NULL 表示不监听
+ * 短暂网络波动或限流会自动重试；若连续断网超出离线宽限上限（约 4 个心跳周期，封顶 600 秒），
+ * SDK 会主动清除本地登录态并触发 on_invalid(MIXRAUTH_SESSION_INVALID, ...)，防止通过断网绕过到期检测。
+ * @param on_invalid   [可选] 会话失效回调（被踢/封禁/冻结/到期或长期断网超时触发）；传 NULL 表示不监听
  * @param interval_sec 心跳间隔（秒）；推荐传 0 表示完全跟随服务端下发的 heartbeat_interval，并在后台修改后下一跳自动热生效
  * @param on_beat      [可选] 每次心跳完成后的通知回调，可传 NULL
  * @param userdata     [可选] 透传给上述两个回调的自定义指针，可传 NULL
@@ -424,10 +426,10 @@ int mixrauth_card_data_get(const char* key, char* out_val, size_t val_size, int*
  */
 int mixrauth_card_data_del(const char* key);
 
-/* ==================== 资源分发与下载（内置 MD5 校验） ==================== */
+/* ==================== 资源分发与下载（优先 SHA-256 / 兼容 MD5 校验） ==================== */
 
 /**
- * 获取当前应用允许客户端下载的云端资源文件列表（需先登录）。
+ * 获取当前应用允许客户端下载的云端资源文件列表（需先登录；试用会话仅返回开启试用下载的资源）。
  * @param out_list  调用方提供的 MixrResourceItem 数组
  * @param max_count 数组容量
  * @param out_count [可选] 返回实际写入条数，可传 NULL
@@ -436,12 +438,12 @@ int mixrauth_card_data_del(const char* key);
 int mixrauth_list_resources(MixrResourceItem* out_list, int max_count, int* out_count);
 
 /**
- * 下载云端资源文件到本地磁盘（自动申请短时令牌并校验 MD5，校验失败自动删除残缺文件）。
+ * 下载云端资源文件到本地磁盘（自动申请 5 分钟一次性短时令牌并优先校验 SHA-256 / 兼容 MD5，失败自动删除残缺文件）。
  * @param name        资源标识名（MixrResourceItem.name）
  * @param save_path   UTF-8 本地保存路径
  * @param on_progress [可选] 下载进度回调，可传 NULL
  * @param userdata    [可选] 透传给进度回调的自定义指针，可传 NULL
- * @return MIXRAUTH_OK (0) 表示下载且 MD5 校验通过
+ * @return MIXRAUTH_OK (0) 表示下载且完整性校验通过
  */
 int mixrauth_download_resource(
     const char*          name,
@@ -450,7 +452,7 @@ int mixrauth_download_resource(
     void*                userdata);
 
 /**
- * 下载云端资源文件直接到内存（不落地磁盘，自动校验 MD5）。
+ * 下载云端资源文件直接到内存（不落地磁盘，自动申请一次性令牌并优先校验 SHA-256 / 兼容 MD5）。
  * @param name        资源标识名（MixrResourceItem.name）
  * @param out_data    [输出] 返回堆分配的内存指针；调用成功后必须用 mixrauth_free(*out_data) 释放
  * @param out_len     [输出] 返回字节长度

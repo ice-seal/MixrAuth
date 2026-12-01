@@ -9,17 +9,18 @@
 
 - **单一真相源（单 SQLite 文件）**：全部应用、卡密、代理、系统设置、JWT 密钥、**每个应用独立的 ECDSA P-256 签名密钥**与持久化客户端会话均保存在 `data/mixrauth.db` 中；配置修改实时生效、零重启、进程重启不掉线，支持后台一键在线热备 `.db` 快照。
 - **极简无状态防伪协议 (`/api/v1/*`)**：
-  - 标准 HTTPS/HTTP JSON，请求带 `X-App-Id` + `X-Nonce`；
+  - 标准 HTTPS/HTTP JSON，请求带 `X-App-Id` + `X-Nonce`（服务端维护 5 分钟防重放窗口）；
   - 服务端使用该应用专属 ECDSA P-256 私钥对 `MIXRAUTH-V1|<app_id>|<endpoint>|<nonce>|<raw_body>` 签名并通过 `X-Sig` 返回；
   - 零自定义加密握手，任何语言（C++ / Python / C# / Go / Rust）均可用标准库 30 行完成防篡改验签；
   - 支持每个应用独立一键重置 ECDSA P-256 签名密钥。
 - **完整授权与防破解能力**：
-  - 多应用、时长卡 / 永久卡 / 点卡、多设备绑定、自助解绑（支持周期免费解绑与超时扣时预告/实扣）、按设备免费试用、版本强更、客户端公告、IP/HWID 黑白名单；
+  - 多应用、时长卡 / 永久卡 / 点卡、多设备绑定、自助解绑（支持周期免费解绑与超时扣时预告/实扣）、单机卡种周期限用、按设备免费试用、版本强更、IP/HWID 黑白名单；
   - 远程变量（定时生效、试用可见性、心跳自动热更新）、服务端 JS 云函数（`worker_threads` + 硬化 `node:vm` 双层隔离，支持扣点/日限/失败退点）、程序 SHA-256 指纹白名单、客户端风控上报；
-  - 多级代理分销体系（独立代理后台 `/agent/login`、树形下级、防价格倒挂校验、1:1 余额划转、完整账本流水）；
-  - 资源文件分发（内容寻址落盘、短时令牌流式下载、MD5 磁盘/内存直读校验）。
+  - 统一公告中心（管理客户端应用公告与代理端平台公告，代理端内置顶栏未读铃铛与强弹窗提醒）；
+  - 多级代理分销体系（统一 RBAC 控制台 `/login` + `/console/api/*`、树形下级管理、防价格倒挂校验、1:1 余额划转、完整账本流水）；
+  - 资源文件分发（内容寻址落盘、5 分钟一次性短时下载令牌、试用下载隔离 `trial_visible`、优先 SHA-256 / 兼容 MD5 磁盘与内存直读校验）。
 - **零依赖 Windows SDK (`sdk/cpp/`)**：采用通俗易懂的纯 C 风格函数式写法（`.cpp` 工程直用，无类/模板负担），仅依赖 Windows 系统库（WinHTTP + CNG BCrypt），头文件 `mixrauth.h` 不引入 `<windows.h>`；机器码由开发者自行获取后传入，附带单文件控制台演示程序 `main.cpp`。
-- **极简现代后台 (`web/`)**：全新 Vue 3 + TypeScript + Tailwind CSS v4 + Lucide 图标（仅 ~90 KB gzip JS），内置浅色/深色主题与首次安装向导（默认预置演示应用 `demo` 与测试卡密/云函数/资源，装完即测）。
+- **统一 RBAC 控制台 (`web/`)**：Vue 3 + TypeScript + Naive UI（宋韵影青 / 月映影青双主题）+ ECharts + Lucide 图标，按细粒度权限矩阵统一承载超级管理员、管理员、只读观察者与多级代理商视图，内置 2 步安装向导（默认预置演示应用 `demo` 与测试卡密/云函数/资源，装完即测）。
 
 ## 快速启动（本地开发）
 
@@ -49,10 +50,10 @@ docker compose up -d --build
 
 ```text
 ├── server/          # Fastify + TypeScript + node:sqlite 服务端
-├── web/             # Vue 3 + Tailwind CSS v4 管理后台与代理独立端
+├── web/             # Vue 3 + Naive UI（宋韵影青主题）统一 RBAC 控制台
 ├── sdk/cpp/         # Windows C++17 零依赖 SDK (mixrauth.h/.cpp)、控制台示例与 VS 解决方案
-├── deploy/          # systemd / Caddy / Nginx / Linux 一键安装与升级脚本
-├── scripts/         # 打包 (package.mjs) 与 SSH 一键部署 (deploy.mjs)
+├── deploy/          # Linux (install.sh/systemd/Caddy/Nginx) 与 Windows (install.ps1/计划任务) 部署脚本
+├── scripts/         # 发布打包 (package.mjs) 与 SSH 一键升级 (deploy.mjs)
 └── docs/            # 协议规范 (PROTOCOL.md)、部署指南 (DEPLOY.md) 与防破解接入指南
 ```
 

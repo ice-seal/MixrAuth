@@ -43,7 +43,7 @@ const hideLogoText = computed(() => {
         :bordered="false"
         class="yq-brand-badge mono"
       >
-        v1.0
+        v{{ authStore.userInfo?.version || '1.0.0' }}
       </n-tag>
     </template>
   </div>

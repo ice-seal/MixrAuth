@@ -171,7 +171,7 @@ async function quickResetCardTypeLimit() {
           <div class="flex-between" style="gap: 8px; margin-bottom: 6px;">
             <strong style="font-size: 13px;">上报的程序 SHA-256 未在白名单中</strong>
             <NButton
-              v-if="store.canWrite && row.app_id"
+              v-if="store.hasPerm('apps:write') && row.app_id"
               size="tiny"
               type="primary"
               :loading="addingHash"
@@ -188,7 +188,7 @@ async function quickResetCardTypeLimit() {
         <NAlert v-else-if="cardTypeLimitTarget" type="warning" :show-icon="false">
           <div class="flex-between" style="gap: 8px; margin-bottom: 4px;">
             <strong style="font-size: 13px;">该设备触发了「{{ cardTypeLimitTarget.cardTypeName }}」单机限用</strong>
-            <NPopconfirm v-if="store.canWrite" @positive-click="quickResetCardTypeLimit">
+            <NPopconfirm v-if="store.hasPerm('card_types:write')" @positive-click="quickResetCardTypeLimit">
               <template #trigger>
                 <NButton size="tiny" type="warning" :loading="resettingLimit">
                   <template #icon><NIcon :size="12"><RotateCcw /></NIcon></template>

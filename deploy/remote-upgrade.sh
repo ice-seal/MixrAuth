@@ -49,13 +49,13 @@ on_error() {
       else echo "  旧版本没能启动：systemctl status $SERVICE 看原因。数据目录没有动过，不要去恢复它。"; fi ;;
     swapping)
       echo "  服务现在是停着的，程序文件换了一半；数据目录没有动过（新版本还没启动过），不需要恢复数据。回到升级前："
-      echo "    1) $OLD 里有 dist / node_modules 的话，挪回 $APP_DIR/server/（先删掉那里的同名目录）；"
+      echo "    1) $OLD 里有 dist / node_modules / package*.json 的话，挪回 $APP_DIR/server/（先删掉那里的同名文件/目录）；"
       echo "       $OLD/web-dist 挪回 $APP_DIR/web/dist"
       echo "    2) systemctl start $SERVICE" ;;
     started)
       echo "  新版本已经启动过，它现在可能还在运行或在反复重启，并且可能已经改了数据库结构。回到升级前："
       echo "    1) systemctl stop $SERVICE            ← 先停，不要在服务运行时动数据目录"
-      echo "    2) 把 $OLD 里的 dist、node_modules 挪回 $APP_DIR/server/（先删掉那里的同名目录）；"
+      echo "    2) 把 $OLD 里的 dist、node_modules、package*.json 挪回 $APP_DIR/server/（先删掉那里的同名文件/目录）；"
       echo "       $OLD/web-dist 挪回 $APP_DIR/web/dist"
       echo "    3) 恢复数据目录（旧版本程序打不开新结构的库）：升级前的备份是 $BACKUP，已校验过完整"
       echo "         mv $APP_DIR/server/data $APP_DIR/server/data.failed-$STAMP"
@@ -129,7 +129,7 @@ ls -lh "$BACKUP"
 step "5/6 换文件（旧的挪到 $OLD）"
 PHASE=swapping
 mkdir -p "$OLD" "$APP_DIR/web" "$APP_DIR/deploy"
-for d in dist node_modules; do
+for d in dist node_modules package.json package-lock.json; do
   if [ -e "$APP_DIR/server/$d" ]; then mv "$APP_DIR/server/$d" "$OLD/$d"; fi
 done
 if [ -e "$APP_DIR/web/dist" ]; then mv "$APP_DIR/web/dist" "$OLD/web-dist"; fi

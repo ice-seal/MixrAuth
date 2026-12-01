@@ -4,9 +4,8 @@
  */
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { getAgent, getApp } from '../../core/audit.js';
+import { addLog, getAgent, getApp } from '../../core/audit.js';
 import { ApiError, E } from '../../errors.js';
-import { listApps } from '../apps/service.js';
 import { agentMakeCards, getAgentCardTypePerms, getSubtreeIds } from '../agents/service.js';
 import { type ConsolePrincipal, requireConsole } from '../auth/index.js';
 import { csvCell, idParam, ok, opOf, paging, parseOr400 } from '../shared.js';
@@ -20,6 +19,7 @@ import {
   generateCards,
   getCardDetail,
   importCards,
+  listAllCardTypes,
   listCards,
   listCardTypeHwidUses,
   listCardTypes,
@@ -29,7 +29,7 @@ import {
   setCardDataEntry,
   updateCardType,
 } from './service.js';
-import { isSessionOwnedByAgents, kickApp, kickSession, listSessions } from './sessions.js';
+import { getActiveSession, isSessionOwnedByAgents, kickApp, kickSession, listSessions } from './sessions.js';
 
 const cardTypeSchema = z.object({
   name: z.string().trim().min(1, '请输入卡种名称').max(64),
@@ -166,8 +166,7 @@ export function registerCardRoutes(app: FastifyInstance): void {
     if (q.app_id) {
       return ok(reply, listCardTypes(q.app_id));
     }
-    const apps = listApps();
-    return ok(reply, apps.flatMap((a) => listCardTypes(a.app_id)));
+    return ok(reply, listAllCardTypes());
   });
 
   app.get('/console/api/apps/:appId/card-types', { preHandler: requireConsole('apps:read') }, async (req, reply) => {
@@ -329,9 +328,10 @@ export function registerCardRoutes(app: FastifyInstance): void {
     return ok(reply, batchCards(body, opOf(req), req.ip, ownerAgentIds));
   });
 
-  app.get('/console/api/cards/:id', { preHandler: requireConsole('apps:read') }, async (req, reply) => {
+  app.get('/console/api/cards/:id', { preHandler: requireConsole('cards:read') }, async (req, reply) => {
     const id = idParam((req.params as { id: string }).id, '卡密 ID');
-    return ok(reply, getCardDetail(id));
+    const ownerAgentIds = req.principal!.kind === 'agent' ? getSubtreeIds(req.principal!.agent!) : undefined;
+    return ok(reply, getCardDetail(id, ownerAgentIds));
   });
 
   app.post('/console/api/cards/:id/unbind', { preHandler: requireConsole('cards:unbind') }, async (req, reply) => {
@@ -352,13 +352,13 @@ export function registerCardRoutes(app: FastifyInstance): void {
   app.post('/console/api/cards/:id/data', { preHandler: requireConsole('cards:manage_advanced') }, async (req, reply) => {
     const id = idParam((req.params as { id: string }).id, '卡密 ID');
     const body = parseOr400(cardDataSchema, req.body);
-    setCardDataEntry(id, body.key, body.value, true, body.locked);
+    setCardDataEntry(id, body.key, body.value, true, body.locked, opOf(req), req.ip);
     return ok(reply, { saved: true });
   });
 
   app.delete('/console/api/cards/:id/data/:key', { preHandler: requireConsole('cards:manage_advanced') }, async (req, reply) => {
     const { id, key } = req.params as { id: string; key: string };
-    deleteCardDataEntry(idParam(id, '卡密 ID'), key, true);
+    deleteCardDataEntry(idParam(id, '卡密 ID'), key, true, opOf(req), req.ip);
     return ok(reply, { deleted: true });
   });
 
@@ -396,19 +396,32 @@ export function registerCardRoutes(app: FastifyInstance): void {
   app.post('/console/api/sessions/:tokenHash/kick', { preHandler: requireConsole('sessions:kick') }, async (req, reply) => {
     const { tokenHash } = req.params as { tokenHash: string };
     const p = req.principal!;
+    const active = getActiveSession(tokenHash);
+    if (!active) return ok(reply, { kicked: 0 });
     if (p.kind === 'agent') {
       if (!isSessionOwnedByAgents(tokenHash, getSubtreeIds(p.agent!))) {
         throw new ApiError(403, '无权踢出非名下会话', undefined, 403);
       }
     }
     const kicked = kickSession(tokenHash, E.KICKED);
+    if (kicked > 0) {
+      addLog('session_kick', {
+        appId: active.app_id,
+        cardKey: active.card_key,
+        ip: req.ip,
+        detail: { hwid: active.hwid, is_trial: Boolean(active.is_trial) },
+        operator: opOf(req),
+      });
+    }
     return ok(reply, { kicked });
   });
 
-  app.post('/console/api/apps/:appId/sessions/kick-all', { preHandler: requireConsole('apps:write') }, async (req, reply) => {
+  app.post('/console/api/apps/:appId/sessions/kick-all', { preHandler: requireConsole('sessions:kick') }, async (req, reply) => {
+    if (req.principal!.kind !== 'admin') throw new ApiError(403, '仅管理员可批量踢出整应用会话', undefined, 403);
     const { appId } = req.params as { appId: string };
     if (!getApp(appId)) throw new ApiError(E.APP_DISABLED, '应用不存在', undefined, 404);
     const kicked = kickApp(appId, E.KICKED);
+    addLog('sessions_kick_all', { appId, ip: req.ip, detail: { kicked }, operator: opOf(req) });
     return ok(reply, { kicked });
   });
 }

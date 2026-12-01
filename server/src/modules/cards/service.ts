@@ -49,7 +49,13 @@ function buildUpdatePayload(app: AppRow, clientVersion?: string) {
   };
 }
 
-function checkAppAccess(app: AppRow, version: string | undefined, hwid: string | undefined, ip: string): void {
+function checkAppAccess(
+  app: AppRow,
+  version: string | undefined,
+  hwid: string | undefined,
+  ip: string,
+  requireVersion = true,
+): void {
   if (isBlacklisted(app.app_id, 'ip', ip) || (hwid && isBlacklisted(app.app_id, 'hwid', hwid))) {
     addLogSurviving('blacklist_hit', { appId: app.app_id, ip, detail: { hwid } });
     throw new ApiError(E.BLACKLISTED);
@@ -58,8 +64,11 @@ function checkAppAccess(app: AppRow, version: string | undefined, hwid: string |
   if (app.status === 'maintenance') {
     throw new ApiError(E.APP_MAINTENANCE, app.maintenance_msg || '应用维护中', { maintenance_msg: app.maintenance_msg });
   }
-  if (app.min_version && version && compareVersion(version, app.min_version) < 0) {
-    throw new ApiError(E.VERSION_TOO_LOW, '客户端版本过低，请更新', { update: buildUpdatePayload(app, version) });
+  if (app.min_version && requireVersion) {
+    const cleanVer = (version ?? '').trim();
+    if (!cleanVer || compareVersion(cleanVer, app.min_version) < 0) {
+      throw new ApiError(E.VERSION_TOO_LOW, '客户端版本过低，请更新', { update: buildUpdatePayload(app, cleanVer) });
+    }
   }
 }
 
@@ -108,7 +117,7 @@ export function maybeAutoUnban(card: CardRow, now = Date.now()): CardRow {
       return one<CardRow>('SELECT * FROM cards WHERE id = ?', card.id)!;
     }
   }
-  const clearFreeze = card.frozen_by === 'ban';
+  const clearFreeze = card.frozen_by === 'ban' || (card.frozen_by === 'app' && !appFrozen);
   run(
     `UPDATE cards SET
       status = ?, expire_at = ?, ban_until = NULL, banned_by = NULL, ban_reason = NULL, ban_freeze = 0
@@ -156,6 +165,15 @@ export interface SaveCardTypeInput {
   hwid_use_limit?: number;
   hwid_use_period_days?: number;
   points?: number;
+}
+
+export function listAllCardTypes(): Array<CardTypeRow & { app_name: string }> {
+  return all<CardTypeRow & { app_name: string }>(
+    `SELECT ct.*, COALESCE(ap.name, ct.app_id) AS app_name
+     FROM card_types ct
+     LEFT JOIN apps ap ON ap.app_id = ct.app_id
+     ORDER BY ct.app_id ASC, ct.sort ASC, ct.id ASC`,
+  );
 }
 
 export function createCardType(appId: string, input: SaveCardTypeInput, op: Operator, ip?: string): CardTypeRow {
@@ -210,6 +228,10 @@ export function updateCardType(id: number, patch: Partial<SaveCardTypeInput>, op
       patch.points ?? cur.points,
       id,
     );
+    // 同步改名后的冗余 card_type 名称，避免卡密筛选与导出名称分裂
+    if (patch.name !== undefined && patch.name !== cur.name) {
+      run('UPDATE cards SET card_type = ? WHERE card_type_id = ?', patch.name, id);
+    }
     // 若修改了基准价，自顶向下修复父子代理拿货价，防止因 NULL 动态继承导致父子价格倒挂
     if (patch.price !== undefined && nextPrice !== cur.price) {
       const actRows = all<{ id: number; agent_id: number; parent_id: number | null; price: number | null }>(
@@ -406,13 +428,17 @@ export function generateCards(input: GenerateCardsInput, op: Operator, ip?: stri
   if (input.card_type_id && (!ct || ct.app_id !== input.app_id)) {
     throw new ApiError(E.BAD_REQUEST, '指定的卡种不存在或不属于该应用');
   }
-  const typeName = ct?.name ?? input.card_type ?? '自定义卡';
+  if (ct && !ct.enabled) {
+    throw new ApiError(E.BAD_REQUEST, '该卡种已停用，无法生成卡密');
+  }
+  const typeName = ct?.name || (input.card_type ?? '').trim() || '自定义卡';
   const durationSeconds = ct ? ct.duration_seconds : (input.duration_seconds ?? null);
   const pointsVal = ct ? (ct.points > 0 ? ct.points : null) : input.points && input.points > 0 ? input.points : null;
   const maxDevices = Math.max(1, input.max_devices ?? ct?.max_devices ?? 1);
-  const prefix = (input.prefix ?? ct?.prefix ?? '').trim().toUpperCase();
+  const rawPrefix = input.prefix !== undefined && input.prefix.trim() !== '' ? input.prefix : (ct?.prefix ?? '');
+  const prefix = rawPrefix.trim().toUpperCase();
   const now = Date.now();
-  const batchId = `B${now.toString(36).toUpperCase()}`;
+  const batchId = `B${now.toString(36).toUpperCase()}${Math.floor(Math.random() * 1296).toString(36).toUpperCase().padStart(2, '0')}`;
   const keys: string[] = [];
 
   transaction(() => {
@@ -477,19 +503,22 @@ export function importCards(
   if (input.card_type_id && (!ct || ct.app_id !== input.app_id)) {
     throw new ApiError(E.BAD_REQUEST, '指定的卡种不存在或不属于该应用');
   }
-  const typeName = ct?.name ?? input.card_type ?? '导入卡';
+  if (ct && !ct.enabled) {
+    throw new ApiError(E.BAD_REQUEST, '该卡种已停用，无法导入卡密');
+  }
+  const typeName = ct?.name || (input.card_type ?? '').trim() || '导入卡';
   const durationSeconds = ct ? ct.duration_seconds : (input.duration_seconds ?? null);
   const pointsVal = ct ? (ct.points > 0 ? ct.points : null) : input.points && input.points > 0 ? input.points : null;
   const maxDevices = Math.max(1, input.max_devices ?? ct?.max_devices ?? 1);
   const now = Date.now();
-  const batchId = `IMP${now.toString(36).toUpperCase()}`;
+  const batchId = `IMP${now.toString(36).toUpperCase()}${Math.floor(Math.random() * 1296).toString(36).toUpperCase().padStart(2, '0')}`;
   let imported = 0;
   let skipped = 0;
 
   transaction(() => {
     for (const raw of input.keys) {
       const k = raw.trim();
-      if (!k || k.length < 4 || k.length > 64) {
+      if (!k || k.length < 4 || k.length > 64 || !/^[a-zA-Z0-9_.-]+$/.test(k)) {
         skipped++;
         continue;
       }
@@ -644,12 +673,12 @@ export function listCards(f: ListCardsFilter): {
       pushCond("c.status = 'unused' AND c.frozen_by IS NULL AND a.frozen_at IS NULL");
     } else if (f.status === 'expired') {
       pushCond(
-        "c.status = 'active' AND c.frozen_by IS NULL AND a.frozen_at IS NULL AND ((c.expire_at IS NOT NULL AND c.expire_at <= ?) OR (c.expire_at IS NULL AND c.points IS NOT NULL AND c.points <= 0))",
+        "c.status = 'active' AND c.frozen_by IS NULL AND a.frozen_at IS NULL AND ((c.expire_at IS NOT NULL AND c.expire_at <= ?) OR (c.expire_at IS NULL AND c.points IS NOT NULL AND c.points <= 0 AND COALESCE(c.points_total, -1) != 0))",
         now,
       );
     } else if (f.status === 'active') {
       pushCond(
-        "c.status = 'active' AND c.frozen_by IS NULL AND a.frozen_at IS NULL AND (c.expire_at IS NULL OR c.expire_at > ?) AND NOT (c.expire_at IS NULL AND c.points IS NOT NULL AND c.points <= 0)",
+        "c.status = 'active' AND c.frozen_by IS NULL AND a.frozen_at IS NULL AND (c.expire_at IS NULL OR c.expire_at > ?) AND NOT (c.expire_at IS NULL AND c.points IS NOT NULL AND c.points <= 0 AND COALESCE(c.points_total, -1) != 0)",
         now,
       );
     }
@@ -684,7 +713,7 @@ export function listCards(f: ListCardsFilter): {
       `SELECT
          COUNT(*) AS total_cards,
          COALESCE(SUM(CASE WHEN c.activated_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS active_cards,
-         COALESCE(SUM(CASE WHEN c.status = 'active' AND c.frozen_by IS NULL AND a.frozen_at IS NULL AND (c.expire_at IS NULL OR c.expire_at > ?) AND NOT (c.expire_at IS NULL AND c.points IS NOT NULL AND c.points <= 0) THEN 1 ELSE 0 END), 0) AS valid_cards,
+         COALESCE(SUM(CASE WHEN c.status = 'active' AND c.frozen_by IS NULL AND a.frozen_at IS NULL AND (c.expire_at IS NULL OR c.expire_at > ?) AND NOT (c.expire_at IS NULL AND c.points IS NOT NULL AND c.points <= 0 AND COALESCE(c.points_total, -1) != 0) THEN 1 ELSE 0 END), 0) AS valid_cards,
          COALESCE(SUM(CASE WHEN c.activated_at IS NULL THEN 1 ELSE 0 END), 0) AS unused_cards,
          COALESCE(SUM(c.cost), 0) AS total_amount
        FROM cards c
@@ -770,9 +799,12 @@ export function listCards(f: ListCardsFilter): {
   };
 }
 
-export function getCardDetail(id: number) {
+export function getCardDetail(id: number, ownerAgentIds?: number[]) {
   const row = one<CardRow>('SELECT * FROM cards WHERE id = ?', id);
   if (!row) throw new ApiError(E.CARD_NOT_FOUND, '卡密不存在', undefined, 404);
+  if (ownerAgentIds && (row.owner_agent_id === null || !ownerAgentIds.includes(row.owner_agent_id))) {
+    throw new ApiError(403, '无权查看非名下卡密详情', undefined, 403);
+  }
   const app = getApp(row.app_id)!;
   const now = Date.now();
   const card = maybeAutoUnban(row, now);
@@ -819,12 +851,20 @@ export function batchCards(input: BatchCardsInput, op: Operator, ip?: string, sc
   const now = Date.now();
   const opTag = formatOperatorTag(op);
   let affected = 0;
+  const affectedApps = new Set<string>();
+  const affectedKeys: string[] = [];
 
   transaction(() => {
     for (const id of uniqueIds) {
-      const card = one<CardRow>('SELECT * FROM cards WHERE id = ?', id);
-      if (!card) continue;
-      if (scopeAgentIds && (card.owner_agent_id === null || !scopeAgentIds.includes(card.owner_agent_id))) continue;
+      const raw = one<CardRow>('SELECT * FROM cards WHERE id = ?', id);
+      if (!raw) continue;
+      if (scopeAgentIds && (raw.owner_agent_id === null || !scopeAgentIds.includes(raw.owner_agent_id))) continue;
+      const card = maybeAutoUnban(raw, now);
+      const recordAffected = () => {
+        affected++;
+        affectedApps.add(card.app_id);
+        if (affectedKeys.length < 20) affectedKeys.push(card.card_key);
+      };
 
       switch (input.action) {
         case 'ban': {
@@ -861,8 +901,11 @@ export function batchCards(input: BatchCardsInput, op: Operator, ip?: string, sc
               card.id,
             );
           } else {
+            // 清除旧的 frozen_by（如 'app' 或 'ban'），避免应用解冻跳过已封禁卡导致解封后陷入永久僵尸冻结
             run(
-              `UPDATE cards SET status = 'banned', ban_until = ?, banned_by = ?, ban_reason = ?, ban_freeze = 0 WHERE id = ?`,
+              `UPDATE cards SET status = 'banned', ban_until = ?, banned_by = ?, ban_reason = ?, ban_freeze = 0,
+                frozen_by = NULL, frozen_at = NULL, frozen_remaining_ms = NULL, frozen_op = NULL
+               WHERE id = ?`,
               banUntil,
               opTag,
               input.ban_reason ?? '',
@@ -870,7 +913,7 @@ export function batchCards(input: BatchCardsInput, op: Operator, ip?: string, sc
             );
           }
           kickCard(card.card_key, E.CARD_BANNED);
-          affected++;
+          recordAffected();
           break;
         }
         case 'unban': {
@@ -894,7 +937,7 @@ export function batchCards(input: BatchCardsInput, op: Operator, ip?: string, sc
               card.id,
             );
           } else {
-            const clearFreeze = card.frozen_by === 'ban';
+            const clearFreeze = card.frozen_by === 'ban' || (card.frozen_by === 'app' && !appFrozen);
             run(
               `UPDATE cards SET status = ?, expire_at = ?, ban_until = NULL, banned_by = NULL, ban_reason = NULL, ban_freeze = 0
                ${clearFreeze ? ', frozen_by = NULL, frozen_at = NULL, frozen_remaining_ms = NULL, frozen_op = NULL' : ''}
@@ -904,13 +947,13 @@ export function batchCards(input: BatchCardsInput, op: Operator, ip?: string, sc
               card.id,
             );
           }
-          affected++;
+          recordAffected();
           break;
         }
         case 'freeze': {
           if (card.status === 'banned' || card.frozen_by !== null) break;
           if (card.expire_at !== null && card.expire_at <= now) break;
-          if (card.expire_at === null && card.points !== null && card.points <= 0) break;
+          if (card.expire_at === null && card.points !== null && card.points <= 0 && card.points_total !== 0) break;
           const rem = remainingMsToFreeze(card, now);
           run(
             "UPDATE cards SET frozen_by = 'manual', frozen_at = ?, frozen_remaining_ms = ?, frozen_op = ? WHERE id = ?",
@@ -920,26 +963,33 @@ export function batchCards(input: BatchCardsInput, op: Operator, ip?: string, sc
             card.id,
           );
           kickCard(card.card_key, E.FROZEN);
-          affected++;
+          recordAffected();
           break;
         }
         case 'unfreeze': {
           if (card.frozen_by !== 'manual') break;
           if (scopeAgentIds && !isAgentOwnedTag(card.frozen_op, scopeAgentIds)) break;
-          const nextExpire = expireAtAfterUnfreeze(card, now);
-          run(
-            'UPDATE cards SET expire_at = ?, frozen_by = NULL, frozen_at = NULL, frozen_remaining_ms = NULL, frozen_op = NULL WHERE id = ?',
-            nextExpire,
-            card.id,
-          );
-          affected++;
+          const app = getApp(card.app_id);
+          const appFrozen = app?.frozen_at !== null && app?.frozen_at !== undefined;
+          if (appFrozen && card.status === 'active') {
+            // 应用正处于全局冻结期：解除手动冻结后无缝转交应用冻结，防止剩余时长空转流失
+            run("UPDATE cards SET frozen_by = 'app', frozen_op = 'system' WHERE id = ?", card.id);
+          } else {
+            const nextExpire = expireAtAfterUnfreeze(card, now);
+            run(
+              'UPDATE cards SET expire_at = ?, frozen_by = NULL, frozen_at = NULL, frozen_remaining_ms = NULL, frozen_op = NULL WHERE id = ?',
+              nextExpire,
+              card.id,
+            );
+          }
+          recordAffected();
           break;
         }
         case 'delete': {
           if (scopeAgentIds && (card.status !== 'unused' || card.frozen_by !== null)) break;
           kickCard(card.card_key, E.CARD_NOT_FOUND);
           run('DELETE FROM cards WHERE id = ?', card.id);
-          affected++;
+          recordAffected();
           break;
         }
         case 'add_time': {
@@ -948,7 +998,7 @@ export function batchCards(input: BatchCardsInput, op: Operator, ip?: string, sc
           const patch = addTimePatch(card, deltaMs, now);
           if (!patch) break;
           run(`UPDATE cards SET ${patch.field} = ? WHERE id = ?`, patch.value, card.id);
-          affected++;
+          recordAffected();
           break;
         }
         case 'add_points': {
@@ -956,37 +1006,52 @@ export function batchCards(input: BatchCardsInput, op: Operator, ip?: string, sc
           if (!delta) break;
           if (delta < 0 && card.points === null) break;
           const curPts = card.points ?? 0;
-          const curTotal = card.points_total ?? 0;
           const nextPts = Math.max(0, curPts + delta);
-          const nextTotal = delta > 0 ? curTotal + delta : curTotal;
+          // 永久时间卡（duration_seconds === null && points === null）附赠点数时用 points_total = 0 标记，避免点数耗尽锁死永久授权
+          const isPermanentBonus = card.duration_seconds === null && card.expire_at === null && (card.points === null || card.points_total === 0);
+          const curTotal = card.points_total ?? 0;
+          const nextTotal = isPermanentBonus ? 0 : delta > 0 ? curTotal + delta : curTotal;
           run('UPDATE cards SET points = ?, points_total = ? WHERE id = ?', nextPts, nextTotal, card.id);
-          affected++;
+          recordAffected();
           break;
         }
         case 'set_note': {
           run('UPDATE cards SET note = ? WHERE id = ?', input.note ?? '', card.id);
-          affected++;
+          recordAffected();
           break;
         }
         case 'extra_unbinds': {
           const next = Math.max(0, Math.trunc(input.extra_unbinds ?? 0));
           run('UPDATE cards SET extra_unbinds = ? WHERE id = ?', next, card.id);
-          affected++;
+          recordAffected();
           break;
         }
         case 'unbind_all': {
           const r = run('DELETE FROM card_devices WHERE card_id = ?', card.id);
           if (Number(r.changes) > 0) {
             kickCard(card.card_key, E.KICKED);
-            affected++;
+            recordAffected();
           }
           break;
         }
       }
     }
+    const singleAppId = affectedApps.size === 1 ? [...affectedApps][0] : undefined;
+    const singleCardKey = affectedKeys.length === 1 ? affectedKeys[0] : undefined;
     addLog(`cards_batch_${input.action}`, {
+      appId: singleAppId,
+      cardKey: singleCardKey,
       ip,
-      detail: { count: uniqueIds.length, affected },
+      detail: {
+        count: uniqueIds.length,
+        affected,
+        ...(affectedKeys.length > 1 ? { keys: affectedKeys } : {}),
+        ...(input.ban_hours !== undefined ? { ban_hours: input.ban_hours } : {}),
+        ...(input.ban_reason ? { ban_reason: input.ban_reason } : {}),
+        ...(input.delta_seconds !== undefined ? { delta_seconds: input.delta_seconds } : {}),
+        ...(input.delta_points !== undefined ? { delta_points: input.delta_points } : {}),
+        ...(input.extra_unbinds !== undefined ? { extra_unbinds: input.extra_unbinds } : {}),
+      },
       operator: op,
     });
   });
@@ -1121,7 +1186,7 @@ export function clientLogin(input: {
       addLogSurviving('login_fail', { appId: app.app_id, cardKey, ip, detail: { code: denied, hwid } });
       throw new ApiError(denied);
     }
-    if (card.points !== null && card.points <= 0 && card.duration_seconds === null) {
+    if (card.points !== null && card.points <= 0 && card.duration_seconds === null && card.points_total !== 0) {
       throw new ApiError(E.POINTS_EXHAUSTED);
     }
 
@@ -1286,37 +1351,41 @@ export function clientHeartbeat(input: {
   isTrial: boolean;
   varsVersion?: number;
   ip: string;
+  preVerified?: { expireAt: number | null; points: number | null };
 }) {
   const { app, ip } = input;
-  if (isBlacklisted(app.app_id, 'ip', ip) || isBlacklisted(app.app_id, 'hwid', input.hwid)) {
-    throw new ApiError(E.BLACKLISTED);
-  }
-  if (app.status === 'disabled') throw new ApiError(E.APP_DISABLED);
-  if (app.status === 'maintenance') throw new ApiError(E.APP_MAINTENANCE, app.maintenance_msg || '应用维护中');
-  if (app.frozen_at !== null) throw new ApiError(E.FROZEN);
-
   const now = Date.now();
   let expireAt: number | null = null;
   let points: number | null = null;
 
-  if (input.isTrial) {
-    const trial = one<TrialRow>('SELECT * FROM trials WHERE app_id = ? AND hwid = ?', app.app_id, input.hwid);
-    if (!trial || trial.expire_at <= now) throw new ApiError(E.TRIAL_ENDED);
-    expireAt = trial.expire_at;
+  if (input.preVerified) {
+    expireAt = input.preVerified.expireAt;
+    points = input.preVerified.points;
   } else {
-    if (!input.cardKey) throw new ApiError(E.SESSION_INVALID);
-    const raw = one<CardRow>('SELECT * FROM cards WHERE app_id = ? AND card_key = ?', app.app_id, input.cardKey);
-    if (!raw) throw new ApiError(E.CARD_NOT_FOUND);
-    const card = maybeAutoUnban(raw, now);
-    const denied = denyCode(card, false, now);
-    if (denied !== null) throw new ApiError(denied);
-    if (card.points !== null && card.points <= 0 && card.duration_seconds === null) {
-      throw new ApiError(E.POINTS_EXHAUSTED);
+    if (isBlacklisted(app.app_id, 'ip', ip) || isBlacklisted(app.app_id, 'hwid', input.hwid)) {
+      addLogSurviving('blacklist_hit', { appId: app.app_id, ip, detail: { hwid: input.hwid } });
+      throw new ApiError(E.BLACKLISTED);
     }
-    const bound = count('SELECT COUNT(*) AS c FROM card_devices WHERE card_id = ? AND hwid = ?', card.id, input.hwid) > 0;
-    if (!bound) throw new ApiError(E.HWID_MISMATCH);
-    expireAt = card.expire_at;
-    points = card.points;
+    if (app.status === 'disabled') throw new ApiError(E.APP_DISABLED);
+    if (app.status === 'maintenance') throw new ApiError(E.APP_MAINTENANCE, app.maintenance_msg || '应用维护中');
+    if (app.frozen_at !== null) throw new ApiError(E.FROZEN);
+
+    if (input.isTrial) {
+      const trial = one<TrialRow>('SELECT * FROM trials WHERE app_id = ? AND hwid = ?', app.app_id, input.hwid);
+      if (!trial || trial.expire_at <= now) throw new ApiError(E.TRIAL_ENDED);
+      expireAt = trial.expire_at;
+    } else {
+      if (!input.cardKey) throw new ApiError(E.SESSION_INVALID);
+      const raw = one<CardRow>('SELECT * FROM cards WHERE app_id = ? AND card_key = ?', app.app_id, input.cardKey);
+      if (!raw) throw new ApiError(E.CARD_NOT_FOUND);
+      const card = maybeAutoUnban(raw, now);
+      const denied = denyCode(card, false, now);
+      if (denied !== null) throw new ApiError(denied);
+      const bound = count('SELECT COUNT(*) AS c FROM card_devices WHERE card_id = ? AND hwid = ?', card.id, input.hwid) > 0;
+      if (!bound) throw new ApiError(E.HWID_MISMATCH);
+      expireAt = card.expire_at;
+      points = card.points;
+    }
   }
 
   touchSession(input.tokenHash, app.heartbeat_interval, ip);
@@ -1364,7 +1433,7 @@ export function clientQueryCard(app: AppRow, cardKey: string, hwid?: string) {
 export function clientUnbindCard(app: AppRow, cardKey: string, hwid: string, ip: string) {
   const cleanHwid = hwid.trim();
   const cleanKey = cardKey.trim();
-  checkAppAccess(app, undefined, cleanHwid, ip);
+  checkAppAccess(app, undefined, cleanHwid, ip, false);
 
   return transaction(() => {
     const raw = one<CardRow>('SELECT * FROM cards WHERE app_id = ? AND card_key = ?', app.app_id, cleanKey);
@@ -1394,11 +1463,14 @@ export function clientUnbindCard(app: AppRow, cardKey: string, hwid: string, ip:
     );
 
     // 单设备卡解绑全部绑定；多设备卡优先解绑指定 hwid，若不在列表中则解绑最早绑定的设备
+    let unboundHwid = cleanHwid;
     if (card.max_devices <= 1) {
+      unboundHwid = devices[0]!.hwid;
       run('DELETE FROM card_devices WHERE card_id = ?', card.id);
       kickCard(card.card_key, E.KICKED);
     } else {
       const target = devices.find((d) => d.hwid === cleanHwid) ?? devices[0]!;
+      unboundHwid = target.hwid;
       run('DELETE FROM card_devices WHERE id = ?', target.id);
       kickCardDevice(card.card_key, target.hwid, E.KICKED);
     }
@@ -1407,7 +1479,7 @@ export function clientUnbindCard(app: AppRow, cardKey: string, hwid: string, ip:
       appId: app.app_id,
       cardKey: card.card_key,
       ip,
-      detail: { hwid: cleanHwid, free: plan.free, deduct_hours: plan.deductHours },
+      detail: { hwid: unboundHwid, free: plan.free, deduct_hours: plan.deductHours },
     });
 
     return {
@@ -1451,11 +1523,21 @@ export function getCardDataMap(cardId: number): Record<string, string> {
   return out;
 }
 
-export function setCardDataEntry(cardId: number, key: string, value: string, isAdmin: boolean, locked?: boolean): void {
+export function setCardDataEntry(
+  cardId: number,
+  key: string,
+  value: string,
+  isAdmin: boolean,
+  locked?: boolean,
+  op?: Operator,
+  ip?: string,
+): void {
   if (!/^[a-zA-Z0-9_.-]{1,64}$/.test(key)) throw new ApiError(E.BAD_REQUEST, '数据键名不合法');
   if (Buffer.byteLength(value, 'utf8') > MAX_CARD_DATA_VALUE_BYTES) {
     throw new ApiError(E.BAD_REQUEST, '单条云端数据不能超过 16 KB');
   }
+  const card = one<Pick<CardRow, 'id' | 'app_id' | 'card_key'>>('SELECT id, app_id, card_key FROM cards WHERE id = ?', cardId);
+  if (!card) throw new ApiError(E.CARD_NOT_FOUND, '卡密不存在', undefined, 404);
   const existing = one<CardDataRow>('SELECT * FROM card_data WHERE card_id = ? AND key = ?', cardId, key);
   if (existing) {
     if (!isAdmin && existing.locked) throw new ApiError(E.BAD_REQUEST, '该云端数据已被管理员锁定，客户端不可修改');
@@ -1467,6 +1549,9 @@ export function setCardDataEntry(cardId: number, key: string, value: string, isA
       cardId,
       key,
     );
+    if (isAdmin && op) {
+      addLog('card_data_set', { appId: card.app_id, cardKey: card.card_key, ip, detail: { key, locked: Boolean(locked ?? existing.locked) }, operator: op });
+    }
     return;
   }
   if (!isAdmin && count('SELECT COUNT(*) AS c FROM card_data WHERE card_id = ?', cardId) >= MAX_CARD_DATA_KEYS) {
@@ -1480,13 +1565,20 @@ export function setCardDataEntry(cardId: number, key: string, value: string, isA
     isAdmin && locked ? 1 : 0,
     Date.now(),
   );
+  if (isAdmin && op) {
+    addLog('card_data_set', { appId: card.app_id, cardKey: card.card_key, ip, detail: { key, locked: Boolean(locked) }, operator: op });
+  }
 }
 
-export function deleteCardDataEntry(cardId: number, key: string, isAdmin: boolean): void {
+export function deleteCardDataEntry(cardId: number, key: string, isAdmin: boolean, op?: Operator, ip?: string): void {
   const existing = one<CardDataRow>('SELECT * FROM card_data WHERE card_id = ? AND key = ?', cardId, key);
   if (!existing) return;
   if (!isAdmin && existing.locked) throw new ApiError(E.BAD_REQUEST, '该云端数据已被管理员锁定，客户端不可删除');
   run('DELETE FROM card_data WHERE card_id = ? AND key = ?', cardId, key);
+  if (isAdmin && op) {
+    const card = one<Pick<CardRow, 'app_id' | 'card_key'>>('SELECT app_id, card_key FROM cards WHERE id = ?', cardId);
+    addLog('card_data_delete', { appId: card?.app_id, cardKey: card?.card_key, ip, detail: { key }, operator: op });
+  }
 }
 
 // ---------- 试用管理 ----------

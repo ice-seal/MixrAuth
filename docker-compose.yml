@@ -2,8 +2,9 @@
 #   docker compose up -d --build
 #   浏览器访问 http://<服务器IP>:8080/install 创建管理员账号即可完成初始化
 #
-# 所有站点域名、验证码策略、日志留存、JWT 密钥、每应用签名密钥与会话均存在 SQLite 数据库中，
-# 零额外环境变量负担；反代与 Cloudflare 回源 IP 识别已内置自动生效。
+# 所有站点域名、验证码策略、日志留存、JWT 密钥、每应用签名密钥与会话均存在 SQLite 数据库中。
+# TRUST_PROXY 默认仅信任本机回环（127.0.0.1 / ::1）以防止伪造 X-Forwarded-For；
+# 若前置反代运行在宿主机或 Docker 网桥（或接入 Cloudflare），请按需显式设置 TRUST_PROXY。
 services:
   mixrauth:
     build:
@@ -19,6 +20,8 @@ services:
       HOST: 0.0.0.0
       PORT: 8080
       DATA_DIR: /app/server/data
+      # 前置反代在 Docker 网桥时取消注释并按实际网关网段调整，或接入 Cloudflare 时设为 cloudflare：
+      # TRUST_PROXY: "loopback,172.16.0.0/12"
     volumes:
       - mixrauth_data:/app/server/data
     security_opt:

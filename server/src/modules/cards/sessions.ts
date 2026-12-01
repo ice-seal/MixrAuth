@@ -161,6 +161,23 @@ export function kickByHwid(appId: string | null, hwid: string, code: number = E.
   );
 }
 
+export function kickByIp(ip: string, appId?: string | null, code: number = E.BLACKLISTED): number {
+  const now = Date.now();
+  if (appId) {
+    return Number(
+      run('UPDATE sessions SET kicked_code = ? WHERE app_id = ? AND ip = ? AND kicked_code IS NULL AND expires_at > ?', code, appId, ip, now)
+        .changes,
+    );
+  }
+  return Number(
+    run('UPDATE sessions SET kicked_code = ? WHERE ip = ? AND kicked_code IS NULL AND expires_at > ?', code, ip, now).changes,
+  );
+}
+
+export function getActiveSession(tokenHash: string): SessionRow | undefined {
+  return one<SessionRow>('SELECT * FROM sessions WHERE token_hash = ? AND kicked_code IS NULL AND expires_at > ?', tokenHash, Date.now());
+}
+
 export function kickSession(tokenHash: string, code: number = E.KICKED): number {
   return Number(
     run('UPDATE sessions SET kicked_code = ? WHERE token_hash = ? AND kicked_code IS NULL AND expires_at > ?', code, tokenHash, Date.now())
@@ -221,24 +238,30 @@ export function onlineBreakdown(appId?: string): { total: number; card: number; 
   };
 }
 
+export interface SessionListItem extends SessionRow {
+  app_name?: string;
+  card_type?: string | null;
+  owner_name?: string | null;
+}
+
 export function listSessions(opts: {
   appId?: string;
   q?: string;
   ownerAgentIds?: number[];
   page: number;
   pageSize: number;
-}): { total: number; items: SessionRow[] } {
+}): { total: number; card_count: number; trial_count: number; items: SessionListItem[] } {
   const now = Date.now();
   const where: string[] = ['s.kicked_code IS NULL', 's.expires_at > ?'];
   const params: (string | number)[] = [now];
-  let join = '';
+  let join = 'LEFT JOIN cards c ON c.card_key = s.card_key LEFT JOIN agents ag ON ag.id = c.owner_agent_id LEFT JOIN apps ap ON ap.app_id = s.app_id';
   if (opts.appId) {
     where.push('s.app_id = ?');
     params.push(opts.appId);
   }
   if (opts.ownerAgentIds) {
-    if (opts.ownerAgentIds.length === 0) return { total: 0, items: [] };
-    join = 'JOIN cards c ON c.card_key = s.card_key';
+    if (opts.ownerAgentIds.length === 0) return { total: 0, card_count: 0, trial_count: 0, items: [] };
+    join = 'JOIN cards c ON c.card_key = s.card_key LEFT JOIN agents ag ON ag.id = c.owner_agent_id LEFT JOIN apps ap ON ap.app_id = s.app_id';
     where.push(`c.owner_agent_id IN (${opts.ownerAgentIds.map(() => '?').join(',')})`);
     params.push(...opts.ownerAgentIds);
   }
@@ -248,15 +271,28 @@ export function listSessions(opts: {
     params.push(like, like, like);
   }
   const sqlWhere = where.join(' AND ');
-  const total = count(`SELECT COUNT(*) AS c FROM sessions s ${join} WHERE ${sqlWhere}`, ...params);
+  const agg = one<{ total: number; card_count: number | null; trial_count: number | null }>(
+    `SELECT
+       COUNT(*) AS total,
+       SUM(CASE WHEN s.is_trial = 0 THEN 1 ELSE 0 END) AS card_count,
+       SUM(CASE WHEN s.is_trial = 1 THEN 1 ELSE 0 END) AS trial_count
+     FROM sessions s ${join} WHERE ${sqlWhere}`,
+    ...params,
+  );
+  const total = Number(agg?.total ?? 0);
+  const card_count = Number(agg?.card_count ?? 0);
+  const trial_count = Number(agg?.trial_count ?? 0);
   const offset = (opts.page - 1) * opts.pageSize;
-  const items = all<SessionRow>(
-    `SELECT s.* FROM sessions s ${join} WHERE ${sqlWhere} ORDER BY s.last_seen_at DESC LIMIT ? OFFSET ?`,
+  const items = all<SessionListItem>(
+    `SELECT s.*, COALESCE(ap.name, s.app_id) AS app_name, c.card_type, ag.username AS owner_name
+     FROM sessions s ${join}
+     WHERE ${sqlWhere}
+     ORDER BY s.last_seen_at DESC LIMIT ? OFFSET ?`,
     ...params,
     opts.pageSize,
     offset,
   );
-  return { total, items };
+  return { total, card_count, trial_count, items };
 }
 
 export function sweepSessions(now = Date.now()): number {

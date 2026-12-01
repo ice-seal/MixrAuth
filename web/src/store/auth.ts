@@ -43,7 +43,7 @@ export const useAuthStore = defineStore('auth-store', {
       if (r === 'admin')
         return '管理员'
       if (r === 'viewer')
-        return '只读运营'
+        return '只读观察者'
       if (r === 'agent')
         return `L${state.userInfo?.agent_profile?.level ?? 1} 代理商`
       return '未登录'

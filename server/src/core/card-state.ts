@@ -20,30 +20,37 @@ export function compareVersion(a: string, b: string): number {
   return 0;
 }
 
-/** 校验卡密是否可用；优先级：封禁 > 冻结 > 到期/点卡耗尽 > 正常 */
+/** 校验卡密是否可用；优先级：封禁 > 冻结 > 到期/纯点卡耗尽 > 正常（points_total === 0 标记永久卡附赠点数，扣完不锁卡） */
 export function denyCode(
-  card: Pick<CardRow, 'status' | 'frozen_by' | 'expire_at'> & { points?: number | null },
+  card: Pick<CardRow, 'status' | 'frozen_by' | 'expire_at'> & { points?: number | null; points_total?: number | null },
   appFrozen: boolean,
   now: number,
 ): number | null {
   if (card.status === 'banned') return E.CARD_BANNED;
   if (appFrozen || card.frozen_by !== null) return E.FROZEN;
   if (card.status === 'active' && card.expire_at !== null && card.expire_at <= now) return E.CARD_EXPIRED;
-  if (card.status === 'active' && card.expire_at === null && card.points !== undefined && card.points !== null && card.points <= 0) {
+  if (
+    card.status === 'active' &&
+    card.expire_at === null &&
+    card.points !== undefined &&
+    card.points !== null &&
+    card.points <= 0 &&
+    card.points_total !== 0
+  ) {
     return E.POINTS_EXHAUSTED;
   }
   return null;
 }
 
 export function displayStatus(
-  card: Pick<CardRow, 'status' | 'frozen_by' | 'expire_at' | 'points'>,
+  card: Pick<CardRow, 'status' | 'frozen_by' | 'expire_at' | 'points'> & { points_total?: number | null },
   appFrozen: boolean,
   now: number,
 ): DisplayStatus {
   if (card.status === 'banned') return 'banned';
   if (appFrozen || card.frozen_by !== null) return 'frozen';
   if (card.status === 'unused') return 'unused';
-  if (card.expire_at === null && card.points !== null && card.points <= 0) return 'expired';
+  if (card.expire_at === null && card.points !== null && card.points <= 0 && card.points_total !== 0) return 'expired';
   if (card.expire_at !== null && card.expire_at <= now) return 'expired';
   return 'active';
 }

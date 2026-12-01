@@ -61,14 +61,6 @@ export function buildCppSnippet(serverUrl: string, appId: string, signPub: strin
   ].join('\n');
 }
 
-export const CARD_STATUS_META: Record<string, { label: string; tone: 'emerald' | 'zinc' | 'amber' | 'rose' | 'blue' }> = {
-  unused: { label: '未使用', tone: 'zinc' },
-  active: { label: '使用中', tone: 'emerald' },
-  expired: { label: '已到期', tone: 'amber' },
-  frozen: { label: '已冻结', tone: 'blue' },
-  banned: { label: '已封禁', tone: 'rose' },
-};
-
 export const AGENT_CAP_LABELS: Record<string, string> = {
   ban: '封禁/解封卡密',
   unbind: '解绑设备',

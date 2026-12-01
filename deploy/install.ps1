@@ -109,6 +109,18 @@ function Expand-TarGz($node, $src, $dest) {
   } finally { Remove-Item $js -Force -ErrorAction SilentlyContinue }
 }
 
+function Test-NodeOk($nodeExe) {
+  if (-not (Test-Path $nodeExe)) { return $false }
+  try {
+    $v = (& $nodeExe -p "process.versions.node" 2>$null).Trim()
+    if ($v -match '^(\d+)\.(\d+)\.') {
+      $maj = [int]$Matches[1]; $min = [int]$Matches[2]
+      return ($maj -gt 22) -or ($maj -eq 22 -and $min -ge 13)
+    }
+  } catch {}
+  return $false
+}
+
 function Install-Node($dir, $work) {
   $arch = switch ($env:PROCESSOR_ARCHITECTURE) { 'AMD64' { 'x64' } 'ARM64' { 'arm64' } default { Fail "不支持的 CPU 架构：$env:PROCESSOR_ARCHITECTURE" } }
   Say "安装 Node.js $NodeMajor（放在 $dir\runtime，不影响系统）"
@@ -306,7 +318,7 @@ function Main {
   try {
     $upgrade = (Test-Path "$Dir\server\dist\index.js") -and (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)
     New-Item -ItemType Directory -Force $Dir | Out-Null
-    if (-not (Test-Path "$Dir\runtime\node.exe")) { Install-Node $Dir $work }
+    if (-not (Test-NodeOk "$Dir\runtime\node.exe")) { Install-Node $Dir $work }
     $node = "$Dir\runtime\node.exe"
     $release = Get-Release $work $node
     $rel = $release.Dir
@@ -377,7 +389,7 @@ function Main {
 
     Say "首次安装到 $Dir（端口 $Port）"
     if (Test-Path "$Dir\server\dist") { Fail "$Dir\server 已经存在但没有注册服务。换一个 -Dir，或者确认没用后删掉再装" }
-    if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue) { Fail "端口 $Port 已经被占用（可能是 IIS）。换一个：加 -Port 8080" }
+    if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue) { Fail "端口 $Port 已经被占用（可能是 IIS 或其他服务）。换一个：加 -Port 8088" }
     Copy-Program $rel $Dir
     New-Item -ItemType Directory -Force "$Dir\server\data" | Out-Null
     if (-not (Test-Path "$Dir\server\.env")) {

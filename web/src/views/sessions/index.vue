@@ -14,22 +14,26 @@ const authStore = useAuthStore()
 const items = ref<any[]>([])
 const loading = ref(false)
 const total = ref(0)
+const cardCount = ref(0)
+const trialCount = ref(0)
 const page = ref(1)
 const search = ref('')
 
 const canKick = computed(() => authStore.hasPerm('sessions:kick'))
-const canKickAll = computed(() => authStore.hasPerm('apps:write') && Boolean(appStore.currentAppId))
+const canKickAll = computed(() => authStore.isAdmin && authStore.hasPerm('sessions:kick') && Boolean(appStore.activeAppId))
 
 async function load() {
   loading.value = true
   try {
     const qs = new URLSearchParams({ page: String(page.value), pageSize: '20' })
-    if (authStore.isAdmin && appStore.currentAppId)
-      qs.set('app_id', appStore.currentAppId)
+    if (authStore.isAdmin && appStore.activeAppId)
+      qs.set('app_id', appStore.activeAppId)
     if (search.value.trim())
       qs.set('q', search.value.trim())
-    const res = await consoleApi.get<{ total: number, items: any[] }>(`/sessions?${qs}`)
+    const res = await consoleApi.get<{ total: number, card_count?: number, trial_count?: number, items: any[] }>(`/sessions?${qs}`)
     total.value = res.total
+    cardCount.value = res.card_count ?? res.items.filter(s => !s.is_trial).length
+    trialCount.value = res.trial_count ?? res.items.filter(s => s.is_trial).length
     items.value = res.items
   }
   catch (e: any) {
@@ -41,7 +45,7 @@ async function load() {
 }
 
 watch(
-  () => appStore.currentAppId,
+  () => appStore.activeAppId,
   () => {
     if (authStore.isAdmin) {
       page.value = 1
@@ -50,9 +54,6 @@ watch(
   },
 )
 onMounted(load)
-
-const pageCardCount = computed(() => items.value.filter(s => !s.is_trial).length)
-const pageTrialCount = computed(() => items.value.filter(s => s.is_trial).length)
 
 async function kick(tokenHash: string) {
   try {
@@ -66,12 +67,12 @@ async function kick(tokenHash: string) {
 }
 
 async function kickAll() {
-  if (!appStore.currentAppId)
+  if (!appStore.activeAppId)
     return
   if (
     !(await confirmAction({
       title: '全部踢下线',
-      message: `将下线应用 ${appStore.currentAppId} 当前全部在线会话。`,
+      message: `将下线应用 ${appStore.activeAppId} 当前全部在线会话。`,
       confirmText: '全部下线',
       danger: true,
     }))
@@ -79,7 +80,7 @@ async function kickAll() {
     return
   }
   try {
-    const res = await consoleApi.post<{ kicked: number }>(`/apps/${encodeURIComponent(appStore.currentAppId)}/sessions/kick-all`)
+    const res = await consoleApi.post<{ kicked: number }>(`/apps/${encodeURIComponent(appStore.activeAppId)}/sessions/kick-all`)
     notify.success(`已踢下线 ${res.kicked} 个会话`)
     await load()
   }
@@ -101,33 +102,55 @@ const columns = computed<DataTableColumns<any>>(() => [
             h(CopyBtn, { text: s.card_key, label: '已复制卡密', tooltip: '复制卡密' }),
           ]),
   },
+  ...(authStore.isAgent
+    ? [{
+        title: '所属应用',
+        key: 'app_id',
+        width: 136,
+        ellipsis: { tooltip: true },
+        render: (s: any) => h('span', { style: 'font-size:12.5px;' }, s.app_name || s.app_id),
+      }]
+    : []),
+  {
+    title: '卡种 / 归属',
+    key: 'card_type',
+    width: 148,
+    ellipsis: { tooltip: true },
+    render: s =>
+      s.is_trial
+        ? h('span', { class: 'muted', style: 'font-size:12px;' }, '试用体验')
+        : h('div', { style: 'display:flex;align-items:center;gap:6px;min-width:0;' }, [
+            h('span', { class: 'truncate', style: 'font-size:12.5px;' }, s.card_type || '—'),
+            s.owner_name ? h(NTag, { size: 'tiny', bordered: false, class: 'mono' }, () => s.owner_name) : null,
+          ]),
+  },
   {
     title: '设备码 (HWID)',
     key: 'hwid',
-    minWidth: 220,
+    minWidth: 200,
     ellipsis: { tooltip: true },
     render: s =>
       h('div', { style: 'display:flex;align-items:center;gap:4px;' }, [
-        h('span', { class: 'mono text-secondary truncate', style: 'font-size:12.5px;max-width:220px;' }, s.hwid),
+        h('span', { class: 'mono text-secondary truncate', style: 'font-size:12.5px;max-width:200px;' }, s.hwid),
         h(CopyBtn, { text: s.hwid, label: '已复制设备码', tooltip: '复制 HWID' }),
       ]),
   },
   {
     title: '客户端版本',
     key: 'version',
-    width: 110,
+    width: 100,
     render: s => h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, s.version || '—'),
   },
   {
     title: '来源 IP',
     key: 'ip',
-    width: 140,
+    width: 132,
     render: s => h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, s.ip || '—'),
   },
   {
     title: '最近心跳',
     key: 'last_seen_at',
-    width: 158,
+    width: 152,
     render: s =>
       h('span', { class: 'mono text-secondary', style: 'display:inline-flex;align-items:center;gap:6px;font-size:12px;' }, [
         h('span', { style: 'width:6px;height:6px;border-radius:50%;background:var(--yq-success);' }),
@@ -137,7 +160,7 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '操作',
     key: 'actions',
-    width: 90,
+    width: 84,
     fixed: 'right',
     render: s =>
       canKick.value
@@ -160,7 +183,7 @@ const columns = computed<DataTableColumns<any>>(() => [
       <div>
         <h1 class="page-head-title">在线会话</h1>
         <p class="page-head-sub">
-          {{ authStore.isAdmin ? '实时查看当前应用活跃设备连接状态，支持单机或全量强制下线' : '实时查看名下卡密的活跃在线设备并支持强制下线' }}
+          {{ authStore.isAdmin ? '实时查看当前应用活跃设备连接状态，支持单机或全量强制下线' : '实时查看本人及下级名下卡密的活跃在线设备并支持强制下线' }}
         </p>
       </div>
       <div class="toolbar-group">
@@ -188,7 +211,7 @@ const columns = computed<DataTableColumns<any>>(() => [
       </div>
     </div>
 
-    <div class="grid-4-col">
+    <div :class="authStore.isAdmin ? 'grid-4-col' : 'grid-2-col'">
       <n-card bordered class="kpi-card">
         <div class="kpi-top">
           <span>当前在线会话</span>
@@ -197,7 +220,7 @@ const columns = computed<DataTableColumns<any>>(() => [
           </span>
         </div>
         <div class="kpi-value">{{ total }}</div>
-        <div class="kpi-sub">{{ authStore.isAdmin ? '当前应用活跃设备总数' : '名下活跃设备总数' }}</div>
+        <div class="kpi-sub">{{ authStore.isAdmin ? '当前应用全部活跃设备' : '名下全部已授权卡密活跃设备' }}</div>
       </n-card>
 
       <n-card bordered class="kpi-card">
@@ -207,31 +230,33 @@ const columns = computed<DataTableColumns<any>>(() => [
             <n-icon :size="14"><KeyRound /></n-icon>
           </span>
         </div>
-        <div class="kpi-value">{{ pageCardCount }}</div>
-        <div class="kpi-sub">当前页已授权正式卡</div>
+        <div class="kpi-value">{{ cardCount }}</div>
+        <div class="kpi-sub">跨页全量统计 · 剔除已踢出/超时会话</div>
       </n-card>
 
-      <n-card bordered class="kpi-card">
-        <div class="kpi-top">
-          <span>免费试用会话</span>
-          <span class="kpi-icon-badge">
-            <n-icon :size="14"><Sparkles /></n-icon>
-          </span>
-        </div>
-        <div class="kpi-value">{{ pageTrialCount }}</div>
-        <div class="kpi-sub">当前页免费试用设备</div>
-      </n-card>
+      <template v-if="authStore.isAdmin">
+        <n-card bordered class="kpi-card">
+          <div class="kpi-top">
+            <span>免费试用会话</span>
+            <span class="kpi-icon-badge">
+              <n-icon :size="14"><Sparkles /></n-icon>
+            </span>
+          </div>
+          <div class="kpi-value">{{ trialCount }}</div>
+          <div class="kpi-sub">跨页全量统计 · 免费试用活跃设备</div>
+        </n-card>
 
-      <n-card bordered class="kpi-card">
-        <div class="kpi-top">
-          <span>应用心跳周期</span>
-          <span class="kpi-icon-badge">
-            <n-icon :size="14"><Clock /></n-icon>
-          </span>
-        </div>
-        <div class="kpi-value">{{ appStore.currentApp?.heartbeat_interval ?? 30 }}s</div>
-        <div class="kpi-sub">客户端支持热切换心跳间隔</div>
-      </n-card>
+        <n-card bordered class="kpi-card">
+          <div class="kpi-top">
+            <span>应用心跳周期</span>
+            <span class="kpi-icon-badge">
+              <n-icon :size="14"><Clock /></n-icon>
+            </span>
+          </div>
+          <div class="kpi-value">{{ appStore.activeApp?.heartbeat_interval ? `${appStore.activeApp.heartbeat_interval}s` : '—' }}</div>
+          <div class="kpi-sub">客户端支持热切换心跳间隔</div>
+        </n-card>
+      </template>
     </div>
 
     <n-card bordered class="table-card-fill">
@@ -241,7 +266,7 @@ const columns = computed<DataTableColumns<any>>(() => [
         :loading="loading"
         :row-key="(r: any) => r.token_hash"
         :bordered="false"
-        :scroll-x="920"
+        :scroll-x="1020"
         flex-height
         remote
       />

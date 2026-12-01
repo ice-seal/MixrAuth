@@ -56,6 +56,7 @@ jobs:
           cd /tmp/mixrauth-ci-release
           sha256sum -c mixrauth-latest.tar.gz.sha256
           test -f install.sh
+          test -f install.ps1
           rm -rf /tmp/mixrauth-ci-release
 
   cpp-sdk-windows:

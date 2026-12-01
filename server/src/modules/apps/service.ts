@@ -204,7 +204,7 @@ export function freezeApp(appId: string, op: Operator, ip?: string): { frozen_ca
          AND status = 'active'
          AND frozen_by IS NULL
          AND (expire_at IS NULL OR expire_at > ?)
-         AND NOT (expire_at IS NULL AND points IS NOT NULL AND points <= 0)`,
+         AND NOT (expire_at IS NULL AND points IS NOT NULL AND points <= 0 AND COALESCE(points_total, -1) != 0)`,
       appId,
       now,
     );
@@ -377,16 +377,23 @@ export function upsertVariable(
   ip?: string,
 ): VariableRow {
   if (!getApp(appId)) throw new ApiError(E.APP_DISABLED, '应用不存在', undefined, 404);
+  const now = Date.now();
   transaction(() => {
+    const existing = one<VariableRow>('SELECT * FROM variables WHERE app_id = ? AND key = ?', appId, input.key);
+    const nextStartAt = input.start_at === undefined ? (existing?.start_at ?? null) : input.start_at;
     setVar(appId, {
       key: input.key,
       value: input.value,
-      remark: input.remark ?? '',
-      start_at: input.start_at ?? null,
+      remark: input.remark === undefined ? (existing?.remark ?? '') : input.remark,
+      start_at: nextStartAt,
       trial_visible: input.trial_visible,
     });
-    run('UPDATE apps SET vars_version = vars_version + 1 WHERE app_id = ?', appId);
-    addLog('var_upsert', { appId, ip, detail: { key: input.key }, operator: op });
+    const wasVisible = existing ? existing.start_at === null || existing.start_at <= now : false;
+    const isNowVisible = nextStartAt === null || nextStartAt <= now;
+    if (wasVisible || isNowVisible) {
+      run('UPDATE apps SET vars_version = vars_version + 1 WHERE app_id = ?', appId);
+    }
+    addLog('var_upsert', { appId, ip, detail: { key: input.key, start_at: nextStartAt }, operator: op });
   });
   return one<VariableRow>('SELECT * FROM variables WHERE app_id = ? AND key = ?', appId, input.key)!;
 }

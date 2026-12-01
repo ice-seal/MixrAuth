@@ -274,7 +274,8 @@ export function registerAppRoutes(app: FastifyInstance): void {
        VALUES (?,?,?,?,?,?,?,?,?,?)
        ON CONFLICT(app_id, name) DO UPDATE SET
          code = excluded.code, enabled = excluded.enabled, timeout_ms = excluded.timeout_ms,
-         daily_limit = excluded.daily_limit, cost = excluded.cost, remark = excluded.remark, updated_at = excluded.updated_at`,
+         daily_limit = excluded.daily_limit, cost = excluded.cost, remark = excluded.remark,
+         last_error = NULL, updated_at = excluded.updated_at`,
       appId,
       body.name,
       body.code,
@@ -296,21 +297,28 @@ export function registerAppRoutes(app: FastifyInstance): void {
     const cur = getFunctionById(id);
     if (!cur) throw new ApiError(E.FUNC_NOT_FOUND, '云函数不存在', undefined, 404);
     const body = parseOr400(functionSchema.partial(), req.body);
+    const nextName = body.name ?? cur.name;
+    if (nextName !== cur.name) {
+      const dup = one<{ id: number }>('SELECT id FROM cloud_functions WHERE app_id = ? AND name = ? AND id != ?', cur.app_id, nextName, id);
+      if (dup) throw new ApiError(E.BAD_REQUEST, `云函数名「${nextName}」已存在`);
+    }
     run(
       `UPDATE cloud_functions SET
-        name = ?, code = ?, enabled = ?, timeout_ms = ?, daily_limit = ?, cost = ?, remark = ?, updated_at = ?
+        name = ?, code = ?, enabled = ?, timeout_ms = ?, daily_limit = ?, cost = ?, remark = ?,
+        last_error = ?, updated_at = ?
        WHERE id = ?`,
-      body.name ?? cur.name,
+      nextName,
       body.code ?? cur.code,
       body.enabled === undefined ? cur.enabled : body.enabled ? 1 : 0,
       body.timeout_ms ?? cur.timeout_ms,
       body.daily_limit ?? cur.daily_limit,
       body.cost ?? cur.cost,
       body.remark ?? cur.remark,
+      body.code !== undefined ? null : cur.last_error,
       Date.now(),
       id,
     );
-    addLog('func_update', { appId: cur.app_id, ip: req.ip, detail: { id, name: body.name ?? cur.name }, operator: opOf(req) });
+    addLog('func_update', { appId: cur.app_id, ip: req.ip, detail: { id, name: nextName }, operator: opOf(req) });
     return ok(reply, getFunctionById(id));
   });
 
@@ -369,7 +377,11 @@ export function registerAppRoutes(app: FastifyInstance): void {
       const { appId } = req.params as { appId: string };
       if (!getApp(appId)) throw new ApiError(E.APP_DISABLED, '应用不存在', undefined, 404);
       const body = parseOr400(resourceUploadSchema, req.body);
-      const buf = Buffer.from(body.data_base64, 'base64');
+      const cleanB64 = body.data_base64.replace(/\s+/g, '');
+      if (!cleanB64 || cleanB64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(cleanB64)) {
+        throw new ApiError(E.BAD_REQUEST, '文件内容 Base64 编码格式不合法');
+      }
+      const buf = Buffer.from(cleanB64, 'base64');
       const row = putResource(appId, {
         name: body.name,
         filename: body.filename || body.name,

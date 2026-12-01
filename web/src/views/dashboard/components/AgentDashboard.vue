@@ -32,6 +32,26 @@ const quickForm = reactive({ card_type_id: null as number | null, count: 10, not
 const making = ref(false);
 const generated = ref<string[]>([]);
 
+function syncReadNotices(notices?: Array<{ id: number }>) {
+  if (!notices || notices.length === 0) return;
+  const uid = authStore.userInfo?.id ?? 0;
+  const key = `mixrauth_agent_read_notices_${uid}`;
+  try {
+    const raw = localStorage.getItem(key);
+    const prev = raw ? JSON.parse(raw) : [];
+    const merged = Array.from(
+      new Set([
+        ...(Array.isArray(prev) ? prev.filter((x): x is number => typeof x === 'number') : []),
+        ...notices.map((n) => n.id),
+      ]),
+    ).slice(-200);
+    localStorage.setItem(key, JSON.stringify(merged));
+    window.dispatchEvent(new CustomEvent('mixrauth:notices-read'));
+  } catch {
+    // 忽略受限存储环境
+  }
+}
+
 async function load() {
   try {
     const [dash, cts, logs] = await Promise.all([
@@ -43,6 +63,7 @@ async function load() {
     if (typeof dash?.balance === 'number') {
       authStore.syncAgentBalance(dash.balance);
     }
+    syncReadNotices(dash?.notices);
     cardTypes.value = cts;
     recentLogs.value = logs.items ?? [];
     if (cts.length > 0 && !quickForm.card_type_id) {
@@ -130,7 +151,7 @@ async function quickMake() {
             </span>
           </div>
           <div class="kpi-value text-success">{{ fmtYuan(data.balance) }}</div>
-          <div class="kpi-sub">支持即时制卡与下级 1:1 划转</div>
+          <div class="kpi-sub">{{ data.max_sub_agents > 0 ? '支持即时制卡与下级 1:1 划转' : '支持即时自助制卡' }}</div>
         </NCard>
 
         <NCard bordered class="kpi-card" style="cursor: pointer;" @click="router.push('/agents')">
@@ -166,7 +187,7 @@ async function quickMake() {
             {{ data.sub_agent_count }}
             <span class="muted" style="font-size: 14px; font-weight: 400;">/ {{ data.max_sub_agents }}</span>
           </div>
-          <div class="kpi-sub">支持独立定价与防倒挂校验</div>
+          <div class="kpi-sub">{{ data.max_sub_agents > 0 ? '支持独立定价与防倒挂校验' : '未开通发展下级代理名额' }}</div>
         </NCard>
       </div>
 

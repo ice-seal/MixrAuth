@@ -61,6 +61,11 @@ export function setVar(
 const LAST_VARS_SWEEP_KEY = 'last_vars_sweep_at';
 let lastVarsSweep: number | null = null;
 export function sweepScheduledVars(now = Date.now()): number {
+  const hasScheduled = count('SELECT COUNT(*) AS c FROM variables WHERE start_at IS NOT NULL') > 0;
+  if (!hasScheduled) {
+    lastVarsSweep = now;
+    return 0;
+  }
   if (lastVarsSweep === null) {
     const saved = one<{ value: string }>('SELECT value FROM settings WHERE key = ?', LAST_VARS_SWEEP_KEY);
     const parsed = saved ? Number(saved.value) : NaN;
@@ -72,13 +77,15 @@ export function sweepScheduledVars(now = Date.now()): number {
     now,
   );
   lastVarsSweep = now;
-  run(
-    `INSERT INTO settings (key, value, updated_at) VALUES (?,?,?)
-     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-    LAST_VARS_SWEEP_KEY,
-    String(now),
-    now,
-  );
+  if (Number(r.changes) > 0) {
+    run(
+      `INSERT INTO settings (key, value, updated_at) VALUES (?,?,?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      LAST_VARS_SWEEP_KEY,
+      String(now),
+      now,
+    );
+  }
   return Number(r.changes);
 }
 

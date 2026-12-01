@@ -10,6 +10,7 @@ import {
   NInput,
   NSelect,
   NSwitch,
+  NDatePicker,
   NDataTable,
   NTag,
   NPagination,
@@ -33,6 +34,9 @@ import AuditDetailDrawer, { type AuditLogItem } from '@/components/AuditDetailDr
 const router = useRouter();
 const store = useAppStore();
 const authStore = useAuthStore();
+const canWriteHashes = computed(() => authStore.hasPerm('apps:write'));
+const canResetTrials = computed(() => authStore.hasPerm('cards:manage_advanced'));
+const canWriteSecurity = computed(() => authStore.hasPerm('security:write'));
 const tab = ref<'risk' | 'trials' | 'blacklist' | 'logs'>('risk');
 const detailRow = ref<AuditLogItem | null>(null);
 const detailOpen = computed({
@@ -69,39 +73,72 @@ const hashCppSnippet = [
 ].join('\n');
 const risks = ref<any[]>([]);
 const riskTotal = ref(0);
+const riskDaily = ref<Array<{ date: string; count: number }>>([]);
 
 // 试用
 const trials = ref<any[]>([]);
 const trialTotal = ref(0);
 const trialPage = ref(1);
+const trialQuery = ref('');
 
 // 黑白名单
 const bl = ref<any[]>([]);
 const blTotal = ref(0);
 const blPage = ref(1);
-const blForm = reactive({ list: 'black' as 'black' | 'white', type: 'ip' as 'ip' | 'hwid', value: '', note: '', global: true });
+const blScope = ref<'app' | 'global' | 'all'>('app');
+const blListFilter = ref<'all' | 'black' | 'white'>('all');
+const blTypeFilter = ref<'all' | 'ip' | 'hwid'>('all');
+const blQuery = ref('');
+const blForm = reactive({
+  list: 'black' as 'black' | 'white',
+  type: 'ip' as 'ip' | 'hwid',
+  value: '',
+  note: '',
+  global: true,
+  expire_at: null as number | null,
+});
 
-// 审计日志
+// 审计日志（默认「全站含平台事件」，解决平台级操作日志不可见问题）
 const logs = ref<any[]>([]);
 const logTotal = ref(0);
 const logPage = ref(1);
+const logScope = ref<'all' | 'platform' | 'app'>('all');
+const logAction = ref<string>('all');
 const logQuery = ref('');
+
+const logActionOptions = [
+  { label: '全部事件', value: 'all' },
+  { label: '控制台登录', value: 'admin_login' },
+  { label: '代理登录', value: 'agent_login' },
+  { label: '登录失败', value: 'console_login_fail' },
+  { label: '卡密登录', value: 'card_login' },
+  { label: '批量改卡/封禁', value: 'cards_batch_ban' },
+  { label: '黑名单命中', value: 'blacklist_hit' },
+  { label: '云函数限流', value: 'func_limit' },
+  { label: '指纹校验失败', value: 'integrity_fail' },
+  { label: '系统设置修改', value: 'settings_update' },
+  { label: '数据库热备', value: 'db_backup_download' },
+];
 
 async function loadRisk() {
   if (!store.activeAppId) {
     hashes.value = [];
     risks.value = [];
     riskTotal.value = 0;
+    riskDaily.value = [];
     return;
   }
   try {
     const [hList, r] = await Promise.all([
       consoleApi.get<any[]>(`/apps/${encodeURIComponent(store.activeAppId)}/hashes`),
-      consoleApi.get<{ total: number; items: any[] }>(`/risk-events?app_id=${encodeURIComponent(store.activeAppId)}&pageSize=30`),
+      consoleApi.get<{ total: number; items: any[]; daily?: Array<{ date: string; count: number }> }>(
+        `/risk-events?app_id=${encodeURIComponent(store.activeAppId)}&pageSize=30`,
+      ),
     ]);
     hashes.value = hList;
     risks.value = r.items;
     riskTotal.value = r.total;
+    riskDaily.value = r.daily ?? [];
   } catch (e: any) {
     notify.error(e.message || '加载风控数据失败');
   }
@@ -137,8 +174,10 @@ async function loadTrials() {
     return;
   }
   try {
+    const qs = new URLSearchParams({ page: String(trialPage.value), pageSize: '20' });
+    if (trialQuery.value.trim()) qs.set('q', trialQuery.value.trim());
     const r = await consoleApi.get<{ total: number; items: any[] }>(
-      `/apps/${encodeURIComponent(store.activeAppId)}/trials?page=${trialPage.value}&pageSize=20`,
+      `/apps/${encodeURIComponent(store.activeAppId)}/trials?${qs}`,
     );
     trials.value = r.items;
     trialTotal.value = r.total;
@@ -159,7 +198,13 @@ async function resetTrial(id: number) {
 
 async function loadBl() {
   try {
-    const r = await consoleApi.get<{ total: number; items: any[] }>(`/blacklist?page=${blPage.value}&pageSize=20`);
+    const qs = new URLSearchParams({ page: String(blPage.value), pageSize: '20' });
+    if (blScope.value === 'global') qs.set('app_id', '__global__');
+    else if (blScope.value === 'app' && store.activeAppId) qs.set('app_id', store.activeAppId);
+    if (blListFilter.value !== 'all') qs.set('list', blListFilter.value);
+    if (blTypeFilter.value !== 'all') qs.set('type', blTypeFilter.value);
+    if (blQuery.value.trim()) qs.set('q', blQuery.value.trim());
+    const r = await consoleApi.get<{ total: number; items: any[] }>(`/blacklist?${qs}`);
     bl.value = r.items;
     blTotal.value = r.total;
   } catch (e: any) {
@@ -170,6 +215,7 @@ async function loadBl() {
 async function addBl() {
   if (!blForm.value.trim()) return notify.error('请输入目标 IP 或设备码');
   if (!blForm.global && !store.activeAppId) return notify.error('请先选择应用，或开启全局生效');
+  if (blForm.expire_at !== null && blForm.expire_at <= Date.now()) return notify.error('过期时间必须晚于当前时间');
   try {
     await consoleApi.post('/blacklist', {
       app_id: blForm.global ? null : store.activeAppId,
@@ -177,10 +223,12 @@ async function addBl() {
       type: blForm.type,
       value: blForm.value.trim(),
       note: blForm.note.trim(),
+      expire_at: blForm.expire_at,
     });
     notify.success('名单规则已添加');
     blForm.value = '';
     blForm.note = '';
+    blForm.expire_at = null;
     await loadBl();
   } catch (e: any) {
     notify.error(e.message);
@@ -197,11 +245,22 @@ async function delBl(id: number) {
   }
 }
 
+function buildLogQueryParams(includePaging: boolean): URLSearchParams {
+  const qs = new URLSearchParams();
+  if (includePaging) {
+    qs.set('page', String(logPage.value));
+    qs.set('pageSize', '25');
+  }
+  if (logScope.value === 'platform') qs.set('app_id', '__platform__');
+  else if (logScope.value === 'app' && store.activeAppId) qs.set('app_id', store.activeAppId);
+  if (logAction.value !== 'all') qs.set('action', logAction.value);
+  if (logQuery.value.trim()) qs.set('q', logQuery.value.trim());
+  return qs;
+}
+
 async function loadLogs() {
   try {
-    const qs = new URLSearchParams({ page: String(logPage.value), pageSize: '25' });
-    if (store.activeAppId) qs.set('app_id', store.activeAppId);
-    if (logQuery.value.trim()) qs.set('q', logQuery.value.trim());
+    const qs = buildLogQueryParams(true);
     const r = await consoleApi.get<{ total: number; items: any[] }>(`/logs?${qs}`);
     logs.value = r.items;
     logTotal.value = r.total;
@@ -211,9 +270,9 @@ async function loadLogs() {
 }
 
 async function exportLogs() {
-  const qs = store.activeAppId ? `?app_id=${encodeURIComponent(store.activeAppId)}` : '';
+  const qs = buildLogQueryParams(false).toString();
   try {
-    await consoleApi.download('GET', `/logs/export${qs}`, 'logs.csv');
+    await consoleApi.download('GET', `/logs/export${qs ? `?${qs}` : ''}`, 'logs.csv');
   } catch (e: any) {
     notify.error(e.message || '导出日志失败');
   }
@@ -225,6 +284,7 @@ async function loadAll() {
 
 watch(() => store.activeAppId, () => {
   trialPage.value = 1;
+  blPage.value = 1;
   logPage.value = 1;
   void loadAll();
 });
@@ -236,26 +296,12 @@ watch(tab, (next) => {
 });
 onMounted(loadAll);
 
-// 7 日风控拦截柱状图
+// 7 日风控拦截柱状图（直读服务端全量日聚合，不受 30 条列表分页截断影响）
 const riskBarOption = computed<EChartsCoreOption>(() => {
   const isDark = store.dark;
-  const days: string[] = [];
-  const counts: number[] = [];
-  const now = new Date();
-  for (let i = 6; i >= 0; i--) {
-    const d = new Date(now.getTime() - i * 86400_000);
-    const key = `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    days.push(key);
-    counts.push(0);
-  }
-  for (const r of risks.value) {
-    if (!r.created_at) continue;
-    const d = new Date(r.created_at);
-    const key = `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    const idx = days.indexOf(key);
-    if (idx >= 0) counts[idx] = (counts[idx] ?? 0) + 1;
-  }
-  const maxVal = Math.max(...counts);
+  const days = riskDaily.value.map((d) => d.date);
+  const counts = riskDaily.value.map((d) => d.count);
+  const maxVal = counts.length ? Math.max(...counts) : 0;
   const axisColor = isDark ? 'rgba(255,255,255,0.4)' : '#8795A1';
   const splitColor = isDark ? 'rgba(255,255,255,0.06)' : '#EDF2F4';
   return {
@@ -356,7 +402,7 @@ const trialColumns = computed<DataTableColumns<any>>(() => [
     width: 104,
     fixed: 'right',
     render: (t) =>
-      authStore.canWrite
+      canResetTrials.value
         ? h(
             NPopconfirm,
             { onPositiveClick: () => resetTrial(t.id) },
@@ -373,26 +419,32 @@ const blColumns = computed<DataTableColumns<any>>(() => [
   {
     title: '名单',
     key: 'list',
-    width: 90,
+    width: 84,
     render: (item) =>
       h(NTag, { size: 'small', bordered: false, type: item.list === 'white' ? 'success' : 'error' }, () => (item.list === 'white' ? '白名单' : '黑名单')),
   },
   {
     title: '维度',
     key: 'type',
-    width: 82,
+    width: 78,
     render: (item) => h(NTag, { size: 'small', bordered: false, class: 'mono' }, () => item.type.toUpperCase()),
   },
-  { title: '目标值', key: 'value', minWidth: 220, ellipsis: { tooltip: true }, render: (item) => h('span', { class: 'mono', style: 'font-weight:500;' }, item.value) },
-  { title: '作用域', key: 'app_id', width: 120, render: (item) => h('span', { class: 'mono text-secondary' }, item.app_id || '全局') },
-  { title: '备注', key: 'note', width: 220, ellipsis: { tooltip: true }, render: (item) => item.note || '—' },
+  { title: '目标值', key: 'value', minWidth: 200, ellipsis: { tooltip: true }, render: (item) => h('span', { class: 'mono', style: 'font-weight:500;' }, item.value) },
+  { title: '作用域', key: 'app_id', width: 112, render: (item) => h('span', { class: 'mono text-secondary' }, item.app_id || '全局') },
+  {
+    title: '有效期',
+    key: 'expire_at',
+    width: 150,
+    render: (item) => h('span', { class: item.expire_at ? 'mono text-secondary' : 'muted', style: 'font-size:12px;' }, item.expire_at ? fmtTime(item.expire_at) : '永久生效'),
+  },
+  { title: '备注', key: 'note', width: 180, ellipsis: { tooltip: true }, render: (item) => item.note || '—' },
   {
     title: '操作',
     key: 'actions',
-    width: 84,
+    width: 78,
     fixed: 'right',
     render: (item) =>
-      authStore.canWrite
+      canWriteSecurity.value
         ? h(
             NPopconfirm,
             { onPositiveClick: () => delBl(item.id) },
@@ -574,7 +626,7 @@ const integrityLabel = computed(() => {
                     </div>
                     <div class="flex-row" style="gap: 2px; flex-shrink: 0;">
                       <CopyBtn :text="item.sha256" label="已复制 SHA-256" />
-                      <NPopconfirm v-if="authStore.canWrite" @positive-click="delHash(item.id)">
+                      <NPopconfirm v-if="canWriteHashes" @positive-click="delHash(item.id)">
                         <template #trigger>
                           <NButton quaternary size="tiny" type="error">
                             <template #icon><NIcon :size="13"><Trash2 /></NIcon></template>
@@ -592,7 +644,7 @@ const integrityLabel = computed(() => {
               <NEmpty v-else size="small" description="暂未登记可执行文件指纹" style="padding: 32px 0;" />
             </NScrollbar>
 
-            <div v-if="authStore.canWrite" class="hash-add-form">
+            <div v-if="canWriteHashes" class="hash-add-form">
               <NInput v-model:value="hashForm.sha256" placeholder="粘贴 64 位 EXE SHA-256 指纹…" class="mono" />
               <div class="flex-row">
                 <NInput v-model:value="hashForm.version" placeholder="版本" class="mono" style="width: 96px;" />
@@ -616,43 +668,112 @@ const integrityLabel = computed(() => {
     </template>
 
     <!-- 2. 免费试用 -->
-    <NCard v-else-if="tab === 'trials'" bordered class="table-card-fill">
-      <NDataTable :columns="trialColumns" :data="trials" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="800" flex-height remote />
-      <div class="table-card-footer">
-        <span class="muted" style="font-size: 12.5px;">共 {{ trialTotal }} 台试用设备</span>
-        <NPagination :page="trialPage" :page-size="20" :item-count="trialTotal" size="small" @update:page="(p: number) => { trialPage = p; loadTrials(); }" />
-      </div>
-    </NCard>
+    <template v-else-if="tab === 'trials'">
+      <NCard bordered size="small" :content-style="{ padding: '12px 16px' }" style="flex-shrink: 0;">
+        <div class="toolbar-row">
+          <div class="toolbar-group">
+            <NInput
+              v-model:value="trialQuery"
+              clearable
+              placeholder="搜设备码 HWID / 来源 IP"
+              style="width: 260px;"
+              @keyup.enter="trialPage = 1; loadTrials()"
+              @clear="trialPage = 1; loadTrials()"
+            >
+              <template #prefix>
+                <NIcon :size="14" class="muted"><Search /></NIcon>
+              </template>
+            </NInput>
+            <NButton secondary @click="trialPage = 1; loadTrials()">查询</NButton>
+          </div>
+          <span class="mono muted" style="font-size: 12.5px;">共 {{ trialTotal }} 台试用设备</span>
+        </div>
+      </NCard>
+      <NCard bordered class="table-card-fill">
+        <NDataTable :columns="trialColumns" :data="trials" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="800" flex-height remote />
+        <div class="table-card-footer">
+          <span class="muted" style="font-size: 12.5px;">共 {{ trialTotal }} 台试用设备</span>
+          <NPagination :page="trialPage" :page-size="20" :item-count="trialTotal" size="small" @update:page="(p: number) => { trialPage = p; loadTrials(); }" />
+        </div>
+      </NCard>
+    </template>
 
     <!-- 3. 黑白名单 -->
     <template v-else-if="tab === 'blacklist'">
-      <NCard v-if="authStore.canWrite" bordered size="small" :content-style="{ padding: '12px 16px' }" style="flex-shrink: 0;">
+      <NCard v-if="canWriteSecurity" bordered size="small" :content-style="{ padding: '12px 16px' }" style="flex-shrink: 0;">
         <div class="toolbar-group">
           <NSelect
             v-model:value="blForm.list"
             :options="[{ label: '黑名单', value: 'black' }, { label: '白名单', value: 'white' }]"
-            style="width: 108px;"
+            style="width: 98px;"
           />
           <NSelect
             v-model:value="blForm.type"
             :options="[{ label: 'IP 地址', value: 'ip' }, { label: '设备码', value: 'hwid' }]"
-            style="width: 108px;"
+            style="width: 98px;"
           />
-          <NInput v-model:value="blForm.value" placeholder="输入目标 IP 或设备码 HWID" class="mono" style="flex: 1; min-width: 200px;" />
-          <NInput v-model:value="blForm.note" placeholder="备注（可选）" style="width: 160px;" />
+          <NInput v-model:value="blForm.value" placeholder="输入目标 IP 或设备码 HWID" class="mono" style="flex: 1; min-width: 180px;" />
+          <NDatePicker
+            v-model:value="blForm.expire_at"
+            type="datetime"
+            clearable
+            placeholder="过期时间（留空永久）"
+            style="width: 196px;"
+          />
+          <NInput v-model:value="blForm.note" placeholder="备注（可选）" style="width: 140px;" />
           <div class="flex-row" style="padding: 0 4px;">
             <NSwitch v-model:value="blForm.global" size="small" />
-            <span style="font-size: 12.5px;">全局生效</span>
+            <span style="font-size: 12.5px;">全局</span>
           </div>
           <NButton type="primary" @click="addBl">
             <template #icon><NIcon :size="14"><Plus /></NIcon></template>
-            添加规则
+            添加
           </NButton>
         </div>
       </NCard>
 
       <NCard bordered class="table-card-fill">
-        <NDataTable :columns="blColumns" :data="bl" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="820" flex-height remote />
+        <div class="toolbar-row" style="padding: 10px 14px; border-bottom: 1px solid var(--yq-divider); flex-shrink: 0;">
+          <div class="toolbar-group">
+            <NSelect
+              v-model:value="blScope"
+              size="small"
+              :options="[
+                { label: '当前应用 + 全局', value: 'app' },
+                { label: '仅全局规则', value: 'global' },
+                { label: '全部应用规则', value: 'all' },
+              ]"
+              style="width: 148px;"
+              @update:value="blPage = 1; loadBl()"
+            />
+            <NSelect
+              v-model:value="blListFilter"
+              size="small"
+              :options="[{ label: '全部名单', value: 'all' }, { label: '黑名单', value: 'black' }, { label: '白名单', value: 'white' }]"
+              style="width: 108px;"
+              @update:value="blPage = 1; loadBl()"
+            />
+            <NSelect
+              v-model:value="blTypeFilter"
+              size="small"
+              :options="[{ label: '全部维度', value: 'all' }, { label: 'IP', value: 'ip' }, { label: 'HWID', value: 'hwid' }]"
+              style="width: 108px;"
+              @update:value="blPage = 1; loadBl()"
+            />
+            <NInput
+              v-model:value="blQuery"
+              size="small"
+              clearable
+              placeholder="搜目标值 / 备注"
+              style="width: 180px;"
+              @keyup.enter="blPage = 1; loadBl()"
+              @clear="blPage = 1; loadBl()"
+            />
+            <NButton size="small" secondary @click="blPage = 1; loadBl()">查询</NButton>
+          </div>
+          <span class="mono muted" style="font-size: 12px;">共 {{ blTotal }} 条生效规则</span>
+        </div>
+        <NDataTable :columns="blColumns" :data="bl" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="920" flex-height remote />
         <div class="table-card-footer">
           <span class="muted" style="font-size: 12.5px;">共 {{ blTotal }} 条规则</span>
           <NPagination :page="blPage" :page-size="20" :item-count="blTotal" size="small" @update:page="(p: number) => { blPage = p; loadBl(); }" />
@@ -665,11 +786,27 @@ const integrityLabel = computed(() => {
       <NCard bordered size="small" :content-style="{ padding: '12px 16px' }" style="flex-shrink: 0;">
         <div class="toolbar-row">
           <div class="toolbar-group">
+            <NSelect
+              v-model:value="logScope"
+              :options="[
+                { label: '全部日志（含平台级）', value: 'all' },
+                { label: '仅平台级（登录/代理/设置）', value: 'platform' },
+                { label: '仅当前应用', value: 'app' },
+              ]"
+              style="width: 210px;"
+              @update:value="logPage = 1; loadLogs()"
+            />
+            <NSelect
+              v-model:value="logAction"
+              :options="logActionOptions"
+              style="width: 148px;"
+              @update:value="logPage = 1; loadLogs()"
+            />
             <NInput
               v-model:value="logQuery"
               clearable
               placeholder="搜卡密 / IP / 操作人 / 详情"
-              style="width: 280px;"
+              style="width: 240px;"
               @keyup.enter="logPage = 1; loadLogs()"
               @clear="logPage = 1; loadLogs()"
             >

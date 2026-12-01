@@ -7,6 +7,7 @@ import {
   NButton,
   NIcon,
   NDataTable,
+  NDatePicker,
   NTag,
   NModal,
   NForm,
@@ -19,7 +20,7 @@ import {
 } from 'naive-ui';
 import { Plus, Upload } from 'lucide-vue-next';
 import { consoleApi } from '@/service';
-import { fmtBytes } from '@/lib/format';
+import { fmtBytes, fmtTime } from '@/lib/format';
 import { useAppStore, useAuthStore } from '@/store';
 import { confirmAction, notify } from '@/ui/toast';
 import CopyBtn from '@/components/CopyBtn.vue';
@@ -27,12 +28,15 @@ import CloudFunctionWorkbench, { type CloudFunctionRecord } from '@/components/C
 
 const store = useAppStore();
 const authStore = useAuthStore();
+const canWriteCloud = computed(() => authStore.hasPerm('cloud:write'));
+const canWriteFunctions = computed(() => authStore.hasPerm('functions:write'));
 const tab = ref<'vars' | 'functions' | 'resources'>('vars');
 
 // 1. 远程变量
 const vars = ref<any[]>([]);
 const varModal = ref(false);
-const varForm = reactive({ key: '', value: '', remark: '', trial_visible: false });
+const varEditing = ref(false);
+const varForm = reactive({ key: '', value: '', remark: '', trial_visible: false, start_at: null as number | null });
 
 async function loadVars() {
   if (!store.activeAppId) {
@@ -47,11 +51,18 @@ async function loadVars() {
 }
 
 function openVar(v?: any) {
+  varEditing.value = Boolean(v);
   Object.assign(
     varForm,
     v
-      ? { key: v.key, value: v.value, remark: v.remark, trial_visible: Boolean(v.trial_visible) }
-      : { key: '', value: '', remark: '', trial_visible: false },
+      ? {
+          key: v.key,
+          value: v.value,
+          remark: v.remark || '',
+          trial_visible: Boolean(v.trial_visible),
+          start_at: v.start_at ?? null,
+        }
+      : { key: '', value: '', remark: '', trial_visible: false, start_at: null },
   );
   varModal.value = true;
 }
@@ -60,7 +71,13 @@ async function saveVar() {
   if (!store.activeAppId) return notify.error('请先选择应用');
   if (!varForm.key.trim()) return notify.error('请填写变量键名');
   try {
-    await consoleApi.post(`/apps/${encodeURIComponent(store.activeAppId)}/variables`, varForm);
+    await consoleApi.post(`/apps/${encodeURIComponent(store.activeAppId)}/variables`, {
+      key: varForm.key.trim(),
+      value: varForm.value,
+      remark: varForm.remark,
+      trial_visible: varForm.trial_visible,
+      start_at: varForm.start_at,
+    });
     notify.success('远程变量已保存，客户端将在下次心跳热更新');
     varModal.value = false;
     await loadVars();
@@ -119,6 +136,40 @@ const resModal = ref(false);
 const resFileInput = ref<HTMLInputElement | null>(null);
 const resForm = reactive({ name: '', filename: '', content_type: '', data_base64: '', remark: '', enabled: true, trial_visible: false });
 const resUploading = ref(false);
+const resEditModal = ref(false);
+const resEditId = ref<number | null>(null);
+const resEditSaving = ref(false);
+const resEditForm = reactive({ name: '', filename: '', remark: '', enabled: true, trial_visible: false });
+
+function openResEdit(r: any) {
+  resEditId.value = r.id;
+  resEditForm.name = r.name || '';
+  resEditForm.filename = r.filename || '';
+  resEditForm.remark = r.remark || '';
+  resEditForm.enabled = Boolean(r.enabled);
+  resEditForm.trial_visible = Boolean(r.trial_visible);
+  resEditModal.value = true;
+}
+
+async function saveResEdit() {
+  if (!resEditId.value) return;
+  resEditSaving.value = true;
+  try {
+    await consoleApi.put(`/resources/${resEditId.value}`, {
+      filename: resEditForm.filename.trim(),
+      remark: resEditForm.remark,
+      enabled: resEditForm.enabled,
+      trial_visible: resEditForm.trial_visible,
+    });
+    notify.success('资源属性已更新');
+    resEditModal.value = false;
+    await loadResources();
+  } catch (e: any) {
+    notify.error(e.message);
+  } finally {
+    resEditSaving.value = false;
+  }
+}
 
 async function loadResources() {
   if (!store.activeAppId) {
@@ -209,34 +260,46 @@ const varColumns = computed<DataTableColumns<any>>(() => [
   {
     title: '键名',
     key: 'key',
-    width: 180,
+    width: 170,
     render: (v) => h('span', { class: 'mono text-primary', style: 'font-weight:600;font-size:13px;' }, v.key),
   },
   {
     title: '变量值',
     key: 'value',
-    minWidth: 260,
+    minWidth: 240,
     ellipsis: { tooltip: true },
     render: (v) =>
       h('div', { style: 'display:flex;align-items:center;gap:4px;' }, [
-        h('span', { class: 'mono truncate', style: 'font-size:12.5px;max-width:340px;' }, v.value),
+        h('span', { class: 'mono truncate', style: 'font-size:12.5px;max-width:320px;' }, v.value),
         h(CopyBtn, { text: v.value, label: '已复制变量值' }),
       ]),
   },
   {
+    title: '定时生效',
+    key: 'start_at',
+    width: 152,
+    render: (v) => {
+      if (!v.start_at) return h('span', { class: 'muted', style: 'font-size:12px;' }, '立即生效');
+      const pending = v.start_at > Date.now();
+      return pending
+        ? h(NTag, { size: 'small', bordered: false, type: 'warning', class: 'mono' }, () => `待生效 ${fmtTime(v.start_at)}`)
+        : h('span', { class: 'mono text-secondary', style: 'font-size:12px;' }, fmtTime(v.start_at));
+    },
+  },
+  {
     title: '试用可见',
     key: 'trial_visible',
-    width: 110,
+    width: 100,
     render: (v) => h(NTag, { size: 'small', bordered: false, type: v.trial_visible ? 'success' : 'default' }, () => (v.trial_visible ? '试用可见' : '仅正式卡')),
   },
-  { title: '备注', key: 'remark', width: 200, ellipsis: { tooltip: true }, render: (v) => v.remark || '—' },
+  { title: '备注', key: 'remark', width: 170, ellipsis: { tooltip: true }, render: (v) => v.remark || '—' },
   {
     title: '操作',
     key: 'actions',
     width: 112,
     fixed: 'right',
     render: (v) =>
-      authStore.canWrite
+      canWriteCloud.value
         ? h('div', { style: 'display:inline-flex;gap:12px;white-space:nowrap;' }, [
             h(NButton, { text: true, size: 'small', type: 'primary', onClick: () => openVar(v) }, () => '编辑'),
             h(
@@ -256,13 +319,13 @@ const fnColumns = computed<DataTableColumns<any>>(() => [
   {
     title: '函数名',
     key: 'name',
-    width: 180,
+    width: 170,
     render: (f) => h('span', { class: 'mono text-primary', style: 'font-weight:600;font-size:13px;' }, f.name),
   },
   {
     title: '单次扣点',
     key: 'cost',
-    width: 96,
+    width: 88,
     render: (f) =>
       f.cost > 0
         ? h('span', { class: 'mono text-primary', style: 'font-size:12.5px;' }, `${f.cost} 点`)
@@ -271,32 +334,51 @@ const fnColumns = computed<DataTableColumns<any>>(() => [
   {
     title: '单卡日限',
     key: 'daily_limit',
-    width: 96,
+    width: 88,
     render: (f) =>
       f.daily_limit > 0
         ? h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, `${f.daily_limit} 次`)
         : h('span', { class: 'mono muted', style: 'font-size:12.5px;' }, '不限'),
   },
   {
+    title: '超时上限',
+    key: 'timeout_ms',
+    width: 88,
+    render: (f) => h('span', { class: 'mono text-secondary', style: 'font-size:12px;' }, `${f.timeout_ms ?? 1000}ms`),
+  },
+  {
     title: '累计调用',
     key: 'call_count',
-    width: 96,
+    width: 88,
     render: (f) => h('span', { class: 'mono text-secondary' }, String(f.call_count)),
   },
   {
     title: '状态',
     key: 'enabled',
-    width: 84,
-    render: (f) => h(NTag, { size: 'small', bordered: false, type: f.enabled ? 'success' : 'default' }, () => (f.enabled ? '启用' : '停用')),
+    width: 118,
+    render: (f) =>
+      h('div', { style: 'display:inline-flex;align-items:center;gap:6px;' }, [
+        h(NTag, { size: 'small', bordered: false, type: f.enabled ? 'success' : 'default' }, () => (f.enabled ? '启用' : '停用')),
+        f.last_error
+          ? h(
+              NTooltip,
+              null,
+              {
+                trigger: () => h(NTag, { size: 'small', bordered: false, type: 'error' }, () => '最近异常'),
+                default: () => f.last_error,
+              },
+            )
+          : null,
+      ]),
   },
-  { title: '说明', key: 'remark', minWidth: 180, ellipsis: { tooltip: true }, render: (f) => f.remark || '—' },
+  { title: '说明', key: 'remark', minWidth: 160, ellipsis: { tooltip: true }, render: (f) => f.remark || '—' },
   {
     title: '操作',
     key: 'actions',
     width: 146,
     fixed: 'right',
     render: (f) =>
-      authStore.isSuperAdmin
+      canWriteFunctions.value
         ? h('div', { style: 'display:inline-flex;gap:12px;white-space:nowrap;' }, [
             h(NButton, { text: true, size: 'small', type: 'primary', onClick: () => openFn(f) }, () => '编辑 / 调试'),
             h(NButton, { text: true, size: 'small', type: 'error', onClick: () => delFn(f) }, () => '删除'),
@@ -309,26 +391,26 @@ const resColumns = computed<DataTableColumns<any>>(() => [
   {
     title: '资源标识',
     key: 'name',
-    width: 180,
+    width: 168,
     render: (r) => h('span', { class: 'mono', style: 'font-weight:600;' }, r.name),
   },
   {
     title: '文件名',
     key: 'filename',
-    width: 190,
+    width: 170,
     ellipsis: { tooltip: true },
     render: (r) => h('span', null, r.filename || '—'),
   },
   {
-    title: '文件大小',
+    title: '大小',
     key: 'size',
-    width: 100,
+    width: 88,
     render: (r) => h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, fmtBytes(r.size)),
   },
   {
     title: 'MD5 校验值',
     key: 'md5',
-    minWidth: 260,
+    minWidth: 230,
     render: (r) =>
       h('div', { style: 'display:flex;align-items:center;gap:4px;' }, [
         h('span', { class: 'mono text-secondary', style: 'font-size:12px;' }, r.md5),
@@ -336,26 +418,34 @@ const resColumns = computed<DataTableColumns<any>>(() => [
       ]),
   },
   {
+    title: '备注',
+    key: 'remark',
+    width: 150,
+    ellipsis: { tooltip: true },
+    render: (r) => h('span', { class: r.remark ? 'text-secondary' : 'muted', style: 'font-size:12px;' }, r.remark || '—'),
+  },
+  {
     title: '试用下载',
     key: 'trial_visible',
-    width: 100,
+    width: 96,
     render: (r) => h(NTag, { size: 'small', bordered: false, type: r.trial_visible ? 'info' : 'default' }, () => (r.trial_visible ? '试用可下' : '仅正式卡')),
   },
   {
     title: '状态',
     key: 'enabled',
-    width: 96,
+    width: 90,
     render: (r) => h(NTag, { size: 'small', bordered: false, type: r.enabled ? 'success' : 'default' }, () => (r.enabled ? '开放下载' : '已停用')),
   },
   {
     title: '操作',
     key: 'actions',
-    width: 176,
+    width: 210,
     fixed: 'right',
     render: (r) =>
-      authStore.canWrite
+      canWriteCloud.value
         ? h('div', { style: 'display:inline-flex;gap:10px;white-space:nowrap;' }, [
-            h(NButton, { text: true, size: 'small', type: 'primary', onClick: () => toggleResource(r) }, () => (r.enabled ? '停用' : '启用')),
+            h(NButton, { text: true, size: 'small', type: 'primary', onClick: () => openResEdit(r) }, () => '编辑'),
+            h(NButton, { text: true, size: 'small', onClick: () => toggleResource(r) }, () => (r.enabled ? '停用' : '启用')),
             h(NButton, { text: true, size: 'small', onClick: () => toggleResourceTrial(r) }, () => (r.trial_visible ? '仅正式卡' : '放行试用')),
             h(
               NPopconfirm,
@@ -380,32 +470,32 @@ const resColumns = computed<DataTableColumns<any>>(() => [
         <p class="page-head-sub">管理远程变量热更新、隔离沙箱云函数与云端静态资源</p>
       </div>
       <div>
-        <NTooltip v-if="tab === 'vars'" :disabled="authStore.canWrite">
+        <NTooltip v-if="tab === 'vars'" :disabled="canWriteCloud">
           <template #trigger>
-            <NButton type="primary" :disabled="!authStore.canWrite" @click="openVar()">
+            <NButton type="primary" :disabled="!canWriteCloud" @click="openVar()">
               <template #icon><NIcon :size="15"><Plus /></NIcon></template>
               新增变量
             </NButton>
           </template>
-          只读观察者无权操作
+          当前角色无云端配置写权限
         </NTooltip>
-        <NTooltip v-else-if="tab === 'functions'" :disabled="authStore.isSuperAdmin">
+        <NTooltip v-else-if="tab === 'functions'" :disabled="canWriteFunctions">
           <template #trigger>
-            <NButton type="primary" :disabled="!authStore.isSuperAdmin" @click="openFn()">
+            <NButton type="primary" :disabled="!canWriteFunctions" @click="openFn()">
               <template #icon><NIcon :size="15"><Plus /></NIcon></template>
               新建云函数
             </NButton>
           </template>
           仅超级管理员可读写沙箱云函数
         </NTooltip>
-        <NTooltip v-else :disabled="authStore.canWrite">
+        <NTooltip v-else :disabled="canWriteCloud">
           <template #trigger>
-            <NButton type="primary" :disabled="!authStore.canWrite" @click="openResModal">
+            <NButton type="primary" :disabled="!canWriteCloud" @click="openResModal">
               <template #icon><NIcon :size="15"><Upload /></NIcon></template>
               上传资源
             </NButton>
           </template>
-          只读观察者无权上传
+          当前角色无云端资源写权限
         </NTooltip>
       </div>
     </div>
@@ -417,25 +507,34 @@ const resColumns = computed<DataTableColumns<any>>(() => [
     </NTabs>
 
     <NCard v-if="tab === 'vars'" bordered class="table-card-fill">
-      <NDataTable :columns="varColumns" :data="vars" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="880" flex-height />
+      <NDataTable :columns="varColumns" :data="vars" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="960" flex-height />
     </NCard>
 
     <NCard v-else-if="tab === 'functions'" bordered class="table-card-fill">
-      <NDataTable :columns="fnColumns" :data="funcs" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="920" flex-height />
+      <NDataTable :columns="fnColumns" :data="funcs" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="980" flex-height />
     </NCard>
 
     <NCard v-else bordered class="table-card-fill">
-      <NDataTable :columns="resColumns" :data="resources" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="960" flex-height />
+      <NDataTable :columns="resColumns" :data="resources" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="1120" flex-height />
     </NCard>
 
     <!-- 变量 Modal（520px） -->
-    <NModal v-model:show="varModal" preset="card" title="保存远程变量" style="width: 520px;">
+    <NModal v-model:show="varModal" preset="card" :title="varEditing ? '编辑远程变量' : '新增远程变量'" style="width: 520px;">
       <NForm label-placement="top">
         <NFormItem label="变量键名">
-          <NInput v-model:value="varForm.key" placeholder="如 api_url" class="mono" />
+          <NInput v-model:value="varForm.key" :disabled="varEditing" placeholder="如 api_url" class="mono" />
         </NFormItem>
         <NFormItem label="变量值（支持纯文本或 JSON）">
           <NInput v-model:value="varForm.value" type="textarea" :rows="4" class="mono" />
+        </NFormItem>
+        <NFormItem label="定时生效时间（可选，留空立即下发）">
+          <NDatePicker
+            v-model:value="varForm.start_at"
+            type="datetime"
+            clearable
+            placeholder="留空则保存后立即生效"
+            style="width: 100%;"
+          />
         </NFormItem>
         <NFormItem label="备注">
           <NInput v-model:value="varForm.remark" placeholder="可选" />
@@ -490,6 +589,40 @@ const resColumns = computed<DataTableColumns<any>>(() => [
         <div class="flex-row" style="justify-content: flex-end;">
           <NButton secondary @click="resModal = false">取消</NButton>
           <NButton type="primary" :loading="resUploading" @click="uploadResource">上传资源</NButton>
+        </div>
+      </template>
+    </NModal>
+
+    <!-- 编辑资源属性 Modal（460px） -->
+    <NModal v-model:show="resEditModal" preset="card" :title="`编辑资源属性 · ${resEditForm.name}`" style="width: 460px;">
+      <NForm label-placement="top">
+        <NFormItem label="下载文件名">
+          <NInput v-model:value="resEditForm.filename" placeholder="客户端保存时建议使用的文件名" />
+        </NFormItem>
+        <NFormItem label="备注">
+          <NInput v-model:value="resEditForm.remark" placeholder="资源用途或版本说明" />
+        </NFormItem>
+        <div class="flex-col" style="gap: 8px;">
+          <div class="soft-panel flex-between">
+            <div>
+              <div style="font-size: 13px; font-weight: 500;">开放客户端下载</div>
+              <div class="muted" style="font-size: 12px;">停用后客户端请求该资源将返回不可用</div>
+            </div>
+            <NSwitch v-model:value="resEditForm.enabled" />
+          </div>
+          <div class="soft-panel flex-between">
+            <div>
+              <div style="font-size: 13px; font-weight: 500;">允许免费试用会话下载</div>
+              <div class="muted" style="font-size: 12px;">付费核心资源建议保持关闭</div>
+            </div>
+            <NSwitch v-model:value="resEditForm.trial_visible" />
+          </div>
+        </div>
+      </NForm>
+      <template #footer>
+        <div class="flex-row" style="justify-content: flex-end;">
+          <NButton secondary @click="resEditModal = false">取消</NButton>
+          <NButton type="primary" :loading="resEditSaving" @click="saveResEdit">保存修改</NButton>
         </div>
       </template>
     </NModal>

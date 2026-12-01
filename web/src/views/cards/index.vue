@@ -40,6 +40,16 @@ import CopyBtn from '@/components/CopyBtn.vue';
 const store = useAppStore();
 const authStore = useAuthStore();
 
+const canGenerate = computed(() => authStore.hasPerm('cards:generate'));
+const canFreeze = computed(() => authStore.hasPerm('cards:freeze'));
+const canBan = computed(() => authStore.hasPerm('cards:ban'));
+const canUnbind = computed(() => authStore.hasPerm('cards:unbind'));
+const canDelete = computed(() => authStore.hasPerm('cards:delete'));
+const canManageAdvanced = computed(() => authStore.hasPerm('cards:manage_advanced'));
+const hasAnyBatchPerm = computed(
+  () => canFreeze.value || canBan.value || canUnbind.value || canDelete.value || canManageAdvanced.value,
+);
+
 const items = ref<any[]>([]);
 const loading = ref(false);
 const total = ref(0);
@@ -215,6 +225,8 @@ async function execCardAction(
       unbind_all: '已解绑设备',
       add_time: '补时/扣时完成',
       add_points: '增减点数完成',
+      set_note: '备注已更新',
+      extra_unbinds: '额外解绑次数已更新',
       delete: '已删除',
     };
     const label = labelMap[action] || '操作完成';
@@ -265,8 +277,8 @@ async function submitBan() {
   );
 }
 
-// 补时/加点弹窗（420px）
-const adjustMode = ref<'time' | 'points' | null>(null);
+// 补时/加点/额外解绑次数弹窗（420px）
+const adjustMode = ref<'time' | 'points' | 'unbinds' | null>(null);
 const adjustOpen = computed({
   get: () => adjustMode.value !== null,
   set: (v: boolean) => {
@@ -277,10 +289,10 @@ const adjustTargetIds = ref<number[]>([]);
 const adjustTargetDetailId = ref<number | undefined>(undefined);
 const adjustVal = ref(24);
 
-function openAdjust(mode: 'time' | 'points', ids: number[], detailId?: number) {
+function openAdjust(mode: 'time' | 'points' | 'unbinds', ids: number[], detailId?: number, initialVal?: number) {
   adjustTargetIds.value = [...ids];
   adjustTargetDetailId.value = detailId;
-  adjustVal.value = mode === 'time' ? 24 : 50;
+  adjustVal.value = initialVal ?? (mode === 'time' ? 24 : mode === 'points' ? 50 : 1);
   adjustMode.value = mode;
 }
 
@@ -289,12 +301,66 @@ async function submitAdjust() {
   const ids = adjustTargetIds.value;
   const detailId = adjustTargetDetailId.value;
   const val = adjustVal.value ?? 0;
-  if (val === 0) return notify.error('变动数值不能为 0');
+  if (mode !== 'unbinds' && val === 0) return notify.error('变动数值不能为 0');
+  if (mode === 'unbinds' && val < 0) return notify.error('额外解绑次数不能为负数');
   adjustMode.value = null;
   if (mode === 'time') {
     await execCardAction(ids, 'add_time', { delta_seconds: Math.round(val * 3600) }, detailId);
   } else if (mode === 'points') {
     await execCardAction(ids, 'add_points', { delta_points: Math.round(val) }, detailId);
+  } else if (mode === 'unbinds') {
+    await execCardAction(ids, 'extra_unbinds', { extra_unbinds: Math.floor(val) }, detailId);
+  }
+}
+
+// 修改备注弹窗
+const noteModalOpen = ref(false);
+const noteTargetIds = ref<number[]>([]);
+const noteTargetDetailId = ref<number | undefined>(undefined);
+const noteVal = ref('');
+
+function openNoteModal(ids: number[], currentNote = '', detailId?: number) {
+  noteTargetIds.value = [...ids];
+  noteTargetDetailId.value = detailId;
+  noteVal.value = currentNote;
+  noteModalOpen.value = true;
+}
+
+async function submitNote() {
+  const ids = noteTargetIds.value;
+  const detailId = noteTargetDetailId.value;
+  noteModalOpen.value = false;
+  await execCardAction(ids, 'set_note', { note: noteVal.value.trim() }, detailId);
+}
+
+// 换绑设备弹窗
+const rebindModalOpen = ref(false);
+const rebindForm = reactive({ old_hwid: '', new_hwid: '' });
+const rebindBusy = ref(false);
+
+function openRebindModal(oldHwid: string) {
+  rebindForm.old_hwid = oldHwid;
+  rebindForm.new_hwid = '';
+  rebindModalOpen.value = true;
+}
+
+async function submitRebind() {
+  if (!detail.value) return;
+  if (!rebindForm.new_hwid.trim()) return notify.error('请填写新设备硬件码');
+  rebindBusy.value = true;
+  try {
+    await consoleApi.post(`/cards/${detail.value.id}/rebind`, {
+      old_hwid: rebindForm.old_hwid,
+      new_hwid: rebindForm.new_hwid.trim(),
+    });
+    notify.success('设备换绑成功');
+    rebindModalOpen.value = false;
+    await openDetail(detail.value.id);
+    await load();
+  } catch (e: any) {
+    notify.error(e.message);
+  } finally {
+    rebindBusy.value = false;
   }
 }
 
@@ -376,7 +442,7 @@ const statusTabs = [
 ];
 
 const columns = computed<DataTableColumns<any>>(() => [
-  ...(authStore.canWrite ? [{ type: 'selection' as const, width: 42 }] : []),
+  ...(hasAnyBatchPerm.value ? [{ type: 'selection' as const, width: 42 }] : []),
   {
     title: '卡密凭证',
     key: 'card_key',
@@ -438,7 +504,11 @@ const columns = computed<DataTableColumns<any>>(() => [
     width: 88,
     render: (c) =>
       c.points !== null
-        ? h('span', { class: 'mono text-primary', style: 'font-size:12px;white-space:nowrap;' }, `${c.points} / ${c.points_total} 点`)
+        ? h(
+            'span',
+            { class: 'mono text-primary', style: 'font-size:12px;white-space:nowrap;' },
+            c.points_total && c.points_total > 0 ? `${c.points} / ${c.points_total} 点` : `${c.points} 点`,
+          )
         : h('span', { class: 'mono muted' }, '—'),
   },
   {
@@ -470,16 +540,25 @@ const columns = computed<DataTableColumns<any>>(() => [
     width: 162,
     fixed: 'right',
     render: (c) => {
-      const moreOptions = [
-        { label: '补时 / 扣时', key: 'time' },
-        { label: '增减点数', key: 'points' },
-        { label: '解绑全部设备', key: 'unbind' },
-        { type: 'divider', key: 'd1' },
-        { label: '删除卡密', key: 'delete' },
-      ];
+      const moreOptions: any[] = [];
+      if (canManageAdvanced.value) {
+        moreOptions.push(
+          { label: '补时 / 扣时', key: 'time' },
+          { label: '增减点数', key: 'points' },
+          { label: '调整额外解绑次数', key: 'unbinds' },
+          { label: '修改备注', key: 'note' },
+        );
+      }
+      if (canUnbind.value) {
+        moreOptions.push({ label: '解绑全部设备', key: 'unbind' });
+      }
+      if (canDelete.value) {
+        if (moreOptions.length > 0) moreOptions.push({ type: 'divider', key: 'd1' });
+        moreOptions.push({ label: '删除卡密', key: 'delete' });
+      }
       return h('div', { style: 'display:inline-flex;align-items:center;gap:10px;white-space:nowrap;' }, [
         h(NButton, { text: true, size: 'small', type: 'primary', onClick: () => openDetail(c.id) }, () => '详情'),
-        authStore.canWrite && c.display_status !== 'banned' && c.frozen_by !== 'app'
+        canFreeze.value && c.display_status !== 'banned' && c.frozen_by !== 'app'
           ? h(
               NButton,
               {
@@ -491,7 +570,7 @@ const columns = computed<DataTableColumns<any>>(() => [
               () => (c.frozen_by ? '解冻' : '冻结'),
             )
           : null,
-        authStore.canWrite
+        canBan.value
           ? h(
               NButton,
               {
@@ -503,7 +582,7 @@ const columns = computed<DataTableColumns<any>>(() => [
               () => (c.status === 'banned' ? '解封' : '封禁'),
             )
           : null,
-        authStore.canWrite
+        moreOptions.length > 0
           ? h(
               NDropdown,
               {
@@ -512,6 +591,8 @@ const columns = computed<DataTableColumns<any>>(() => [
                 onSelect: (key: string) => {
                   if (key === 'time') openAdjust('time', [c.id]);
                   else if (key === 'points') openAdjust('points', [c.id]);
+                  else if (key === 'unbinds') openAdjust('unbinds', [c.id], undefined, c.extra_unbinds ?? 0);
+                  else if (key === 'note') openNoteModal([c.id], c.note || '');
                   else if (key === 'unbind') execCardAction([c.id], 'unbind_all');
                   else if (key === 'delete') execCardAction([c.id], 'delete');
                 },
@@ -537,7 +618,7 @@ const columns = computed<DataTableColumns<any>>(() => [
   <div class="page-frame">
     <div class="page-head">
       <div>
-        <h1 class="page-head-title">卡密管理</h1>
+        <h1 class="page-head-title">卡密总库</h1>
         <p class="page-head-sub">共 <strong class="mono" style="color: var(--yq-ink);">{{ total }}</strong> 张卡密 · 支持时长卡、永久卡、点卡与多设备绑定</p>
       </div>
       <div class="toolbar-group">
@@ -549,23 +630,23 @@ const columns = computed<DataTableColumns<any>>(() => [
           <template #icon><NIcon :size="14"><Download /></NIcon></template>
           导出 CSV
         </NButton>
-        <NTooltip :disabled="authStore.canWrite">
+        <NTooltip :disabled="canGenerate">
           <template #trigger>
-            <NButton secondary :disabled="!authStore.canWrite" @click="openImport">
+            <NButton secondary :disabled="!canGenerate" @click="openImport">
               <template #icon><NIcon :size="14"><Upload /></NIcon></template>
               导入
             </NButton>
           </template>
-          只读观察者无权导入
+          当前角色无制卡/导入权限
         </NTooltip>
-        <NTooltip :disabled="authStore.canWrite">
+        <NTooltip :disabled="canGenerate">
           <template #trigger>
-            <NButton type="primary" :disabled="!authStore.canWrite" @click="openGenerate">
+            <NButton type="primary" :disabled="!canGenerate" @click="openGenerate">
               <template #icon><NIcon :size="14"><Plus /></NIcon></template>
               生成卡密
             </NButton>
           </template>
-          只读观察者无权生成卡密
+          当前角色无制卡权限
         </NTooltip>
       </div>
     </div>
@@ -624,16 +705,18 @@ const columns = computed<DataTableColumns<any>>(() => [
       />
 
       <div class="table-card-footer">
-        <div v-if="selectedIds.length > 0 && authStore.canWrite" class="batch-inline">
+        <div v-if="selectedIds.length > 0 && hasAnyBatchPerm" class="batch-inline">
           <span>已选 <strong class="mono text-primary">{{ selectedIds.length }}</strong> 项：</span>
-          <NButton text size="small" type="primary" @click="openAdjust('time', selectedIds)">补时</NButton>
-          <NButton text size="small" type="primary" @click="openAdjust('points', selectedIds)">加点</NButton>
-          <NButton text size="small" @click="execCardAction(selectedIds, 'unbind_all')">解绑设备</NButton>
-          <NButton text size="small" type="warning" @click="execCardAction(selectedIds, 'freeze')">冻结</NButton>
-          <NButton text size="small" @click="execCardAction(selectedIds, 'unfreeze')">解冻</NButton>
-          <NButton text size="small" type="error" @click="openBanModal(selectedIds)">封禁</NButton>
-          <NButton text size="small" type="success" @click="execCardAction(selectedIds, 'unban')">解封</NButton>
-          <NButton text size="small" type="error" @click="execCardAction(selectedIds, 'delete')">删除</NButton>
+          <NButton v-if="canManageAdvanced" text size="small" type="primary" @click="openAdjust('time', selectedIds)">补时</NButton>
+          <NButton v-if="canManageAdvanced" text size="small" type="primary" @click="openAdjust('points', selectedIds)">加点</NButton>
+          <NButton v-if="canManageAdvanced" text size="small" @click="openAdjust('unbinds', selectedIds, undefined, 1)">额外解绑</NButton>
+          <NButton v-if="canManageAdvanced" text size="small" @click="openNoteModal(selectedIds)">备注</NButton>
+          <NButton v-if="canUnbind" text size="small" @click="execCardAction(selectedIds, 'unbind_all')">解绑设备</NButton>
+          <NButton v-if="canFreeze" text size="small" type="warning" @click="execCardAction(selectedIds, 'freeze')">冻结</NButton>
+          <NButton v-if="canFreeze" text size="small" @click="execCardAction(selectedIds, 'unfreeze')">解冻</NButton>
+          <NButton v-if="canBan" text size="small" type="error" @click="openBanModal(selectedIds)">封禁</NButton>
+          <NButton v-if="canBan" text size="small" type="success" @click="execCardAction(selectedIds, 'unban')">解封</NButton>
+          <NButton v-if="canDelete" text size="small" type="error" @click="execCardAction(selectedIds, 'delete')">删除</NButton>
           <NButton text size="small" @click="selected = []">取消</NButton>
         </div>
         <span v-else class="muted" style="font-size: 12.5px;">共 {{ total }} 条记录</span>
@@ -673,11 +756,13 @@ const columns = computed<DataTableColumns<any>>(() => [
           </div>
 
           <!-- 28px 生命周期快捷操作条 -->
-          <div v-if="authStore.canWrite" class="flex-row" style="flex-wrap: wrap; gap: 8px;">
-            <NButton size="small" secondary @click="openAdjust('time', [detail.id], detail.id)">补时/扣时</NButton>
-            <NButton size="small" secondary @click="openAdjust('points', [detail.id], detail.id)">增减点数</NButton>
+          <div v-if="hasAnyBatchPerm" class="flex-row" style="flex-wrap: wrap; gap: 8px;">
+            <NButton v-if="canManageAdvanced" size="small" secondary @click="openAdjust('time', [detail.id], detail.id)">补时/扣时</NButton>
+            <NButton v-if="canManageAdvanced" size="small" secondary @click="openAdjust('points', [detail.id], detail.id)">增减点数</NButton>
+            <NButton v-if="canManageAdvanced" size="small" secondary @click="openAdjust('unbinds', [detail.id], detail.id, detail.extra_unbinds ?? 0)">额外解绑次数</NButton>
+            <NButton v-if="canManageAdvanced" size="small" secondary @click="openNoteModal([detail.id], detail.note || '', detail.id)">修改备注</NButton>
             <NButton
-              v-if="detail.status !== 'banned'"
+              v-if="canFreeze && detail.display_status !== 'banned' && detail.frozen_by !== 'app'"
               size="small"
               secondary
               :type="detail.frozen_by ? 'warning' : 'default'"
@@ -686,6 +771,7 @@ const columns = computed<DataTableColumns<any>>(() => [
               {{ detail.frozen_by ? '解冻' : '冻结' }}
             </NButton>
             <NButton
+              v-if="canBan"
               size="small"
               secondary
               :type="detail.status === 'banned' ? 'success' : 'error'"
@@ -693,10 +779,14 @@ const columns = computed<DataTableColumns<any>>(() => [
             >
               {{ detail.status === 'banned' ? '解封' : '封禁' }}
             </NButton>
-            <NButton size="small" quaternary type="error" style="margin-left: auto;" @click="execCardAction([detail.id], 'delete', {}, detail.id)">
+            <NButton v-if="canDelete" size="small" quaternary type="error" style="margin-left: auto;" @click="execCardAction([detail.id], 'delete', {}, detail.id)">
               删除
             </NButton>
           </div>
+
+          <NAlert v-if="detail.frozen_by === 'app'" type="warning" :show-icon="false">
+            该卡密因所属应用处于全局维护冻结状态而暂停计费，需在「应用管理」解冻应用后统一恢复。
+          </NAlert>
 
           <NAlert v-if="detail.ban_reason" type="error" :show-icon="false">
             封禁原因：{{ detail.ban_reason }}
@@ -716,11 +806,17 @@ const columns = computed<DataTableColumns<any>>(() => [
               <span class="mono">{{ detail.expire_at ? fmtTime(detail.expire_at) : '永久 / 未激活' }}</span>
             </NDescriptionsItem>
             <NDescriptionsItem label="点数配额">
-              <span class="mono">{{ detail.points !== null ? `${detail.points} / ${detail.points_total} 点` : '纯时长卡' }}</span>
+              <span class="mono">
+                {{ detail.points !== null ? (detail.points_total && detail.points_total > 0 ? `${detail.points} / ${detail.points_total} 点` : `${detail.points} 点`) : '纯时长卡' }}
+              </span>
             </NDescriptionsItem>
             <NDescriptionsItem label="解绑配额">
-              <span class="mono">{{ detail.unbind_count }}/{{ detail.max_unbinds < 0 ? '∞' : detail.max_unbinds }}</span>
+              <span class="mono">{{ detail.unbind_count }}/{{ detail.max_unbinds < 0 ? '∞' : detail.max_unbinds + (detail.extra_unbinds || 0) }}</span>
+              <span v-if="detail.extra_unbinds > 0" class="mono text-primary" style="margin-left: 4px; font-size: 11.5px;">(+{{ detail.extra_unbinds }})</span>
               <span class="text-success" style="margin-left: 6px; font-size: 12px;">免费余 {{ detail.free_unbinds_left }}</span>
+            </NDescriptionsItem>
+            <NDescriptionsItem label="备注" :span="2">
+              <span :class="detail.note ? 'text-secondary' : 'muted'">{{ detail.note || '—' }}</span>
             </NDescriptionsItem>
           </NDescriptions>
 
@@ -728,7 +824,7 @@ const columns = computed<DataTableColumns<any>>(() => [
           <div>
             <div class="flex-between" style="margin-bottom: 8px;">
               <strong style="font-size: 13.5px;">已绑定设备 ({{ detail.devices.length }}/{{ detail.max_devices }})</strong>
-              <NPopconfirm v-if="authStore.canWrite && detail.devices.length > 0" @positive-click="unbindDevice()">
+              <NPopconfirm v-if="canUnbind && detail.devices.length > 0" @positive-click="unbindDevice()">
                 <template #trigger>
                   <NButton size="small" secondary>
                     <template #icon><NIcon :size="13"><Unlink /></NIcon></template>
@@ -747,12 +843,15 @@ const columns = computed<DataTableColumns<any>>(() => [
                     {{ d.last_ip || '—' }} · 登录 {{ d.login_count }} 次 · {{ fmtTime(d.last_login_at) }}
                   </div>
                 </div>
-                <NPopconfirm v-if="authStore.canWrite" @positive-click="unbindDevice(d.hwid)">
-                  <template #trigger>
-                    <NButton text size="small" type="error">解绑</NButton>
-                  </template>
-                  确认解绑此设备？
-                </NPopconfirm>
+                <div class="flex-row" style="gap: 10px; flex-shrink: 0;">
+                  <NButton v-if="canManageAdvanced" text size="small" type="primary" @click="openRebindModal(d.hwid)">换绑</NButton>
+                  <NPopconfirm v-if="canUnbind" @positive-click="unbindDevice(d.hwid)">
+                    <template #trigger>
+                      <NButton text size="small" type="error">解绑</NButton>
+                    </template>
+                    确认解绑此设备？
+                  </NPopconfirm>
+                </div>
               </div>
             </div>
             <NEmpty v-else size="small" description="暂未绑定任何设备" style="padding: 16px 0;" />
@@ -777,7 +876,7 @@ const columns = computed<DataTableColumns<any>>(() => [
                   </div>
                   <div class="mono text-secondary" style="font-size: 12px; word-break: break-all; margin-top: 2px;">{{ row.value }}</div>
                 </div>
-                <NPopconfirm v-if="authStore.canWrite" @positive-click="delCardKv(row.key)">
+                <NPopconfirm v-if="canManageAdvanced" @positive-click="delCardKv(row.key)">
                   <template #trigger>
                     <NButton quaternary size="tiny" type="error">
                       <template #icon><NIcon :size="13"><Trash2 /></NIcon></template>
@@ -789,7 +888,7 @@ const columns = computed<DataTableColumns<any>>(() => [
             </div>
             <NEmpty v-else size="small" description="暂无云端 KV 数据" style="padding: 12px 0;" />
 
-            <div v-if="authStore.canWrite" class="soft-panel flex-col" style="gap: 10px; padding: 12px;">
+            <div v-if="canManageAdvanced" class="soft-panel flex-col" style="gap: 10px; padding: 12px;">
               <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
                 <NInput v-model:value="kvForm.key" size="medium" placeholder="键名 key" class="mono" />
                 <NInput v-model:value="kvForm.value" size="medium" placeholder="键值 value" />
@@ -861,25 +960,75 @@ const columns = computed<DataTableColumns<any>>(() => [
       </template>
     </NModal>
 
-    <!-- 补时/加点 Modal（420px） -->
+    <!-- 补时/加点/额外解绑 Modal（420px） -->
     <NModal
       v-model:show="adjustOpen"
       preset="card"
-      :title="adjustMode === 'time' ? (adjustTargetIds.length > 1 ? '批量补时/扣时' : '补时/扣时') : (adjustTargetIds.length > 1 ? '批量增减点数' : '增减点数')"
+      :title="
+        adjustMode === 'time'
+          ? (adjustTargetIds.length > 1 ? '批量补时/扣时' : '补时/扣时')
+          : adjustMode === 'points'
+            ? (adjustTargetIds.length > 1 ? '批量增减点数' : '增减点数')
+            : (adjustTargetIds.length > 1 ? '批量设置额外解绑次数' : '设置额外解绑次数')
+      "
       style="width: 420px;"
     >
       <NForm label-placement="top">
         <NFormItem
-          :label="adjustMode === 'time' ? '变更小时数（正数补时，负数扣时）' : '变更点数（正数加点，负数扣点）'"
+          :label="
+            adjustMode === 'time'
+              ? '变更小时数（正数补时，负数扣时）'
+              : adjustMode === 'points'
+                ? '变更点数（正数加点，负数扣点）'
+                : '额外赠送解绑次数（0~1000，覆盖当前赠送值）'
+          "
           :show-feedback="false"
         >
-          <NInputNumber v-model:value="adjustVal" style="width: 100%;" />
+          <NInputNumber v-model:value="adjustVal" :min="adjustMode === 'unbinds' ? 0 : undefined" :max="adjustMode === 'unbinds' ? 1000 : undefined" style="width: 100%;" />
         </NFormItem>
       </NForm>
       <template #footer>
         <div class="flex-row" style="justify-content: flex-end;">
           <NButton secondary @click="adjustOpen = false">取消</NButton>
           <NButton type="primary" @click="submitAdjust">确认应用</NButton>
+        </div>
+      </template>
+    </NModal>
+
+    <!-- 修改备注 Modal（420px） -->
+    <NModal
+      v-model:show="noteModalOpen"
+      preset="card"
+      :title="noteTargetIds.length > 1 ? `批量修改 ${noteTargetIds.length} 张卡密备注` : '修改卡密备注'"
+      style="width: 420px;"
+    >
+      <NForm label-placement="top">
+        <NFormItem label="卡密备注" :show-feedback="false">
+          <NInput v-model:value="noteVal" placeholder="输入客户备注或订单编号，留空清除" :maxlength="200" @keyup.enter="submitNote" />
+        </NFormItem>
+      </NForm>
+      <template #footer>
+        <div class="flex-row" style="justify-content: flex-end;">
+          <NButton secondary @click="noteModalOpen = false">取消</NButton>
+          <NButton type="primary" @click="submitNote">保存备注</NButton>
+        </div>
+      </template>
+    </NModal>
+
+    <!-- 换绑设备 Modal（440px） -->
+    <NModal v-model:show="rebindModalOpen" preset="card" title="换绑设备硬件码" style="width: 440px;">
+      <NForm label-placement="top">
+        <NFormItem label="原设备 HWID">
+          <NInput :value="rebindForm.old_hwid" readonly class="mono" />
+        </NFormItem>
+        <NFormItem label="新设备 HWID" :show-feedback="false">
+          <NInput v-model:value="rebindForm.new_hwid" placeholder="输入目标设备硬件码" class="mono" :maxlength="128" @keyup.enter="submitRebind" />
+        </NFormItem>
+      </NForm>
+      <template #footer>
+        <div class="flex-row" style="justify-content: flex-end;">
+          <NButton secondary @click="rebindModalOpen = false">取消</NButton>
+          <NButton type="primary" :loading="rebindBusy" @click="submitRebind">确认换绑</NButton>
         </div>
       </template>
     </NModal>
@@ -898,7 +1047,7 @@ const columns = computed<DataTableColumns<any>>(() => [
         <NFormItem label="封禁原因（可选，将返回给客户端）">
           <NInput v-model:value="banForm.reason" placeholder="如：违规共享卡密" />
         </NFormItem>
-        <div class="soft-panel flex-between">
+        <div v-if="canFreeze" class="soft-panel flex-between">
           <div>
             <div style="font-size: 13px; font-weight: 500;">封禁期间暂停倒计时</div>
             <div class="muted" style="font-size: 12px;">解封时自动补回封禁期间消耗的时长</div>

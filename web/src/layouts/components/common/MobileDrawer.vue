@@ -1,9 +1,15 @@
 <script setup lang="ts">
-import Search from '../header/Search.vue'
+import { Moon, SlidersHorizontal, Sun } from 'lucide-vue-next'
+import { useAppStore } from '@/store'
 import UserCenter from '../header/UserCenter.vue'
-import Setting from './Setting.vue'
 
 const showDrawer = defineModel<boolean>('show', { default: false })
+const appStore = useAppStore()
+
+function openSettings() {
+  showDrawer.value = false
+  appStore.showSetting = true
+}
 </script>
 
 <template>
@@ -18,17 +24,31 @@ const showDrawer = defineModel<boolean>('show', { default: false })
       <template #header>
         <div class="flex items-center">
           <UserCenter />
-          <div class="ml-auto" />
-          <Search />
         </div>
       </template>
 
       <slot />
 
       <template #footer>
-        <DarkModeSwitch />
-        <div class="ml-auto" />
-        <Setting />
+        <div class="flex-between" style="width: 100%;">
+          <n-button quaternary size="small" @click="appStore.toggleColorMode()">
+            <template #icon>
+              <n-icon :size="15">
+                <Sun v-if="appStore.dark" />
+                <Moon v-else />
+              </n-icon>
+            </template>
+            {{ appStore.dark ? '宋韵影青' : '月映影青' }}
+          </n-button>
+          <n-button quaternary size="small" @click="openSettings">
+            <template #icon>
+              <n-icon :size="15">
+                <SlidersHorizontal />
+              </n-icon>
+            </template>
+            界面外观
+          </n-button>
+        </div>
       </template>
     </n-drawer-content>
   </n-drawer>

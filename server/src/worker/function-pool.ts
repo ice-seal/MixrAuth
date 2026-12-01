@@ -329,7 +329,11 @@ export async function closeFunctionPool(): Promise<void> {
     list.map((s) => {
       s.dead = true;
       if (s.hardTimer) clearTimeout(s.hardTimer);
+      const inflight = s.active;
       s.active = null;
+      if (inflight) {
+        inflight.reject(new ApiError(E.FUNC_ERROR, '服务端正在关闭'));
+      }
       return s.worker.terminate();
     }),
   );

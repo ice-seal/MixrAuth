@@ -28,7 +28,15 @@ function parseBool(raw: string | undefined, def: boolean): boolean {
   return def;
 }
 
-/** Cloudflare 官方回源网段：默认与本机回环一起信任，直连 / 本机反代 / Cloudflare 均开箱即用且防 IP 伪造 */
+function parseIntClamped(raw: string | undefined, def: number, min: number, max?: number): number {
+  const n = Number((raw ?? '').trim());
+  if (!Number.isFinite(n) || (raw ?? '').trim() === '') return def;
+  const v = Math.floor(n);
+  if (max !== undefined) return Math.max(min, Math.min(max, v));
+  return Math.max(min, v);
+}
+
+/** Cloudflare 官方回源网段：需在源站防火墙锁定后显式通过 TRUST_PROXY=loopback,cloudflare 启用 */
 export const CLOUDFLARE_CIDRS: readonly string[] = [
   '173.245.48.0/20', '103.21.244.0/22', '103.22.200.0/22', '103.31.4.0/22',
   '141.101.64.0/18', '108.162.192.0/18', '190.93.240.0/20', '188.114.96.0/20',
@@ -65,7 +73,7 @@ export const config = {
   serverRoot,
   version: readVersion(),
   host: process.env.HOST || '0.0.0.0',
-  port: Number(process.env.PORT || 8080),
+  port: parseIntClamped(process.env.PORT, 8080, 1, 65535),
   dataDir,
   dbPath: path.join(dataDir, 'mixrauth.db'),
   blobsDir: path.join(dataDir, 'blobs'),
@@ -77,11 +85,11 @@ export const config = {
   adminUser: (process.env.ADMIN_USER || 'admin').trim(),
   adminPass: process.env.ADMIN_PASS || '',
   seedDemo: parseBool(process.env.SEED_DEMO, true),
-  /** 业务安全与资源限制常量 */
-  resourceMaxMb: Math.max(1, Math.min(200, Number(process.env.RESOURCE_MAX_MB || 20))),
-  maxAgentLevel: Math.max(1, Math.min(20, Number(process.env.MAX_AGENT_LEVEL || 3))),
-  trialPerIpPerDay: Math.max(1, Number(process.env.TRIAL_PER_IP_PER_DAY || 50)),
-  rateGlobalPerMin: Math.max(60, Number(process.env.RATE_GLOBAL_PER_MIN || 600)),
-  rateApiPerMin: Math.max(30, Number(process.env.RATE_API_PER_MIN || 180)),
-  rateLoginPerMin: Math.max(5, Number(process.env.RATE_LOGIN_PER_MIN || 15)),
+  /** 业务安全与资源限制常量（进程启动时注入，修改需重启生效） */
+  resourceMaxMb: parseIntClamped(process.env.RESOURCE_MAX_MB, 20, 1, 200),
+  maxAgentLevel: parseIntClamped(process.env.MAX_AGENT_LEVEL, 3, 1, 20),
+  trialPerIpPerDay: parseIntClamped(process.env.TRIAL_PER_IP_PER_DAY, 50, 1),
+  rateGlobalPerMin: parseIntClamped(process.env.RATE_GLOBAL_PER_MIN, 600, 60),
+  rateApiPerMin: parseIntClamped(process.env.RATE_API_PER_MIN, 180, 30),
+  rateLoginPerMin: parseIntClamped(process.env.RATE_LOGIN_PER_MIN, 15, 5),
 } as const;

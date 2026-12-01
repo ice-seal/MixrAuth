@@ -21,7 +21,6 @@ export interface AppItem {
 const { VITE_DEFAULT_LANG, VITE_COPYRIGHT_INFO, VITE_APP_NAME } = import.meta.env
 
 const docEle = ref(document.documentElement)
-const { isFullscreen, toggle } = useFullscreen(docEle)
 const { system, store } = useColorMode({ emitAuto: true })
 const isMobile = useMediaQuery('(max-width: 768px)')
 
@@ -66,9 +65,6 @@ export const useAppStore = defineStore('app-store', {
       const isDark = (store.value === 'auto' ? system.value : store.value) === 'dark'
       return buildYingqingTheme(isDark, state.primaryColor)
     },
-    fullScreen() {
-      return isFullscreen.value
-    },
     isMobile() {
       return isMobile.value
     },
@@ -105,7 +101,9 @@ export const useAppStore = defineStore('app-store', {
     },
     setBrandName(name?: string) {
       if (name && name.trim()) {
-        this.brandName = name.trim()
+        const trimmed = name.trim()
+        this.brandName = trimmed
+        this.footerText = `${trimmed} · 软件授权与云验证控制台`
       }
     },
     setSiteUrl(url?: string) {
@@ -173,9 +171,6 @@ export const useAppStore = defineStore('app-store', {
     },
     toggleCollapse() {
       this.collapsed = !this.collapsed
-    },
-    toggleFullScreen() {
-      toggle()
     },
     async reloadPage(delay = 220) {
       this.loadFlag = false

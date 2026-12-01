@@ -11,6 +11,7 @@ import { z } from 'zod';
 import { config } from '../../config.js';
 import {
   addLog,
+  addLogSurviving,
   getActiveAnnouncements,
   getApp,
   getCard,
@@ -111,8 +112,9 @@ function bearerToken(req: FastifyRequest): string | null {
   return t || null;
 }
 
-function verifySessionEntitlement(app: AppRow, session: SessionRow): { card?: CardRow; trial?: TrialRow } {
+function verifySessionEntitlement(app: AppRow, session: SessionRow, ip: string): { card?: CardRow; trial?: TrialRow } {
   if (isBlacklisted(app.app_id, 'hwid', session.hwid)) {
+    addLogSurviving('blacklist_hit', { appId: app.app_id, cardKey: session.card_key, ip, detail: { hwid: session.hwid } });
     throw new ApiError(E.BLACKLISTED);
   }
   if (app.status === 'disabled') throw new ApiError(E.APP_DISABLED);
@@ -138,12 +140,12 @@ function verifySessionEntitlement(app: AppRow, session: SessionRow): { card?: Ca
   return { card };
 }
 
-function requireActiveCardForSession(app: AppRow, session: SessionRow, resolvedCard?: CardRow): CardRow {
+function requireActiveCardForSession(app: AppRow, session: SessionRow, ip: string, resolvedCard?: CardRow): CardRow {
   if (session.is_trial || !session.card_key) {
     throw new ApiError(E.BAD_REQUEST, '试用会话不支持此操作');
   }
   if (resolvedCard) return resolvedCard;
-  return verifySessionEntitlement(app, session).card!;
+  return verifySessionEntitlement(app, session, ip).card!;
 }
 
 // ---------- Zod 参数校验 ----------
@@ -253,6 +255,7 @@ export function registerClientRoutes(fastify: FastifyInstance): void {
 
       try {
         if (isBlacklisted(appRow.app_id, 'ip', req.ip)) {
+          addLogSurviving('blacklist_hit', { appId: appRow.app_id, ip: req.ip, detail: { endpoint, type: 'ip' } });
           throw new ApiError(E.BLACKLISTED);
         }
         if (opts.replayGuard) {
@@ -266,7 +269,7 @@ export function registerClientRoutes(fastify: FastifyInstance): void {
           if (!token) throw new ApiError(E.NOT_LOGGED_IN);
           session = authenticateSession(appRow.app_id, token);
           if (!opts.skipEntitlementCheck) {
-            const ent = verifySessionEntitlement(appRow, session);
+            const ent = verifySessionEntitlement(appRow, session, req.ip);
             card = ent.card;
             trial = ent.trial;
           }
@@ -285,9 +288,10 @@ export function registerClientRoutes(fastify: FastifyInstance): void {
   }
 
   // 0. 无状态应用初始化（按 X-App-Id 拉取该应用的公共策略、心跳间隔、解绑扣时、试用开关、更新与公告）
-  signedPost('/api/v1/init', { auth: false, msg: '初始化成功' }, ({ req, app }) => {
+  signedPost('/api/v1/init', { auth: false, msg: '初始化成功' }, ({ req, app, ip }) => {
     const b = parseOr400(initBody, req.body ?? {});
     if (b.hwid && isBlacklisted(app.app_id, 'hwid', b.hwid)) {
+      addLogSurviving('blacklist_hit', { appId: app.app_id, ip, detail: { hwid: b.hwid, endpoint: '/api/v1/init' } });
       throw new ApiError(E.BLACKLISTED);
     }
     const hasUpdate = !!b.version && !!app.latest_version && compareVersion(b.version, app.latest_version) < 0;
@@ -331,17 +335,26 @@ export function registerClientRoutes(fastify: FastifyInstance): void {
     return clientTrial({ app, ...b, ip });
   });
 
-  // 3. 心跳保活（含变量热更新与心跳间隔同步）
-  signedPost('/api/v1/heartbeat', { auth: true, msg: '心跳正常' }, ({ req, app, session, ip }) => {
+  // 3. 心跳保活（含变量热更新与心跳间隔同步，复用前置鉴权结果避免重复查库）
+  signedPost('/api/v1/heartbeat', { auth: true, msg: '心跳正常' }, ({ req, app, session, card, trial, ip }) => {
     const b = parseOr400(heartbeatBody, req.body ?? {});
+    const isTrial = Boolean(session!.is_trial);
+    const preVerified = isTrial
+      ? trial
+        ? { expireAt: trial.expire_at, points: null }
+        : undefined
+      : card
+        ? { expireAt: card.expire_at, points: card.points }
+        : undefined;
     return clientHeartbeat({
       app,
       tokenHash: session!.token_hash,
       cardKey: session!.card_key,
       hwid: session!.hwid,
-      isTrial: Boolean(session!.is_trial),
+      isTrial,
       varsVersion: b.vars_version,
       ip,
+      preVerified,
     });
   });
 
@@ -411,7 +424,7 @@ export function registerClientRoutes(fastify: FastifyInstance): void {
 
   // 10. 扣点
   signedPost('/api/v1/consume-points', { auth: true, replayGuard: true, msg: '扣点成功' }, ({ req, app, session, card, ip }) => {
-    const activeCard = requireActiveCardForSession(app, session!, card);
+    const activeCard = requireActiveCardForSession(app, session!, ip, card);
     const b = parseOr400(consumePointsBody, req.body);
     return clientConsumePoints(app.app_id, activeCard.card_key, b.amount, b.reason ?? '', ip);
   });
@@ -427,7 +440,7 @@ export function registerClientRoutes(fastify: FastifyInstance): void {
       if (!trial || trial.expire_at <= Date.now()) throw new ApiError(E.TRIAL_ENDED);
       expireAt = trial.expire_at;
     } else {
-      const activeCard = requireActiveCardForSession(app, s, card);
+      const activeCard = requireActiveCardForSession(app, s, ip, card);
       cardType = activeCard.card_type;
       expireAt = activeCard.expire_at;
       points = activeCard.points;
@@ -450,8 +463,8 @@ export function registerClientRoutes(fastify: FastifyInstance): void {
   });
 
   // 12. 卡密云端 KV 存取
-  signedPost('/api/v1/card-data', { auth: true, replayGuard: true, msg: '操作成功' }, ({ req, app, session, card }) => {
-    const activeCard = requireActiveCardForSession(app, session!, card);
+  signedPost('/api/v1/card-data', { auth: true, replayGuard: true, msg: '操作成功' }, ({ req, app, session, card, ip }) => {
+    const activeCard = requireActiveCardForSession(app, session!, ip, card);
     const b = parseOr400(cardDataBody, req.body);
     if (b.op === 'get') {
       const data = getCardDataMap(activeCard.id);
@@ -513,7 +526,10 @@ export function registerClientRoutes(fastify: FastifyInstance): void {
       let banned = false;
       if (b.type === 'report' && b.ban_card && s.card_key) {
         run(
-          "UPDATE cards SET status = 'banned', banned_by = 'client_guard', ban_reason = ? WHERE app_id = ? AND card_key = ?",
+          `UPDATE cards SET
+            status = 'banned', ban_until = NULL, ban_freeze = 0, banned_by = 'client_guard', ban_reason = ?,
+            frozen_by = NULL, frozen_at = NULL, frozen_remaining_ms = NULL, frozen_op = NULL
+           WHERE app_id = ? AND card_key = ?`,
           b.reason,
           app.app_id,
           s.card_key,
@@ -543,6 +559,7 @@ export function registerClientRoutes(fastify: FastifyInstance): void {
       return reply.code(403).send({ code: E.APP_DISABLED, msg: '应用已停用或冻结' });
     }
     if (isBlacklisted(res.app_id, 'ip', req.ip)) {
+      addLogSurviving('blacklist_hit', { appId: res.app_id, ip: req.ip, detail: { endpoint: '/api/v1/resource', type: 'ip' } });
       return reply.code(403).send({ code: E.BLACKLISTED, msg: EMSG[E.BLACKLISTED] });
     }
     const file = blobPath(res.blob_sha256);

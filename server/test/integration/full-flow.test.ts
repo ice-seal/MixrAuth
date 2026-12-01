@@ -1106,4 +1106,260 @@ describe('MixrAuth 全链路集成测试', () => {
     assert.ok(activeNotices.some((n) => n.title === '节前备货提醒' && n.type === 'popup'));
     assert.ok(!activeNotices.some((n) => n.title === '未来定时公告'));
   });
+
+  it('13. 全面审计回归：应用冻结/封禁状态机、永久卡赠点、版本下限、风控与平台日志、代理到期级联与防错校验', async () => {
+    const app2Info = (
+      await app.inject({ method: 'GET', url: '/console/api/apps/app2', headers: { authorization: `Bearer ${adminToken}` } })
+    ).json().data;
+    const app2Pub = app2Info.sign_pub as string;
+
+    // 1. 生成两张时长卡测试：应用冻结 + 封禁 -> 应用解冻 -> 解封（无僵尸冻结），以及应用冻结期间手动解冻 -> 转为 frozen_by='app'
+    const app2Cts = (
+      await app.inject({ method: 'GET', url: '/console/api/apps/app2/card-types', headers: { authorization: `Bearer ${adminToken}` } })
+    ).json().data;
+    const monthCt2 = app2Cts.find((c: any) => c.duration_seconds !== null) ?? app2Cts[0];
+    const genRes = await app.inject({
+      method: 'POST',
+      url: '/console/api/cards/generate',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { app_id: 'app2', card_type_id: monthCt2.id, count: 2 },
+    });
+    assert.equal(genRes.statusCode, 200);
+    const [keyA, keyB] = genRes.json().data.cards as [string, string];
+
+    const loginA = await v2Call('/api/v1/login', 'app2', app2Pub, { card_key: keyA, hwid: 'HWID-A2-1', version: '1.0.0' });
+    assert.equal(loginA.code, E.OK);
+    const loginB = await v2Call('/api/v1/login', 'app2', app2Pub, { card_key: keyB, hwid: 'HWID-A2-2', version: '1.0.0' });
+    assert.equal(loginB.code, E.OK);
+
+    const listA2 = (
+      await app.inject({ method: 'GET', url: '/console/api/cards?app_id=app2', headers: { authorization: `Bearer ${adminToken}` } })
+    ).json().data.items;
+    const cardA = listA2.find((c: any) => c.card_key === keyA);
+    const cardB = listA2.find((c: any) => c.card_key === keyB);
+
+    // 手动冻结 B，再全局冻结 app2
+    await app.inject({
+      method: 'POST',
+      url: '/console/api/cards/batch',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { ids: [cardB.id], action: 'freeze' },
+    });
+    await app.inject({ method: 'POST', url: '/console/api/apps/app2/freeze', headers: { authorization: `Bearer ${adminToken}` } });
+
+    // 应用冻结期间：封禁 A（不开启 ban_freeze）+ 手动解冻 B
+    await app.inject({
+      method: 'POST',
+      url: '/console/api/cards/batch',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { ids: [cardA.id], action: 'ban', ban_reason: 'audit_test' },
+    });
+    await app.inject({
+      method: 'POST',
+      url: '/console/api/cards/batch',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { ids: [cardB.id], action: 'unfreeze' },
+    });
+
+    // 验证 B 在应用冻结期间手动解冻后自动转入 frozen_by='app'（仍不可登录）
+    const detailBWhileAppFrozen = (
+      await app.inject({ method: 'GET', url: `/console/api/cards/${cardB.id}`, headers: { authorization: `Bearer ${adminToken}` } })
+    ).json().data;
+    assert.equal(detailBWhileAppFrozen.frozen_by, 'app');
+
+    // 解冻 app2 -> B 恢复 active；再解封 A -> A 无僵尸 frozen_by，可直接登录
+    await app.inject({ method: 'POST', url: '/console/api/apps/app2/unfreeze', headers: { authorization: `Bearer ${adminToken}` } });
+    await app.inject({
+      method: 'POST',
+      url: '/console/api/cards/batch',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { ids: [cardA.id], action: 'unban' },
+    });
+    const detailAAfter = (
+      await app.inject({ method: 'GET', url: `/console/api/cards/${cardA.id}`, headers: { authorization: `Bearer ${adminToken}` } })
+    ).json().data;
+    assert.equal(detailAAfter.frozen_by, null);
+    assert.equal(detailAAfter.display_status, 'active');
+    const reloginA = await v2Call('/api/v1/login', 'app2', app2Pub, { card_key: keyA, hwid: 'HWID-A2-1', version: '1.0.0' });
+    assert.equal(reloginA.code, E.OK);
+    const reloginB = await v2Call('/api/v1/login', 'app2', app2Pub, { card_key: keyB, hwid: 'HWID-A2-2', version: '1.0.0' });
+    assert.equal(reloginB.code, E.OK);
+
+    // 2. 永久卡额外赠点并扣完至 0 -> 仍可正常心跳与重新登录（不被误判纯点卡耗尽）
+    const permCt = (
+      await app.inject({
+        method: 'POST',
+        url: '/console/api/apps/app2/card-types',
+        headers: { authorization: `Bearer ${adminToken}` },
+        payload: { name: '永久VIP', duration_seconds: null, points: 0, price: 9900, max_devices: 1 },
+      })
+    ).json().data;
+    const permGen = await app.inject({
+      method: 'POST',
+      url: '/console/api/cards/generate',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { app_id: 'app2', card_type_id: permCt.id, count: 1 },
+    });
+    const permKey = permGen.json().data.cards[0] as string;
+    const permLogin = await v2Call('/api/v1/login', 'app2', app2Pub, { card_key: permKey, hwid: 'HWID-PERM-1', version: '1.0.0' });
+    assert.equal(permLogin.code, E.OK);
+    const permTok = permLogin.data.token as string;
+    const permCard = (
+      await app.inject({ method: 'GET', url: `/console/api/cards?app_id=app2&q=${encodeURIComponent(permKey)}`, headers: { authorization: `Bearer ${adminToken}` } })
+    ).json().data.items[0];
+    await app.inject({
+      method: 'POST',
+      url: '/console/api/cards/batch',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { ids: [permCard.id], action: 'add_points', delta_points: 2 },
+    });
+    const consumeRes = await v2Call('/api/v1/consume-points', 'app2', app2Pub, { amount: 2, reason: 'use_bonus' }, permTok);
+    assert.equal(consumeRes.code, E.OK);
+    assert.equal(consumeRes.data.points, 0);
+    const permHb = await v2Call('/api/v1/heartbeat', 'app2', app2Pub, {}, permTok);
+    assert.equal(permHb.code, E.OK);
+    const permRelogin = await v2Call('/api/v1/login', 'app2', app2Pub, { card_key: permKey, hwid: 'HWID-PERM-1', version: '1.0.0' });
+    assert.equal(permRelogin.code, E.OK);
+
+    // 3. min_version 拒绝空 version 绕过
+    await app.inject({
+      method: 'PUT',
+      url: '/console/api/apps/app2',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { min_version: '2.0.0' },
+    });
+    const emptyVerLogin = await v2Call('/api/v1/login', 'app2', app2Pub, { card_key: permKey, hwid: 'HWID-PERM-1', version: '' });
+    assert.equal(emptyVerLogin.code, E.VERSION_TOO_LOW);
+    const okVerLogin = await v2Call('/api/v1/login', 'app2', app2Pub, { card_key: permKey, hwid: 'HWID-PERM-1', version: '2.0.0' });
+    assert.equal(okVerLogin.code, E.OK);
+    const okTok = okVerLogin.data.token as string;
+    await app.inject({
+      method: 'PUT',
+      url: '/console/api/apps/app2',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { min_version: '' },
+    });
+
+    // 4. 云函数日限审计(func_limit) + 重名更新 400 + 风控 7 日聚合 + 平台级审计日志与导出
+    const fn1 = (
+      await app.inject({
+        method: 'POST',
+        url: '/console/api/apps/app2/functions',
+        headers: { authorization: `Bearer ${adminToken}` },
+        payload: { name: 'limit_fn', code: 'function main() { return { ok: true }; }', daily_limit: 1 },
+      })
+    ).json().data;
+    assert.ok(fn1.id);
+    const fn2 = (
+      await app.inject({
+        method: 'POST',
+        url: '/console/api/apps/app2/functions',
+        headers: { authorization: `Bearer ${adminToken}` },
+        payload: { name: 'other_fn', code: 'function main() { return 1; }' },
+      })
+    ).json().data;
+    const dupFn = await app.inject({
+      method: 'PUT',
+      url: `/console/api/functions/${fn2.id}`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { name: 'limit_fn' },
+    });
+    assert.equal(dupFn.statusCode, 400);
+
+    const call1 = await v2Call('/api/v1/call', 'app2', app2Pub, { name: 'limit_fn' }, okTok);
+    assert.equal(call1.code, E.OK);
+    const call2 = await v2Call('/api/v1/call', 'app2', app2Pub, { name: 'limit_fn' }, okTok);
+    assert.equal(call2.code, E.FUNC_LIMIT);
+
+    const funcLimitLogs = await app.inject({
+      method: 'GET',
+      url: '/console/api/logs?action=func_limit',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(funcLimitLogs.statusCode, 200);
+    assert.ok(funcLimitLogs.json().data.items.some((l: any) => l.action === 'func_limit'));
+
+    const riskRes = await app.inject({
+      method: 'GET',
+      url: '/console/api/risk-events',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(riskRes.statusCode, 200);
+    const riskData = riskRes.json().data;
+    assert.equal(riskData.daily.length, 7);
+    assert.ok(riskData.daily.reduce((s: number, d: any) => s + d.count, 0) >= 1);
+
+    const platformLogs = await app.inject({
+      method: 'GET',
+      url: '/console/api/logs?app_id=__platform__',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(platformLogs.statusCode, 200);
+    assert.ok(platformLogs.json().data.items.length >= 1);
+    assert.ok(platformLogs.json().data.items.every((l: any) => l.app_id === null));
+
+    const exportCsv = await app.inject({
+      method: 'GET',
+      url: '/console/api/logs/export?app_id=__platform__&q=super',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(exportCsv.statusCode, 200);
+    assert.ok(exportCsv.body.includes('super'));
+
+    // 5. 代理到期级联下推 + 余额>0 禁止删除 + L1 委派下级名额给 L2
+    const agList = (
+      await app.inject({ method: 'GET', url: '/console/api/agents', headers: { authorization: `Bearer ${adminToken}` } })
+    ).json().data.items;
+    const ag1 = agList.find((a: any) => a.username === 'agent1');
+    const ag2 = agList.find((a: any) => a.username === 'agent2');
+
+    // 先给 agent1 设置有效期 -> 自动级联收紧 agent2.expire_at
+    const parentExp = Date.now() + 86400_000;
+    const setExp = await app.inject({
+      method: 'PUT',
+      url: `/console/api/agents/${ag1.id}`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { expire_at: parentExp, max_sub_agents: 5, caps: ['ban', 'unbind', 'freeze', 'sub_agent'] },
+    });
+    assert.equal(setExp.statusCode, 200);
+
+    // L1 代理登录并委派 max_sub_agents=3 给直属 L2 下级 agent2（不会因 expire_at 死锁报错）
+    const ag1Tok = (
+      await app.inject({
+        method: 'POST',
+        url: '/console/api/auth/login',
+        payload: { username: 'agent1', password: 'AgentPassword1' },
+      })
+    ).json().data.token;
+    const delegateSub = await app.inject({
+      method: 'PUT',
+      url: `/console/api/agents/${ag2.id}`,
+      headers: { authorization: `Bearer ${ag1Tok}` },
+      payload: { caps: ['sub_agent'], max_sub_agents: 3 },
+    });
+    assert.equal(delegateSub.statusCode, 200, delegateSub.body);
+    assert.equal(delegateSub.json().data.max_sub_agents, 3);
+    assert.equal(delegateSub.json().data.expire_at, parentExp);
+
+    // 余额 > 0 的代理不可删除
+    const delWithBal = await app.inject({
+      method: 'DELETE',
+      url: `/console/api/agents/${ag1.id}`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(delWithBal.statusCode, 400);
+
+    // 6. 不存在卡密写 KV 返回 404（非 500）& 非 GET 未知路径返回 JSON 404（非 SPA HTML）
+    const missingKv = await app.inject({
+      method: 'POST',
+      url: '/console/api/cards/999999/data',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { key: 'k', value: 'v' },
+    });
+    assert.equal(missingKv.statusCode, 404);
+
+    const unknownPost = await app.inject({ method: 'POST', url: '/unknown/nonexistent-endpoint', payload: {} });
+    assert.equal(unknownPost.statusCode, 404);
+    assert.equal(unknownPost.json().code, 404);
+  });
 });

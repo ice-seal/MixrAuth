@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-# 1. 构建极简前端（Vue 3 + Tailwind CSS v4）
+# 1. 构建统一控制台前端（Vue 3 + Naive UI）
 FROM node:24-bookworm-slim AS web-builder
 WORKDIR /build/web
 COPY web/package.json web/package-lock.json ./

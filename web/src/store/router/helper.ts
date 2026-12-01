@@ -109,7 +109,7 @@ export function createMenus(userRoutes: AppRoute.RowRoute[]): MenuOption[] {
   const authStore = useAuthStore()
   const resultMenus = standardizedRoutes(userRoutes).filter(i => canAccessRoute(i.meta))
 
-  // 代理身份：归入单一「渠道工作台」分组，并把「账号安全」纳入侧栏方便快捷改密
+  // 代理身份：归入单一「代理工作台」分组，并把「账号与安全」纳入侧栏方便快捷改密
   if (authStore.isAgent) {
     const agentOrder = ['/dashboard', '/make-cards', '/agents', '/sessions', '/balance-logs', '/user-center']
     const items = resultMenus
@@ -121,7 +121,7 @@ export function createMenus(userRoutes: AppRoute.RowRoute[]): MenuOption[] {
     return [
       {
         type: 'group',
-        label: '渠道工作台',
+        label: '代理工作台',
         key: 'grp-channel',
         children: items,
       },

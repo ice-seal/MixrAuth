@@ -280,6 +280,8 @@ export function principalToPublic(p: ConsolePrincipal) {
       : undefined,
     brand_name: settings.brand_name,
     site_url: settings.site_url,
+    version: config.version,
+    max_agent_level: config.maxAgentLevel,
   };
 }
 

@@ -125,10 +125,14 @@ describe('core/card-state 纯状态机', () => {
       { field: 'expire_at', value: now + 60_000 },
     );
     // H8: 纯点卡归零 -> denyCode 返回 POINTS_EXHAUSTED 且 displayStatus 为 expired
+    assert.equal(denyCode({ status: 'active', frozen_by: null, expire_at: null, points: 0, points_total: 100 }, false, now), E.POINTS_EXHAUSTED);
+    assert.equal(displayStatus({ status: 'active', frozen_by: null, expire_at: null, points: 0, points_total: 100 }, false, now), 'expired');
     assert.equal(denyCode({ status: 'active', frozen_by: null, expire_at: null, points: 0 }, false, now), E.POINTS_EXHAUSTED);
-    assert.equal(displayStatus({ status: 'active', frozen_by: null, expire_at: null, points: 0 }, false, now), 'expired');
+    // 永久卡额外赠点用完（points_total === 0 哨兵）-> 保持 active，不锁卡
+    assert.equal(denyCode({ status: 'active', frozen_by: null, expire_at: null, points: 0, points_total: 0 }, false, now), null);
+    assert.equal(displayStatus({ status: 'active', frozen_by: null, expire_at: null, points: 0, points_total: 0 }, false, now), 'active');
     // H8: 混合卡（仍有时长但点数为 0）-> denyCode 允许登录且 displayStatus 为 active
-    assert.equal(denyCode({ status: 'active', frozen_by: null, expire_at: now + 60_000, points: 0 }, false, now), null);
-    assert.equal(displayStatus({ status: 'active', frozen_by: null, expire_at: now + 60_000, points: 0 }, false, now), 'active');
+    assert.equal(denyCode({ status: 'active', frozen_by: null, expire_at: now + 60_000, points: 0, points_total: 50 }, false, now), null);
+    assert.equal(displayStatus({ status: 'active', frozen_by: null, expire_at: now + 60_000, points: 0, points_total: 50 }, false, now), 'active');
   });
 });

@@ -63,6 +63,8 @@ declare namespace Entity {
     agent_profile?: AgentProfile
     brand_name?: string
     site_url?: string
+    version?: string
+    max_agent_level?: number
   }
 
   interface Message {

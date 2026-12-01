@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.16)
 project(mixrauth_cpp_sdk LANGUAGES CXX)
 
+if(NOT WIN32)
+    message(FATAL_ERROR "MixrAuth C++ SDK currently targets Windows (WinHTTP + BCrypt).")
+endif()
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -10,7 +14,7 @@ add_library(mixrauth STATIC
     mixrauth.cpp
 )
 target_include_directories(mixrauth PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_compile_definitions(mixrauth PUBLIC UNICODE _UNICODE)
+target_compile_definitions(mixrauth PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 if(MSVC)
     target_compile_options(mixrauth PRIVATE /utf-8 /W4 /WX)
 endif()

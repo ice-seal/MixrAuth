@@ -65,13 +65,39 @@ let restartTimer = null;
 let quickExits = 0;
 let startedAt = 0;
 
+function loadDotEnv(filePath) {
+  const loaded = {};
+  let raw;
+  try {
+    raw = fs.readFileSync(filePath, 'utf8');
+  } catch {
+    return loaded;
+  }
+  if (raw.charCodeAt(0) === 0xfeff) raw = raw.slice(1);
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq <= 0) continue;
+    const key = trimmed.slice(0, eq).trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+    let val = trimmed.slice(eq + 1).trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1);
+    }
+    loaded[key] = val;
+  }
+  return loaded;
+}
+
 function start() {
   restartTimer = null;
   rotateIfBig();
   startedAt = Date.now();
+  const dotEnv = loadDotEnv(path.join(serverDir, '.env'));
   child = spawn(process.execPath, ['dist/index.js'], {
     cwd: serverDir,
-    env: { ...process.env, NODE_ENV: 'production', MIXRAUTH_SUPERVISOR: 'windows' },
+    env: { ...dotEnv, ...process.env, NODE_ENV: 'production', MIXRAUTH_SUPERVISOR: 'windows' },
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     windowsHide: true,
   });

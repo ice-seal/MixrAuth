@@ -10,7 +10,6 @@ import {
   NEmpty,
   NSkeleton,
   NScrollbar,
-  NTooltip,
   NModal,
   type DataTableColumns,
 } from 'naive-ui';
@@ -377,15 +376,10 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
           <template #icon><NIcon :size="15"><RefreshCw /></NIcon></template>
           刷新
         </NButton>
-        <NTooltip :disabled="authStore.canWrite">
-          <template #trigger>
-            <NButton type="primary" :disabled="!authStore.canWrite" @click="router.push('/cards')">
-              <template #icon><NIcon :size="15"><Plus /></NIcon></template>
-              管理卡密
-            </NButton>
-          </template>
-          当前为只读观察者账号，无写操作权限
-        </NTooltip>
+        <NButton v-if="authStore.hasPerm('cards:read')" type="primary" @click="router.push('/cards')">
+          <template #icon><NIcon :size="15"><Plus /></NIcon></template>
+          {{ authStore.hasPerm('cards:generate') ? '管理卡密' : '查看卡密' }}
+        </NButton>
       </div>
     </div>
 
@@ -393,7 +387,7 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
     <NCard v-if="store.apps.length === 0 && !loading" bordered style="flex: 1; display: flex; align-items: center; justify-content: center;">
       <NEmpty description="尚未创建应用，请先创建第一个应用开始发卡与授权管理">
         <template #extra>
-          <NButton type="primary" @click="router.push('/apps')">前往创建第一个应用</NButton>
+          <NButton v-if="authStore.hasPerm('apps:write')" type="primary" @click="router.push('/apps')">前往创建第一个应用</NButton>
         </template>
       </NEmpty>
     </NCard>
@@ -556,7 +550,7 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
           <div v-else class="empty-table-wrap">
             <NEmpty size="small" description="暂未配置卡种规则">
               <template #extra>
-                <NButton size="small" secondary @click="router.push('/card-types')">前往创建卡种</NButton>
+                <NButton v-if="authStore.hasPerm('card_types:write')" size="small" secondary @click="router.push('/card-types')">前往创建卡种</NButton>
               </template>
             </NEmpty>
           </div>

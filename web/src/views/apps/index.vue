@@ -16,6 +16,7 @@ import {
   NSwitch,
   NScrollbar,
   NEmpty,
+  NPopconfirm,
   NTooltip,
 } from 'naive-ui';
 import { Plus, RefreshCw } from 'lucide-vue-next';
@@ -27,6 +28,8 @@ import CopyBtn from '@/components/CopyBtn.vue';
 
 const store = useAppStore();
 const authStore = useAuthStore();
+const canWriteApps = computed(() => authStore.hasPerm('apps:write'));
+const canDeleteApps = computed(() => authStore.hasPerm('apps:delete'));
 
 // 创建/编辑应用
 const editOpen = ref(false);
@@ -251,6 +254,17 @@ async function publishVer() {
   }
 }
 
+async function deleteVer(v: any) {
+  if (!verModalApp.value) return;
+  try {
+    await consoleApi.del(`/versions/${v.id}`);
+    notify.success(`版本 v${v.version} 记录已删除`);
+    verList.value = await consoleApi.get(`/apps/${encodeURIComponent(verModalApp.value.app_id)}/versions`);
+  } catch (e: any) {
+    notify.error(e.message);
+  }
+}
+
 function integrityLabel(mode: string) {
   if (mode === 'enforce') return '强制拦截';
   if (mode === 'log') return '仅记录';
@@ -284,14 +298,14 @@ const integrityOptions = [
         <h1 class="page-head-title">应用管理</h1>
         <p class="page-head-sub">每个应用拥有独立的 ECDSA P-256 签名密钥、卡种规则、云端配置与版本策略</p>
       </div>
-      <NTooltip :disabled="authStore.canWrite">
+      <NTooltip :disabled="canWriteApps">
         <template #trigger>
-          <NButton type="primary" :disabled="!authStore.canWrite" @click="openCreate">
+          <NButton type="primary" :disabled="!canWriteApps" @click="openCreate">
             <template #icon><NIcon :size="15"><Plus /></NIcon></template>
             新建应用
           </NButton>
         </template>
-        只读观察者无权新建应用
+        当前角色无应用写权限
       </NTooltip>
     </div>
 
@@ -299,7 +313,7 @@ const integrityOptions = [
       <NCard v-if="store.apps.length === 0" bordered>
         <NEmpty description="还没有任何应用，创建一个应用后将自动生成独立签名密钥与默认卡种" style="padding: 40px 0;">
           <template #extra>
-            <NButton v-if="authStore.canWrite" type="primary" @click="openCreate">新建应用</NButton>
+            <NButton v-if="canWriteApps" type="primary" @click="openCreate">新建应用</NButton>
           </template>
         </NEmpty>
       </NCard>
@@ -352,11 +366,11 @@ const integrityOptions = [
                 <div class="flex-row" style="gap: 14px; flex-wrap: wrap;">
                   <NButton text size="small" type="primary" @click="openKeyModal(a)">公钥与 SDK</NButton>
                   <NButton text size="small" @click="openVersions(a)">版本发布</NButton>
-                  <NButton v-if="authStore.canWrite" text size="small" @click="openEdit(a)">配置</NButton>
+                  <NButton v-if="canWriteApps" text size="small" @click="openEdit(a)">配置</NButton>
                 </div>
                 <div class="flex-row" style="gap: 12px;">
                   <NButton
-                    v-if="authStore.canWrite"
+                    v-if="canWriteApps"
                     text
                     size="small"
                     :type="a.frozen_at ? 'success' : 'warning'"
@@ -364,7 +378,7 @@ const integrityOptions = [
                   >
                     {{ a.frozen_at ? '解冻应用' : '冻结应用' }}
                   </NButton>
-                  <NButton v-if="authStore.isSuperAdmin" text size="small" type="error" @click="removeApp(a)">删除</NButton>
+                  <NButton v-if="canDeleteApps" text size="small" type="error" @click="removeApp(a)">删除</NButton>
                 </div>
               </div>
             </template>
@@ -454,7 +468,7 @@ const integrityOptions = [
           <pre class="code-box" style="margin: 0;">{{ buildCppSnippet(store.siteUrl || '', keyModalApp.app_id, keyModalApp.sign_pub) }}</pre>
         </div>
 
-        <div v-if="authStore.isSuperAdmin" class="soft-panel flex-col" style="gap: 10px;">
+        <div v-if="canDeleteApps" class="soft-panel flex-col" style="gap: 10px;">
           <div class="flex-row" style="font-weight: 600; font-size: 13.5px;">
             <NIcon :size="15" class="text-danger"><RefreshCw /></NIcon>
             <span>重置验签密钥</span>
@@ -475,7 +489,7 @@ const integrityOptions = [
     <!-- 版本发布 Modal（680px） -->
     <NModal v-model:show="verModalOpen" preset="card" :title="`版本管理 · ${verModalApp?.app_id}`" style="width: 680px;">
       <div class="flex-col" style="gap: 16px;">
-        <div v-if="authStore.canWrite" class="soft-panel">
+        <div v-if="canWriteApps" class="soft-panel">
           <NForm label-placement="top">
             <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px;">
               <NFormItem label="最新版本号">
@@ -507,8 +521,8 @@ const integrityOptions = [
         </div>
 
         <div class="flex-col" style="gap: 8px; max-height: 220px; overflow-y: auto;">
-          <div v-for="v in verList" :key="v.id" class="soft-panel flex-between" style="padding: 10px 14px;">
-            <div>
+          <div v-for="v in verList" :key="v.id" class="soft-panel flex-between" style="padding: 10px 14px; gap: 12px;">
+            <div style="min-width: 0; flex: 1;">
               <div class="flex-row">
                 <strong class="mono">v{{ v.version }}</strong>
                 <span v-if="v.min_version" class="mono muted" style="font-size: 12px;">最低 v{{ v.min_version }}</span>
@@ -516,7 +530,15 @@ const integrityOptions = [
               </div>
               <div v-if="v.update_notes" class="text-secondary" style="font-size: 12.5px; margin-top: 4px;">{{ v.update_notes }}</div>
             </div>
-            <span class="mono muted" style="font-size: 12px; flex-shrink: 0;">{{ fmtTime(v.created_at) }}</span>
+            <div class="flex-row" style="gap: 10px; flex-shrink: 0;">
+              <span class="mono muted" style="font-size: 12px;">{{ fmtTime(v.created_at) }}</span>
+              <NPopconfirm v-if="canWriteApps" @positive-click="deleteVer(v)">
+                <template #trigger>
+                  <NButton text size="small" type="error">删除</NButton>
+                </template>
+                确认删除历史版本记录 v{{ v.version }}？（不影响应用当前已生效版本号）
+              </NPopconfirm>
+            </div>
           </div>
           <NEmpty v-if="verList.length === 0" size="small" description="暂无历史发布记录" />
         </div>

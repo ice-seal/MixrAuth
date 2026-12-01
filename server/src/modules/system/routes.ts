@@ -8,7 +8,7 @@ import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { config } from '../../config.js';
-import { all, count, db, likeArg, one, run } from '../../db/index.js';
+import { all, count, db, likeArg, one, run, transaction } from '../../db/index.js';
 import { getSystemSettings, updateSystemSettings } from '../../db/settings.js';
 import type { AdminRow, BlacklistRow, LogRow } from '../../db/types.js';
 import { addLog, getActiveAgentNotices, getApp, invalidateWhitelistCache } from '../../core/audit.js';
@@ -16,7 +16,7 @@ import { hashPasswordAsync } from '../../crypto/index.js';
 import { ApiError, E } from '../../errors.js';
 import { getDirectChildrenCount, getSubtreeIds } from '../agents/service.js';
 import { requireConsole } from '../auth/index.js';
-import { kickByHwid, onlineBreakdown } from '../cards/sessions.js';
+import { kickByHwid, kickByIp, onlineBreakdown } from '../cards/sessions.js';
 import { csvCell, idParam, nullableTs, ok, opOf, paging, parseOr400 } from '../shared.js';
 
 const createAdminSchema = z.object({
@@ -108,7 +108,7 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       `SELECT COUNT(*) AS c FROM cards c JOIN apps a ON a.app_id = c.app_id
        WHERE c.status = 'active' AND c.frozen_by IS NULL AND a.frozen_at IS NULL
          AND (c.expire_at IS NULL OR c.expire_at > ?)
-         AND NOT (c.expire_at IS NULL AND c.points IS NOT NULL AND c.points <= 0)${whereCardApp}`,
+         AND NOT (c.expire_at IS NULL AND c.points IS NOT NULL AND c.points <= 0 AND COALESCE(c.points_total, -1) != 0)${whereCardApp}`,
       now,
       ...appArg,
     );
@@ -117,7 +117,11 @@ export function registerSystemRoutes(app: FastifyInstance): void {
        WHERE c.status = 'unused' AND c.frozen_by IS NULL AND a.frozen_at IS NULL${whereCardApp}`,
       ...appArg,
     );
-    const bannedCards = count(`SELECT COUNT(*) AS c FROM cards WHERE status = 'banned'${whereApp}`, ...appArg);
+    const bannedCards = count(
+      `SELECT COUNT(*) AS c FROM cards WHERE status = 'banned' AND (ban_until IS NULL OR ban_until > ?)${whereApp}`,
+      now,
+      ...appArg,
+    );
     const frozenCards = count(
       `SELECT COUNT(*) AS c FROM cards c JOIN apps a ON a.app_id = c.app_id
        WHERE c.status != 'banned' AND (c.frozen_by IS NOT NULL OR a.frozen_at IS NOT NULL)${whereCardApp}`,
@@ -183,16 +187,17 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       `SELECT
          ct.id, ct.app_id, ct.name, ct.duration_seconds, ct.points, ct.price, ct.enabled,
          COUNT(c.id) AS total,
-         SUM(CASE WHEN c.id IS NOT NULL AND c.status = 'active' AND c.frozen_by IS NULL AND a.frozen_at IS NULL AND (c.expire_at IS NULL OR c.expire_at > ?) AND NOT (c.expire_at IS NULL AND c.points IS NOT NULL AND c.points <= 0) THEN 1 ELSE 0 END) AS active,
+         SUM(CASE WHEN c.id IS NOT NULL AND c.status = 'active' AND c.frozen_by IS NULL AND a.frozen_at IS NULL AND (c.expire_at IS NULL OR c.expire_at > ?) AND NOT (c.expire_at IS NULL AND c.points IS NOT NULL AND c.points <= 0 AND COALESCE(c.points_total, -1) != 0) THEN 1 ELSE 0 END) AS active,
          SUM(CASE WHEN c.id IS NOT NULL AND c.status = 'unused' AND c.frozen_by IS NULL AND a.frozen_at IS NULL THEN 1 ELSE 0 END) AS unused,
          SUM(CASE WHEN c.id IS NOT NULL AND c.status != 'banned' AND (c.frozen_by IS NOT NULL OR a.frozen_at IS NOT NULL) THEN 1 ELSE 0 END) AS frozen,
-         SUM(CASE WHEN c.id IS NOT NULL AND c.status = 'banned' THEN 1 ELSE 0 END) AS banned
+         SUM(CASE WHEN c.id IS NOT NULL AND c.status = 'banned' AND (c.ban_until IS NULL OR c.ban_until > ?) THEN 1 ELSE 0 END) AS banned
        FROM card_types ct
        JOIN apps a ON a.app_id = ct.app_id
        LEFT JOIN cards c ON c.card_type_id = ct.id
        ${ctWhere}
        GROUP BY ct.id
        ORDER BY ct.sort ASC, ct.id ASC`,
+      now,
       now,
       ...appArg,
     );
@@ -220,10 +225,9 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       };
     });
 
-    const recentLogs = all<LogRow>(
-      `SELECT * FROM logs WHERE 1=1${whereApp} ORDER BY id DESC LIMIT 12`,
-      ...appArg,
-    );
+    const recentLogs = appId
+      ? all<LogRow>('SELECT * FROM logs WHERE app_id = ? OR app_id IS NULL ORDER BY id DESC LIMIT 12', appId)
+      : all<LogRow>('SELECT * FROM logs ORDER BY id DESC LIMIT 12');
 
     return ok(reply, {
       kind: 'admin',
@@ -252,7 +256,7 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     });
   });
 
-  // ---------- 风控风险事件 ----------
+  // ---------- 风控风险事件（含精确 7 日按日全量聚合，不再受单页截断影响） ----------
   app.get('/console/api/risk-events', { preHandler: requireConsole('security:read') }, async (req, reply) => {
     const q = (req.query ?? {}) as Record<string, string | undefined>;
     const p = paging(q);
@@ -270,7 +274,20 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       p.pageSize,
       p.offset,
     );
-    return ok(reply, { total, items });
+
+    const todayStart = new Date();
+    todayStart.setHours(0, 0, 0, 0);
+    const t0 = todayStart.getTime();
+    const daily: Array<{ date: string; count: number }> = [];
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(t0 - i * 86400_000);
+      const start = d.getTime();
+      const end = start + 86400_000;
+      const label = `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const c = count(`SELECT COUNT(*) AS c FROM logs WHERE ${sqlWhere} AND created_at >= ? AND created_at < ?`, ...params, start, end);
+      daily.push({ date: label, count: c });
+    }
+    return ok(reply, { total, items, daily });
   });
 
   // ---------- 管理员管理（super_admin） ----------
@@ -281,63 +298,73 @@ export function registerSystemRoutes(app: FastifyInstance): void {
 
   app.post('/console/api/admins', { preHandler: requireConsole('admins:manage') }, async (req, reply) => {
     const body = parseOr400(createAdminSchema, req.body);
-    if (one('SELECT id FROM admins WHERE username = ?', body.username)) {
-      throw new ApiError(E.BAD_REQUEST, `管理员 "${body.username}" 已存在`);
-    }
-    if (one("SELECT id FROM agents WHERE username = ? AND status != 'deleted'", body.username)) {
-      throw new ApiError(E.BAD_REQUEST, `用户名 "${body.username}" 已被代理账号占用`);
-    }
-    const now = Date.now();
     const passHash = await hashPasswordAsync(body.password);
-    const r = run(
-      'INSERT INTO admins (username, pass_hash, role, created_at) VALUES (?,?,?,?)',
-      body.username,
-      passHash,
-      body.role,
-      now,
-    );
-    const id = Number(r.lastInsertRowid);
-    addLog('admin_create', { ip: req.ip, detail: { username: body.username, role: body.role }, operator: opOf(req) });
+    const now = Date.now();
+    const id = transaction(() => {
+      if (one('SELECT id FROM admins WHERE username = ?', body.username)) {
+        throw new ApiError(E.BAD_REQUEST, `管理员 "${body.username}" 已存在`);
+      }
+      if (one("SELECT id FROM agents WHERE username = ? AND status != 'deleted'", body.username)) {
+        throw new ApiError(E.BAD_REQUEST, `用户名 "${body.username}" 已被代理账号占用`);
+      }
+      const r = run(
+        'INSERT INTO admins (username, pass_hash, role, created_at) VALUES (?,?,?,?)',
+        body.username,
+        passHash,
+        body.role,
+        now,
+      );
+      const newId = Number(r.lastInsertRowid);
+      addLog('admin_create', { ip: req.ip, detail: { username: body.username, role: body.role }, operator: opOf(req) });
+      return newId;
+    });
     return ok(reply, { id, username: body.username, role: body.role, created_at: now });
   });
 
   app.put('/console/api/admins/:id', { preHandler: requireConsole('admins:manage') }, async (req, reply) => {
     const id = idParam((req.params as { id: string }).id, '管理员 ID');
-    const cur = one<AdminRow>('SELECT * FROM admins WHERE id = ?', id);
-    if (!cur) throw new ApiError(E.BAD_REQUEST, '管理员不存在', undefined, 404);
     const body = parseOr400(updateAdminSchema, req.body);
-    if (cur.role === 'super_admin' && body.role && body.role !== 'super_admin') {
-      if (count("SELECT COUNT(*) AS c FROM admins WHERE role = 'super_admin'") <= 1) {
-        throw new ApiError(E.BAD_REQUEST, '至少保留一名超级管理员');
-      }
-    }
+    const passHash = body.password ? await hashPasswordAsync(body.password) : null;
     const now = Date.now();
-    if (body.password) {
-      const passHash = await hashPasswordAsync(body.password);
-      run(
-        'UPDATE admins SET role = ?, pass_hash = ?, pass_changed_at = ? WHERE id = ?',
-        body.role ?? cur.role,
-        passHash,
-        now,
-        id,
-      );
-    } else if (body.role) {
-      run('UPDATE admins SET role = ? WHERE id = ?', body.role, id);
-    }
-    addLog('admin_update', { ip: req.ip, detail: { id, role: body.role }, operator: opOf(req) });
+    transaction(() => {
+      const cur = one<AdminRow>('SELECT * FROM admins WHERE id = ?', id);
+      if (!cur) throw new ApiError(E.BAD_REQUEST, '管理员不存在', undefined, 404);
+      if (id === req.principal!.id && body.role && body.role !== cur.role) {
+        throw new ApiError(E.BAD_REQUEST, '不能修改当前登录账号自身的角色');
+      }
+      if (cur.role === 'super_admin' && body.role && body.role !== 'super_admin') {
+        if (count("SELECT COUNT(*) AS c FROM admins WHERE role = 'super_admin'") <= 1) {
+          throw new ApiError(E.BAD_REQUEST, '至少保留一名超级管理员');
+        }
+      }
+      if (passHash) {
+        run(
+          'UPDATE admins SET role = ?, pass_hash = ?, pass_changed_at = ? WHERE id = ?',
+          body.role ?? cur.role,
+          passHash,
+          now,
+          id,
+        );
+      } else if (body.role) {
+        run('UPDATE admins SET role = ? WHERE id = ?', body.role, id);
+      }
+      addLog('admin_update', { ip: req.ip, detail: { id, role: body.role, reset_pass: Boolean(passHash) }, operator: opOf(req) });
+    });
     return ok(reply, one('SELECT id, username, role, last_login_at, created_at FROM admins WHERE id = ?', id));
   });
 
   app.delete('/console/api/admins/:id', { preHandler: requireConsole('admins:manage') }, async (req, reply) => {
     const id = idParam((req.params as { id: string }).id, '管理员 ID');
     if (id === req.principal!.id) throw new ApiError(E.BAD_REQUEST, '不能删除当前登录账号');
-    const cur = one<AdminRow>('SELECT * FROM admins WHERE id = ?', id);
-    if (!cur) throw new ApiError(E.BAD_REQUEST, '管理员不存在', undefined, 404);
-    if (cur.role === 'super_admin' && count("SELECT COUNT(*) AS c FROM admins WHERE role = 'super_admin'") <= 1) {
-      throw new ApiError(E.BAD_REQUEST, '至少保留一名超级管理员');
-    }
-    run('DELETE FROM admins WHERE id = ?', id);
-    addLog('admin_delete', { ip: req.ip, detail: { id, username: cur.username }, operator: opOf(req) });
+    transaction(() => {
+      const cur = one<AdminRow>('SELECT * FROM admins WHERE id = ?', id);
+      if (!cur) throw new ApiError(E.BAD_REQUEST, '管理员不存在', undefined, 404);
+      if (cur.role === 'super_admin' && count("SELECT COUNT(*) AS c FROM admins WHERE role = 'super_admin'") <= 1) {
+        throw new ApiError(E.BAD_REQUEST, '至少保留一名超级管理员');
+      }
+      run('DELETE FROM admins WHERE id = ?', id);
+      addLog('admin_delete', { ip: req.ip, detail: { id, username: cur.username }, operator: opOf(req) });
+    });
     return ok(reply, { deleted: true });
   });
 
@@ -345,9 +372,16 @@ export function registerSystemRoutes(app: FastifyInstance): void {
   app.get('/console/api/blacklist', { preHandler: requireConsole('security:read') }, async (req, reply) => {
     const q = (req.query ?? {}) as Record<string, string | undefined>;
     const p = paging(q);
-    const where: string[] = ['1=1'];
+    const now = Date.now();
+    const where: string[] = [];
     const params: (string | number)[] = [];
-    if (q.app_id) {
+    if (q.include_expired !== '1') {
+      where.push('(expire_at IS NULL OR expire_at > ?)');
+      params.push(now);
+    }
+    if (q.app_id === '__global__') {
+      where.push('app_id IS NULL');
+    } else if (q.app_id) {
       where.push('(app_id IS NULL OR app_id = ?)');
       params.push(q.app_id);
     }
@@ -355,12 +389,16 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       where.push('list = ?');
       params.push(q.list);
     }
+    if (q.type === 'ip' || q.type === 'hwid') {
+      where.push('type = ?');
+      params.push(q.type);
+    }
     if (q.q?.trim()) {
       const like = likeArg(q.q.trim());
       where.push("(value LIKE ? ESCAPE '\\' OR note LIKE ? ESCAPE '\\')");
       params.push(like, like);
     }
-    const sqlWhere = where.join(' AND ');
+    const sqlWhere = where.length > 0 ? where.join(' AND ') : '1=1';
     const total = count(`SELECT COUNT(*) AS c FROM blacklist WHERE ${sqlWhere}`, ...params);
     const items = all<BlacklistRow>(
       `SELECT * FROM blacklist WHERE ${sqlWhere} ORDER BY id DESC LIMIT ? OFFSET ?`,
@@ -377,6 +415,29 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     if (appId && !getApp(appId)) {
       throw new ApiError(E.APP_DISABLED, '应用不存在', undefined, 404);
     }
+    const now = Date.now();
+    if (body.expire_at !== undefined && body.expire_at !== null && body.expire_at <= now) {
+      throw new ApiError(E.BAD_REQUEST, '过期时间必须晚于当前时间');
+    }
+    const dup = appId
+      ? one<{ id: number }>(
+          'SELECT id FROM blacklist WHERE app_id = ? AND list = ? AND type = ? AND value = ? AND (expire_at IS NULL OR expire_at > ?)',
+          appId,
+          body.list,
+          body.type,
+          body.value,
+          now,
+        )
+      : one<{ id: number }>(
+          'SELECT id FROM blacklist WHERE app_id IS NULL AND list = ? AND type = ? AND value = ? AND (expire_at IS NULL OR expire_at > ?)',
+          body.list,
+          body.type,
+          body.value,
+          now,
+        );
+    if (dup) {
+      throw new ApiError(E.BAD_REQUEST, '相同的生效黑白名单规则已存在');
+    }
     const r = run(
       'INSERT INTO blacklist (app_id, list, type, value, note, expire_at, created_at) VALUES (?,?,?,?,?,?,?)',
       appId,
@@ -385,12 +446,13 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       body.value,
       body.note ?? '',
       body.expire_at ?? null,
-      Date.now(),
+      now,
     );
     const id = Number(r.lastInsertRowid);
     invalidateWhitelistCache();
-    if (body.list === 'black' && body.type === 'hwid') {
-      kickByHwid(appId, body.value, E.BLACKLISTED);
+    if (body.list === 'black') {
+      if (body.type === 'hwid') kickByHwid(appId, body.value, E.BLACKLISTED);
+      else if (body.type === 'ip') kickByIp(body.value, appId, E.BLACKLISTED);
     }
     addLog('blacklist_add', { appId, ip: req.ip, detail: body, operator: opOf(req) });
     return ok(reply, one<BlacklistRow>('SELECT * FROM blacklist WHERE id = ?', id));
@@ -406,13 +468,13 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     return ok(reply, { deleted: true });
   });
 
-  // ---------- 审计日志 ----------
-  app.get('/console/api/logs', { preHandler: requireConsole('security:read') }, async (req, reply) => {
-    const q = (req.query ?? {}) as Record<string, string | undefined>;
-    const p = paging(q);
+  // ---------- 审计日志（支持 __platform__ 查平台级事件、省略 app_id 查全站，导出与查询同口径） ----------
+  const buildLogFilter = (q: Record<string, string | undefined>) => {
     const where: string[] = ['1=1'];
     const params: (string | number)[] = [];
-    if (q.app_id) {
+    if (q.app_id === '__platform__') {
+      where.push('app_id IS NULL');
+    } else if (q.app_id) {
       where.push('app_id = ?');
       params.push(q.app_id);
     }
@@ -422,10 +484,16 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     }
     if (q.q?.trim()) {
       const like = likeArg(q.q.trim());
-      where.push("(card_key LIKE ? ESCAPE '\\' OR ip LIKE ? ESCAPE '\\' OR detail LIKE ? ESCAPE '\\' OR operator_name LIKE ? ESCAPE '\\')");
-      params.push(like, like, like, like);
+      where.push("(card_key LIKE ? ESCAPE '\\' OR ip LIKE ? ESCAPE '\\' OR detail LIKE ? ESCAPE '\\' OR operator_name LIKE ? ESCAPE '\\' OR action LIKE ? ESCAPE '\\')");
+      params.push(like, like, like, like, like);
     }
-    const sqlWhere = where.join(' AND ');
+    return { sqlWhere: where.join(' AND '), params };
+  };
+
+  app.get('/console/api/logs', { preHandler: requireConsole('security:read') }, async (req, reply) => {
+    const q = (req.query ?? {}) as Record<string, string | undefined>;
+    const p = paging(q);
+    const { sqlWhere, params } = buildLogFilter(q);
     const total = count(`SELECT COUNT(*) AS c FROM logs WHERE ${sqlWhere}`, ...params);
     const items = all<LogRow>(
       `SELECT * FROM logs WHERE ${sqlWhere} ORDER BY id DESC LIMIT ? OFFSET ?`,
@@ -438,17 +506,8 @@ export function registerSystemRoutes(app: FastifyInstance): void {
 
   app.get('/console/api/logs/export', { preHandler: requireConsole('security:read') }, async (req, reply) => {
     const q = (req.query ?? {}) as Record<string, string | undefined>;
-    const where: string[] = ['1=1'];
-    const params: (string | number)[] = [];
-    if (q.app_id) {
-      where.push('app_id = ?');
-      params.push(q.app_id);
-    }
-    if (q.action) {
-      where.push('action = ?');
-      params.push(q.action);
-    }
-    const items = all<LogRow>(`SELECT * FROM logs WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT 5000`, ...params);
+    const { sqlWhere, params } = buildLogFilter(q);
+    const items = all<LogRow>(`SELECT * FROM logs WHERE ${sqlWhere} ORDER BY id DESC LIMIT 5000`, ...params);
     const lines = [
       '\uFEFF时间,事件,应用,卡密,IP,操作者,详情',
       ...items.map((l) =>
@@ -482,11 +541,16 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     const body = parseOr400(settingsSchema, req.body);
     const next = updateSystemSettings(body);
     addLog('settings_update', { ip: req.ip, detail: next, operator: opOf(req) });
-    return ok(reply, next);
+    return ok(reply, { ...next, version: config.version });
   });
 
-  // ---------- 一键在线数据库快照备份（VACUUM INTO 零锁热备，落盘私有 0700 临时目录） ----------
+  // ---------- 一键在线数据库快照备份（流式传输，零内存整库缓冲 + 并发互斥锁） ----------
+  let backupBusy = false;
   app.post('/console/api/backup/download', { preHandler: requireConsole('settings:write') }, async (req, reply) => {
+    if (backupBusy) {
+      throw new ApiError(E.RATE_LIMIT, '已有备份任务正在进行，请稍后再试', undefined, 429);
+    }
+    backupBusy = true;
     const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
     const tmpDir = path.join(config.dataDir, '.tmp');
     fs.mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
@@ -496,6 +560,15 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       /* ignore on Windows */
     }
     const tmpFile = path.join(tmpDir, `backup-${crypto.randomBytes(16).toString('hex')}.db`);
+    let handedToStream = false;
+    const cleanup = () => {
+      backupBusy = false;
+      try {
+        if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+      } catch {
+        /* ignore */
+      }
+    };
     try {
       const escaped = tmpFile.replace(/'/g, "''");
       db.exec(`VACUUM INTO '${escaped}'`);
@@ -504,17 +577,18 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       } catch {
         /* ignore on Windows */
       }
-      const buf = fs.readFileSync(tmpFile);
-      addLog('db_backup_download', { ip: req.ip, detail: { bytes: buf.length }, operator: opOf(req) });
+      const size = fs.statSync(tmpFile).size;
+      addLog('db_backup_download', { ip: req.ip, detail: { bytes: size }, operator: opOf(req) });
+      const stream = fs.createReadStream(tmpFile);
+      stream.once('close', cleanup);
+      stream.once('error', cleanup);
+      handedToStream = true;
       reply.header('Content-Type', 'application/octet-stream');
+      reply.header('Content-Length', String(size));
       reply.header('Content-Disposition', `attachment; filename="mixrauth-${ts}.db"`);
-      return reply.send(buf);
+      return reply.send(stream);
     } finally {
-      try {
-        fs.unlinkSync(tmpFile);
-      } catch {
-        /* ignore */
-      }
+      if (!handedToStream) cleanup();
     }
   });
 }

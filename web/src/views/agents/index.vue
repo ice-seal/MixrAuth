@@ -67,6 +67,7 @@ const canManageAgents = computed(() => authStore.hasPerm('agents:manage'))
 const canDeleteAgents = computed(() => authStore.hasPerm('agents:delete'))
 const canAdjustBalance = computed(() => authStore.hasPerm('agents:balance_adjust'))
 const canTransfer = computed(() => authStore.hasPerm('agents:transfer'))
+const maxAgentLevel = computed(() => authStore.userInfo?.max_agent_level ?? 3)
 
 const showTree = computed(() => isAdmin.value || canManageAgents.value)
 
@@ -83,8 +84,8 @@ const detailTabsRef = ref<TabsInst | null>(null)
 const cardsPanelRef = ref<InstanceType<typeof AgentCardsPanel> | null>(null)
 
 // 授权可用卡种池（管理员为全站支持代理的卡种；代理为本人已授权的卡种）
-const allCardTypes = ref<Array<{ id: number, app_id: string, name: string, price: number }>>([])
-const allPlatformCardTypes = ref<Array<{ id: number, app_id: string, name: string, price: number }>>([])
+const allCardTypes = ref<Array<{ id: number, app_id: string, app_name?: string, name: string, price: number }>>([])
+const allPlatformCardTypes = ref<Array<{ id: number, app_id: string, app_name?: string, name: string, price: number }>>([])
 
 // 余额流水（管理员在代理工作台内切换查看）
 const ledger = ref<any[]>([])
@@ -300,7 +301,7 @@ const activeCardTypesForPanel = computed(() => {
     return allPlatformCardTypes.value
   if (isAllAgentsSelected.value)
     return allCardTypes.value
-  return selectedAgent.value?.perms.map(p => ({ card_type_id: p.card_type_id, app_id: p.app_id, name: p.name })) ?? allCardTypes.value
+  return selectedAgent.value?.perms.map(p => ({ card_type_id: p.card_type_id, app_id: p.app_id, app_name: p.app_name, name: p.name })) ?? allCardTypes.value
 })
 
 const activePanelAgentId = computed<number | undefined>(() => {
@@ -327,15 +328,16 @@ async function loadCardTypes() {
   try {
     const list = await consoleApi.get<any[]>('/card-types')
     if (isAdmin.value) {
-      allPlatformCardTypes.value = list.map(ct => ({ id: ct.id, app_id: ct.app_id, name: ct.name, price: ct.price ?? 0 }))
+      allPlatformCardTypes.value = list.map(ct => ({ id: ct.id, app_id: ct.app_id, app_name: ct.app_name, name: ct.name, price: ct.price ?? 0 }))
       allCardTypes.value = list
         .filter(ct => ct.agent_allowed && ct.enabled)
-        .map(ct => ({ id: ct.id, app_id: ct.app_id, name: ct.name, price: ct.price ?? 0 }))
+        .map(ct => ({ id: ct.id, app_id: ct.app_id, app_name: ct.app_name, name: ct.name, price: ct.price ?? 0 }))
     }
     else {
       allCardTypes.value = list.map(ct => ({
         id: ct.card_type_id,
         app_id: ct.app_id,
+        app_name: ct.app_name,
         name: ct.name,
         price: ct.effective_price ?? ct.base_price ?? 0,
       }))
@@ -393,15 +395,15 @@ async function loadLedger() {
   }
 }
 
-const mountedReady = ref(false)
-
 watch(selectedKey, () => {
   detailTab.value = 'cards'
   ledgerPage.value = 1
-  if (mountedReady.value && isAdmin.value && !isAdminDirectSelected.value) {
-    loadLedger()
-  }
   nextTick(() => detailTabsRef.value?.syncBarPosition())
+})
+
+watch(detailTab, (tab) => {
+  if (tab === 'ledger' && isAdmin.value && !isAdminDirectSelected.value)
+    loadLedger()
 })
 
 watch(agentSearch, (val) => {
@@ -411,9 +413,6 @@ watch(agentSearch, (val) => {
 
 onMounted(async () => {
   await Promise.all([loadCardTypes(), loadAgents()])
-  mountedReady.value = true
-  if (isAdmin.value)
-    await loadLedger()
 })
 
 // ==================== 创建 / 编辑代理（含调价与权限） ====================
@@ -427,11 +426,43 @@ const agentForm = reactive({
   parent_id: null as number | null,
   balance_yuan: 0,
   max_sub_agents: 0,
+  expire_at: null as number | null,
   status: 'enabled' as 'enabled' | 'frozen',
   note: '',
   caps: ['ban', 'unbind', 'freeze'] as string[],
   perms: {} as Record<number, { enabled: boolean, price_yuan: number }>,
 })
+
+const editingTargetLevel = computed(() => {
+  if (agentEditingId.value) {
+    const ag = agentMap.value.get(agentEditingId.value)
+    if (ag)
+      return ag.level
+  }
+  if (isAgent.value)
+    return (selfNode.value?.level ?? 1) + 1
+  if (agentForm.parent_id) {
+    const p = agentMap.value.get(agentForm.parent_id)
+    if (p)
+      return p.level + 1
+  }
+  return 1
+})
+
+const canSetMaxSubAgents = computed(() => {
+  if (isAdmin.value)
+    return editingTargetLevel.value < maxAgentLevel.value
+  return Boolean(
+    selfNode.value
+    && selfNode.value.caps.includes('sub_agent')
+    && editingTargetLevel.value < maxAgentLevel.value
+    && agentForm.caps.includes('sub_agent'),
+  )
+})
+
+const maxSubAgentsLimit = computed(() =>
+  isAdmin.value ? 1000 : Math.max(0, selfNode.value?.max_sub_agents ?? 0),
+)
 
 const availableCaps = computed(() => {
   const all = Object.entries(AGENT_CAP_LABELS).map(([value, label]) => ({ value, label }))
@@ -479,7 +510,7 @@ const modalCardTypes = computed(() => {
 const parentOptions = computed(() => [
   { label: '顶级一级代理（平台直属）', value: null as any },
   ...agents.value
-    .filter(a => a.level < 3 && a.id !== agentEditingId.value)
+    .filter(a => a.level < maxAgentLevel.value && a.id !== agentEditingId.value)
     .map(a => ({ label: `L${a.level} · ${a.username}`, value: a.id })),
 ])
 
@@ -491,6 +522,7 @@ function openCreateAgent(parentId: number | null = null) {
   agentForm.parent_id = isAdmin.value ? parentId : (authStore.userInfo?.id ?? null)
   agentForm.balance_yuan = 0
   agentForm.max_sub_agents = isAdmin.value && !parentId ? 10 : 0
+  agentForm.expire_at = isAgent.value ? (selfNode.value?.expire_at ?? null) : null
   agentForm.status = 'enabled'
   agentForm.note = ''
   const defaultCaps = ['ban', 'unbind', 'freeze']
@@ -512,6 +544,7 @@ function openEditAgent(ag: AgentItem) {
   agentForm.parent_id = ag.parent_id
   agentForm.balance_yuan = ag.balance / 100
   agentForm.max_sub_agents = ag.max_sub_agents
+  agentForm.expire_at = ag.expire_at ?? null
   agentForm.status = ag.status
   agentForm.note = ag.note || ''
   agentForm.caps = [...ag.caps]
@@ -563,7 +596,8 @@ async function saveAgent() {
         nickname: agentForm.nickname.trim(),
         password: agentForm.password || undefined,
         status: agentForm.status,
-        max_sub_agents: isAdmin.value ? Math.max(0, Math.floor(agentForm.max_sub_agents ?? 0)) : undefined,
+        max_sub_agents: canSetMaxSubAgents.value ? Math.max(0, Math.floor(agentForm.max_sub_agents ?? 0)) : (isAdmin.value ? 0 : undefined),
+        expire_at: agentForm.expire_at,
         note: agentForm.note,
         caps: cleanCaps,
         perms,
@@ -581,7 +615,8 @@ async function saveAgent() {
         nickname: agentForm.nickname.trim(),
         parent_id: isAdmin.value ? agentForm.parent_id : undefined,
         balance: Math.max(0, Math.round((agentForm.balance_yuan ?? 0) * 100)),
-        max_sub_agents: isAdmin.value ? Math.max(0, Math.floor(agentForm.max_sub_agents ?? 0)) : 0,
+        max_sub_agents: canSetMaxSubAgents.value ? Math.max(0, Math.floor(agentForm.max_sub_agents ?? 0)) : 0,
+        expire_at: agentForm.expire_at,
         note: agentForm.note,
         caps: cleanCaps,
         perms,
@@ -668,7 +703,7 @@ async function submitFund() {
     }
     fundModal.value = false
     await loadAgents()
-    if (isAdmin.value)
+    if (isAdmin.value && detailTab.value === 'ledger')
       await loadLedger()
   }
   catch (e: any) {
@@ -854,6 +889,14 @@ function exportCurrentCards(format: 'csv' | 'txt') {
                 <n-tag size="small" :bordered="false" :type="selectedAgent.status === 'enabled' ? 'success' : 'error'">
                   {{ selectedAgent.status === 'enabled' ? '正常' : '已冻结' }}
                 </n-tag>
+                <n-tag
+                  v-if="selectedAgent.expire_at && selectedAgent.expire_at <= Date.now()"
+                  size="small"
+                  :bordered="false"
+                  type="error"
+                >
+                  已过期
+                </n-tag>
                 <n-tag size="small" :bordered="false" type="info">
                   {{ selectedAgent.level === 1 ? '一级代理' : selectedAgent.level === 2 ? '二级代理' : selectedAgent.level === 3 ? '三级代理' : `L${selectedAgent.level}` }}
                 </n-tag>
@@ -870,7 +913,7 @@ function exportCurrentCards(format: 'csv' | 'txt') {
                   划转余额
                 </n-button>
                 <n-button
-                  v-if="isAdmin && canManageAgents && selectedAgent.level < 3"
+                  v-if="isAdmin && canManageAgents && selectedAgent.level < maxAgentLevel"
                   size="small"
                   secondary
                   @click="openCreateAgent(selectedAgent.id)"
@@ -918,6 +961,17 @@ function exportCurrentCards(format: 'csv' | 'txt') {
                 <div class="aw-summary-item">
                   <span class="aw-summary-label">下级名额</span>
                   <span class="aw-summary-val mono">{{ selectedAgent.sub_agent_count }} / {{ selectedAgent.max_sub_agents }}</span>
+                </div>
+                <span class="aw-meta-sep" />
+                <div class="aw-summary-item">
+                  <span class="aw-summary-label">账号有效期</span>
+                  <span
+                    class="aw-summary-val mono"
+                    :class="selectedAgent.expire_at && selectedAgent.expire_at <= Date.now() ? 'text-danger' : ''"
+                    style="font-size: 13px;"
+                  >
+                    {{ selectedAgent.expire_at ? fmtTime(selectedAgent.expire_at) : '永久有效' }}
+                  </span>
                 </div>
                 <template v-if="parentAgent">
                   <span class="aw-meta-sep" />
@@ -1038,8 +1092,17 @@ function exportCurrentCards(format: 'csv' | 'txt') {
           <n-form-item v-if="!agentEditingId" :label="isAdmin ? '初始余额（元）' : '初始划转余额（元，从本人扣除）'">
             <n-input-number v-model:value="agentForm.balance_yuan" :min="0" :precision="2" style="width: 100%;" />
           </n-form-item>
-          <n-form-item v-if="isAdmin" label="下级代理名额上限">
-            <n-input-number v-model:value="agentForm.max_sub_agents" :min="0" :max="1000" style="width: 100%;" />
+          <n-form-item v-if="canSetMaxSubAgents" :label="isAdmin ? '下级代理名额上限' : `下级代理名额上限（最多 ${maxSubAgentsLimit}）`">
+            <n-input-number v-model:value="agentForm.max_sub_agents" :min="0" :max="maxSubAgentsLimit" style="width: 100%;" />
+          </n-form-item>
+          <n-form-item label="账号有效期（留空永久有效）">
+            <n-date-picker
+              v-model:value="agentForm.expire_at"
+              type="datetime"
+              clearable
+              placeholder="留空表示永久有效"
+              style="width: 100%;"
+            />
           </n-form-item>
         </div>
 

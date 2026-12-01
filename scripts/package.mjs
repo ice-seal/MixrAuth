@@ -60,14 +60,14 @@ for (const f of ['package.json', 'package-lock.json'])
   fs.copyFileSync(path.join(ROOT, 'server', f), path.join(stage, 'server', f));
 sh('npm', ['ci', '--omit=dev', '--no-audit', '--no-fund', '--ignore-scripts'], path.join(stage, 'server'));
 
-// 2 前端（Vue 3 + Tailwind CSS v4）
+// 2 前端（Vue 3 + Naive UI）
 sh('npm', ['run', 'build'], path.join(ROOT, 'web'));
 fs.cpSync(path.join(ROOT, 'web', 'dist'), path.join(stage, 'web', 'dist'), { recursive: true });
 
 // 3 部署脚本与文档
 fs.cpSync(path.join(ROOT, 'deploy'), path.join(stage, 'deploy'), { recursive: true });
 fs.mkdirSync(path.join(stage, 'docs'), { recursive: true });
-for (const f of ['DEPLOY.md', 'PROTOCOL.md'])
+for (const f of ['DEPLOY.md', 'PROTOCOL.md', '防破解接入指南.md'])
   fs.copyFileSync(path.join(ROOT, 'docs', f), path.join(stage, 'docs', f));
 fs.writeFileSync(path.join(stage, 'VERSION'), version + '\n');
 
@@ -92,7 +92,7 @@ for (const f of ['install.sh', 'install.ps1']) {
   if (baseUrl) text = text.replace(/__MIXRAUTH_BASE_URL__/g, baseUrl);
   // install.sh 必须是 LF；install.ps1 用 CRLF + BOM，Windows PowerShell 5.1 才能正确读中文
   if (f.endsWith('.ps1'))
-    text = '﻿' + (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text).replace(/\r?\n/g, '\r\n'); // 源文件本身带 BOM，先去掉再加：两个 BOM 的脚本 PowerShell 5.1 解析不了
+    text = '\uFEFF' + (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text).replace(/\r?\n/g, '\r\n'); // 源文件本身带 BOM，先去掉再加：两个 BOM 的脚本 PowerShell 5.1 解析不了
   else text = text.replace(/\r\n/g, '\n');
   fs.writeFileSync(path.join(outDir, f), text);
 }

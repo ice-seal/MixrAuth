@@ -1,6 +1,8 @@
 ﻿<script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
+import { useRouter } from 'vue-router';
 import {
+  NAlert,
   NCard,
   NForm,
   NFormItem,
@@ -10,17 +12,20 @@ import {
   NButton,
   NIcon,
   NScrollbar,
+  NTag,
 } from 'naive-ui';
-import { Download, Save } from 'lucide-vue-next';
+import { ArrowRight, Download, Save, ShieldCheck } from 'lucide-vue-next';
 import { consoleApi } from '@/service';
 import { useAppStore, useAuthStore } from '@/store';
 import { notify } from '@/ui/toast';
 
+const router = useRouter();
 const store = useAppStore();
 const authStore = useAuthStore();
+const canWriteSettings = computed(() => authStore.hasPerm('settings:write'));
 const saving = ref(false);
 const backingUp = ref(false);
-const changingPwd = ref(false);
+const serverVersion = ref(authStore.userInfo?.version || '');
 
 const form = reactive({
   brand_name: 'MixrAuth',
@@ -30,12 +35,17 @@ const form = reactive({
   log_retention_op_days: 365,
 });
 
-const pwd = reactive({ old_password: '', new_password: '', confirm: '' });
-
 onMounted(async () => {
   try {
-    const s = await consoleApi.get<typeof form>('/settings');
-    Object.assign(form, s);
+    const s = await consoleApi.get<typeof form & { version?: string }>('/settings');
+    Object.assign(form, {
+      brand_name: s.brand_name,
+      site_url: s.site_url,
+      login_captcha: s.login_captcha,
+      log_retention_days: s.log_retention_days,
+      log_retention_op_days: s.log_retention_op_days,
+    });
+    if (s.version) serverVersion.value = s.version;
     store.setBrandName(s.brand_name);
     store.setSiteUrl(s.site_url);
   } catch (e: any) {
@@ -54,8 +64,15 @@ async function saveSettings() {
       log_retention_days: Math.max(0, Math.floor(form.log_retention_days ?? 0)),
       log_retention_op_days: Math.max(0, Math.floor(form.log_retention_op_days ?? 0)),
     };
-    const next = await consoleApi.put<typeof form>('/settings', payload);
-    Object.assign(form, next);
+    const next = await consoleApi.put<typeof form & { version?: string }>('/settings', payload);
+    Object.assign(form, {
+      brand_name: next.brand_name,
+      site_url: next.site_url,
+      login_captcha: next.login_captcha,
+      log_retention_days: next.log_retention_days,
+      log_retention_op_days: next.log_retention_op_days,
+    });
+    if (next.version) serverVersion.value = next.version;
     store.setSiteUrl(next.site_url);
     store.setBrandName(next.brand_name);
     notify.success('设置已保存并实时生效（无需重启服务）');
@@ -78,23 +95,6 @@ async function downloadBackup() {
   }
 }
 
-async function changePassword() {
-  if (!pwd.old_password) return notify.error('请输入原密码');
-  if (pwd.new_password.length < 8) return notify.error('新密码至少 8 位');
-  if (pwd.new_password !== pwd.confirm) return notify.error('两次输入的新密码不一致');
-  changingPwd.value = true;
-  try {
-    await consoleApi.post('/auth/password', { old_password: pwd.old_password, new_password: pwd.new_password });
-    notify.success('密码修改成功，请使用新密码重新登录');
-    Object.assign(pwd, { old_password: '', new_password: '', confirm: '' });
-    await authStore.logout();
-  } catch (e: any) {
-    notify.error(e.message);
-  } finally {
-    changingPwd.value = false;
-  }
-}
-
 const captchaOptions = [
   { label: '自动（连续输错 3 次后触发，推荐）', value: 'auto' },
   { label: '始终开启', value: 'always' },
@@ -106,10 +106,17 @@ const captchaOptions = [
   <NScrollbar style="height: 100%;" content-style="min-height: 100%; display: flex; flex-direction: column; gap: 14px;">
     <div class="page-head">
       <div>
-        <h1 class="page-head-title">系统设置</h1>
+        <div class="flex-row" style="gap: 8px;">
+          <h1 class="page-head-title">系统设置</h1>
+          <NTag v-if="serverVersion" size="small" :bordered="false" type="info" class="mono">v{{ serverVersion }}</NTag>
+        </div>
         <p class="page-head-sub">全局品牌、站点地址、验证码策略与日志留存配置，保存后即时生效</p>
       </div>
     </div>
+
+    <NAlert v-if="!canWriteSettings" type="info" :show-icon="false">
+      当前账号为只读查看权限，仅具备系统设置写权限的超级管理员可修改平台配置或导出数据库备份。
+    </NAlert>
 
     <!-- 严格 50% 中轴等高双栏（与全站 4 列/2 列栅格同轴） -->
     <div class="grid-2-col" style="flex: 1; min-height: 0; align-items: stretch;">
@@ -120,26 +127,26 @@ const captchaOptions = [
 
         <NForm label-placement="left" :label-width="136" label-align="left">
           <NFormItem label="品牌名称">
-            <NInput v-model:value="form.brand_name" :maxlength="40" placeholder="如 MixrAuth" :disabled="!authStore.isSuperAdmin" />
+            <NInput v-model:value="form.brand_name" :maxlength="40" placeholder="如 MixrAuth" :disabled="!canWriteSettings" />
           </NFormItem>
           <NFormItem label="站点访问域名">
-            <NInput v-model:value="form.site_url" placeholder="如 https://auth.mixrnet.com" :disabled="!authStore.isSuperAdmin" />
+            <NInput v-model:value="form.site_url" placeholder="如 https://auth.mixrnet.com" :disabled="!canWriteSettings" />
           </NFormItem>
           <NFormItem label="登录图形验证码">
-            <NSelect v-model:value="form.login_captcha" :options="captchaOptions" :disabled="!authStore.isSuperAdmin" />
+            <NSelect v-model:value="form.login_captcha" :options="captchaOptions" :disabled="!canWriteSettings" />
           </NFormItem>
           <NFormItem label="业务日志留存(天)">
-            <NInputNumber v-model:value="form.log_retention_days" :min="0" :max="3650" :disabled="!authStore.isSuperAdmin" style="width: 100%;" />
+            <NInputNumber v-model:value="form.log_retention_days" :min="0" :max="3650" :disabled="!canWriteSettings" style="width: 100%;" />
           </NFormItem>
           <NFormItem label="审计日志留存(天)" :show-feedback="false">
-            <NInputNumber v-model:value="form.log_retention_op_days" :min="0" :max="3650" :disabled="!authStore.isSuperAdmin" style="width: 100%;" />
+            <NInputNumber v-model:value="form.log_retention_op_days" :min="0" :max="3650" :disabled="!canWriteSettings" style="width: 100%;" />
           </NFormItem>
         </NForm>
 
         <template #footer>
           <div class="flex-between">
             <span class="muted" style="font-size: 12px;">0 表示永久留存不自动清理</span>
-            <NButton v-if="authStore.isSuperAdmin" type="primary" :loading="saving" @click="saveSettings">
+            <NButton v-if="canWriteSettings" type="primary" :loading="saving" @click="saveSettings">
               <template #icon><NIcon :size="14"><Save /></NIcon></template>
               保存设置
             </NButton>
@@ -148,7 +155,7 @@ const captchaOptions = [
       </NCard>
 
       <div class="flex-col" style="height: 100%; gap: 14px; min-width: 0;">
-        <NCard v-if="authStore.isSuperAdmin" title="数据库快照热备" bordered class="eq-card" style="height: auto;">
+        <NCard v-if="canWriteSettings" title="数据库快照热备" bordered class="eq-card" style="height: auto;">
           <template #header-extra>
             <NButton size="small" secondary :loading="backingUp" @click="downloadBackup">
               <template #icon><NIcon :size="14"><Download /></NIcon></template>
@@ -156,27 +163,31 @@ const captchaOptions = [
             </NButton>
           </template>
           <p class="text-secondary" style="margin: 0; font-size: 13px; line-height: 1.65;">
-            导出包含全部应用、各应用独立 ECDSA 签名密钥、卡密、代理账本与系统设置的单文件 SQLite 完整热备快照，过程不阻塞线上客户端验签与心跳读写。
+            导出包含全部应用、独立 ECDSA 签名密钥、卡密、代理账本与系统设置的单文件 SQLite 完整热备快照，过程不阻塞线上验签与心跳读写。
+          </p>
+          <p class="muted" style="margin: 8px 0 0; font-size: 12px; line-height: 1.55;">
+            提示：云端静态资源文件的二进制实体存储在服务端 <code class="mono">data/blobs/</code> 目录，整站迁移时请连同该目录一起备份。
           </p>
         </NCard>
 
-        <NCard title="修改当前管理员密码" bordered class="eq-card" style="flex: 1;">
-          <NForm label-placement="top">
-            <NFormItem label="原密码">
-              <NInput v-model:value="pwd.old_password" type="password" show-password-on="click" placeholder="输入当前密码" />
-            </NFormItem>
-            <NFormItem label="新密码（至少 8 位）">
-              <NInput v-model:value="pwd.new_password" type="password" show-password-on="click" placeholder="输入新密码" />
-            </NFormItem>
-            <NFormItem label="确认新密码" :show-feedback="false">
-              <NInput v-model:value="pwd.confirm" type="password" show-password-on="click" placeholder="再次输入新密码" />
-            </NFormItem>
-          </NForm>
-          <template #footer>
-            <div style="display: flex; justify-content: flex-end;">
-              <NButton secondary :loading="changingPwd" @click="changePassword">更新密码</NButton>
+        <NCard title="个人账号与密码安全" bordered class="eq-card" style="flex: 1;">
+          <div class="flex-col" style="gap: 12px;">
+            <div class="soft-panel flex-row" style="gap: 10px; padding: 12px 14px;">
+              <NIcon :size="18" class="text-primary"><ShieldCheck /></NIcon>
+              <div style="font-size: 13px; line-height: 1.6;">
+                <div>当前登录账号：<strong class="mono">{{ authStore.userInfo?.username }}</strong>（{{ authStore.roleLabel }}）</div>
+                <div class="muted" style="font-size: 12px;">
+                  个人资料查看、登录密码修改与会话安全管理已统一收口至「账号与安全」中心。
+                </div>
+              </div>
             </div>
-          </template>
+            <div>
+              <NButton secondary type="primary" @click="router.push('/user-center')">
+                前往账号与安全修改密码
+                <template #icon><NIcon :size="14"><ArrowRight /></NIcon></template>
+              </NButton>
+            </div>
+          </div>
         </NCard>
       </div>
     </div>

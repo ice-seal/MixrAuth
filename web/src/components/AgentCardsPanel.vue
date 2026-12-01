@@ -5,13 +5,18 @@ import {
   NButton,
   NDataTable,
   NDatePicker,
+  NForm,
+  NFormItem,
   NIcon,
   NInput,
+  NInputNumber,
+  NModal,
   NPagination,
   NPopconfirm,
   NRadioButton,
   NRadioGroup,
   NSelect,
+  NSwitch,
   NTag,
 } from 'naive-ui'
 import CopyBtn from '@/components/CopyBtn.vue'
@@ -49,7 +54,7 @@ const props = withDefaults(
     agentId?: number
     agentName?: string
     hasSub?: boolean
-    cardTypes?: Array<{ id?: number, card_type_id?: number, app_id: string, name: string }>
+    cardTypes?: Array<{ id?: number, card_type_id?: number, app_id: string, app_name?: string, name: string }>
   }>(),
   {
     adminOnly: false,
@@ -92,6 +97,19 @@ const activationStateOptions = [
   { label: '未激活', value: 'unactivated' },
 ]
 
+const agentAppNameMap = computed(() => {
+  const m = new Map<string, string>()
+  for (const a of appStore.apps) {
+    if (a.app_id)
+      m.set(a.app_id, a.name || a.app_id)
+  }
+  for (const ct of props.cardTypes ?? []) {
+    if (ct.app_id && ct.app_name)
+      m.set(ct.app_id, ct.app_name)
+  }
+  return m
+})
+
 const distinctAgentApps = computed(() => {
   const set = new Set<string>()
   for (const ct of props.cardTypes ?? []) {
@@ -111,7 +129,7 @@ const appOptions = computed(() => {
   if (authStore.isAgent) {
     return [
       { label: '全部应用', value: '' },
-      ...distinctAgentApps.value.map(id => ({ label: id, value: id })),
+      ...distinctAgentApps.value.map(id => ({ label: agentAppNameMap.value.get(id) || id, value: id })),
     ]
   }
   return [
@@ -150,16 +168,17 @@ const allowFreeze = computed(() => authStore.hasPerm('cards:freeze'))
 const allowBan = computed(() => authStore.hasPerm('cards:ban'))
 const allowUnbind = computed(() => authStore.hasPerm('cards:unbind'))
 const allowDelete = computed(() => authStore.hasPerm('cards:delete'))
+const allowNote = computed(() => authStore.isAgent || authStore.hasPerm('cards:manage_advanced'))
 
-const hasAnyRowAction = computed(() => allowFreeze.value || allowBan.value || allowUnbind.value || allowDelete.value)
+const hasAnyRowAction = computed(() => allowFreeze.value || allowBan.value || allowUnbind.value || allowDelete.value || allowNote.value)
 
 const tableScrollX = computed(
   () =>
-    540
-    + (showAppCol.value ? 72 : 0)
+    580
+    + (showAppCol.value ? 86 : 0)
     + (showCost.value ? 74 : 0)
     + (showOwnerCol.value ? 78 : 0)
-    + (hasAnyRowAction.value ? 136 : 0),
+    + (hasAnyRowAction.value ? 168 : 0),
 )
 
 const hasActiveFilters = computed(
@@ -324,9 +343,13 @@ async function exportCards(format: 'csv' | 'txt') {
   }
 }
 
-async function execCardAction(card: any, action: 'freeze' | 'unfreeze' | 'ban' | 'unban' | 'unbind_all' | 'delete') {
+async function execCardAction(
+  card: any,
+  action: 'freeze' | 'unfreeze' | 'ban' | 'unban' | 'unbind_all' | 'delete' | 'set_note',
+  extra: Record<string, unknown> = {},
+) {
   try {
-    const res = await consoleApi.post<{ affected: number }>('/cards/batch', { ids: [card.id], action })
+    const res = await consoleApi.post<{ affected: number }>('/cards/batch', { ids: [card.id], action, ...extra })
     if (res.affected === 0) {
       notify.info('该卡密当前状态或权限不支持此操作')
     }
@@ -338,6 +361,62 @@ async function execCardAction(card: any, action: 'freeze' | 'unfreeze' | 'ban' |
   }
   catch (e: any) {
     notify.error(e.message)
+  }
+}
+
+// 封禁弹窗（避免误点直接永久封禁）
+const banModal = ref(false)
+const banTarget = ref<any | null>(null)
+const banSaving = ref(false)
+const banForm = reactive({ hours: 0, reason: '', freeze: false })
+
+function openBanModal(card: any) {
+  banTarget.value = card
+  banForm.hours = 0
+  banForm.reason = ''
+  banForm.freeze = false
+  banModal.value = true
+}
+
+async function submitBan() {
+  if (!banTarget.value)
+    return
+  banSaving.value = true
+  try {
+    await execCardAction(banTarget.value, 'ban', {
+      ban_hours: (banForm.hours ?? 0) > 0 ? banForm.hours : 0,
+      ban_reason: banForm.reason.trim(),
+      ban_freeze: allowFreeze.value ? banForm.freeze : false,
+    })
+    banModal.value = false
+  }
+  finally {
+    banSaving.value = false
+  }
+}
+
+// 修改备注弹窗
+const noteModal = ref(false)
+const noteTarget = ref<any | null>(null)
+const noteValue = ref('')
+const noteSaving = ref(false)
+
+function openNoteModal(card: any) {
+  noteTarget.value = card
+  noteValue.value = card.note || ''
+  noteModal.value = true
+}
+
+async function submitNote() {
+  if (!noteTarget.value)
+    return
+  noteSaving.value = true
+  try {
+    await execCardAction(noteTarget.value, 'set_note', { note: noteValue.value.trim() })
+    noteModal.value = false
+  }
+  finally {
+    noteSaving.value = false
   }
 }
 
@@ -367,8 +446,9 @@ const columns = computed<DataTableColumns<any>>(() => [
         {
           title: '所属应用',
           key: 'app_id',
-          width: 72,
-          render: (c: any) => h(NTag, { size: 'small', bordered: false, class: 'mono' }, () => c.app_id),
+          width: 86,
+          ellipsis: { tooltip: true },
+          render: (c: any) => h(NTag, { size: 'small', bordered: false }, () => agentAppNameMap.value.get(c.app_id) || c.app_id),
         },
       ]
     : []),
@@ -447,12 +527,19 @@ const columns = computed<DataTableColumns<any>>(() => [
         {
           title: '操作',
           key: 'actions',
-          width: 136,
+          width: 168,
           fixed: 'right' as const,
           render: (c: any) => {
             const canDeleteRow = allowDelete.value && (!authStore.isAgent || (c.status === 'unused' && !c.frozen_by))
             const isAppFrozen = c.frozen_by === 'app'
             const btns = [
+              allowNote.value
+                ? h(
+                    NButton,
+                    { text: true, size: 'small', onClick: () => openNoteModal(c) },
+                    () => '备注',
+                  )
+                : null,
               allowFreeze.value && c.display_status !== 'banned' && !isAppFrozen
                 ? h(
                     NButton,
@@ -472,7 +559,7 @@ const columns = computed<DataTableColumns<any>>(() => [
                       text: true,
                       size: 'small',
                       type: c.status === 'banned' ? 'success' : 'error',
-                      onClick: () => execCardAction(c, c.status === 'banned' ? 'unban' : 'ban'),
+                      onClick: () => (c.status === 'banned' ? execCardAction(c, 'unban') : openBanModal(c)),
                     },
                     () => (c.status === 'banned' ? '解封' : '封禁'),
                   )
@@ -710,6 +797,46 @@ defineExpose({
         @update:page="(p: number) => { page = p; loadCards(); }"
       />
     </div>
+
+    <!-- 封禁弹窗 -->
+    <NModal v-model:show="banModal" preset="card" :title="`封禁卡密 · ${banTarget?.card_key || ''}`" style="width: 420px; max-width: 92vw;">
+      <NForm label-placement="top" size="small">
+        <NFormItem label="封禁时长（小时，填 0 为永久封禁）">
+          <NInputNumber v-model:value="banForm.hours" :min="0" :max="87600" style="width: 100%;" />
+        </NFormItem>
+        <NFormItem label="封禁原因（可选，将返回给客户端）">
+          <NInput v-model:value="banForm.reason" placeholder="如：违规共享卡密" :maxlength="200" />
+        </NFormItem>
+        <div v-if="allowFreeze" class="soft-panel flex-between">
+          <div>
+            <div style="font-size: 13px; font-weight: 500;">封禁期间暂停倒计时</div>
+            <div class="muted" style="font-size: 12px;">解封时自动补回封禁期间消耗的时长</div>
+          </div>
+          <NSwitch v-model:value="banForm.freeze" />
+        </div>
+      </NForm>
+      <template #footer>
+        <div style="display: flex; justify-content: flex-end; gap: 8px;">
+          <NButton secondary @click="banModal = false">取消</NButton>
+          <NButton type="error" :loading="banSaving" @click="submitBan">确认封禁</NButton>
+        </div>
+      </template>
+    </NModal>
+
+    <!-- 修改备注弹窗 -->
+    <NModal v-model:show="noteModal" preset="card" :title="`修改备注 · ${noteTarget?.card_key || ''}`" style="width: 400px; max-width: 92vw;">
+      <NForm label-placement="top" size="small">
+        <NFormItem label="卡密备注" :show-feedback="false">
+          <NInput v-model:value="noteValue" placeholder="填写客户昵称、订单号或售后备注" :maxlength="200" @keyup.enter="submitNote" />
+        </NFormItem>
+      </NForm>
+      <template #footer>
+        <div style="display: flex; justify-content: flex-end; gap: 8px;">
+          <NButton secondary @click="noteModal = false">取消</NButton>
+          <NButton type="primary" :loading="noteSaving" @click="submitNote">保存备注</NButton>
+        </div>
+      </template>
+    </NModal>
   </div>
 </template>
 

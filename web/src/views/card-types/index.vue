@@ -28,6 +28,7 @@ import CopyBtn from '@/components/CopyBtn.vue';
 
 const store = useAppStore();
 const authStore = useAuthStore();
+const canWriteCardTypes = computed(() => authStore.hasPerm('card_types:write'));
 const list = ref<any[]>([]);
 const loading = ref(false);
 const modalOpen = ref(false);
@@ -300,7 +301,7 @@ const usesColumns = computed<DataTableColumns<HwidUseItem>>(() => {
       width: 88,
       fixed: 'right',
       render: (row) =>
-        authStore.canWrite
+        canWriteCardTypes.value
           ? h(
               NPopconfirm,
               { onPositiveClick: () => resetHwidUse(row.hwid) },
@@ -447,7 +448,7 @@ const columns = computed<DataTableColumns<any>>(() => [
     render: (ct) =>
       h('div', { style: 'display:inline-flex;align-items:center;gap:10px;white-space:nowrap;' }, [
         h(NButton, { text: true, size: 'small', type: 'primary', onClick: () => openHwidUses(ct) }, () => '限用记录'),
-        ...(authStore.canWrite
+        ...(canWriteCardTypes.value
           ? [
               h(NButton, { text: true, size: 'small', type: 'primary', onClick: () => openEdit(ct) }, () => '编辑'),
               h(
@@ -472,14 +473,14 @@ const columns = computed<DataTableColumns<any>>(() => [
         <h1 class="page-head-title">卡种规则</h1>
         <p class="page-head-sub">定义卡密时长、点卡点数、设备上限、周期免费解绑、单机周期限用与代理拿货基准价</p>
       </div>
-      <NTooltip :disabled="authStore.canWrite">
+      <NTooltip :disabled="canWriteCardTypes">
         <template #trigger>
-          <NButton type="primary" :disabled="!authStore.canWrite" @click="openCreate">
+          <NButton type="primary" :disabled="!canWriteCardTypes" @click="openCreate">
             <template #icon><NIcon :size="15"><Plus /></NIcon></template>
             新建卡种
           </NButton>
         </template>
-        只读观察者无权新建卡种
+        当前角色无卡种写权限
       </NTooltip>
     </div>
 
@@ -594,7 +595,7 @@ const columns = computed<DataTableColumns<any>>(() => [
             </NInput>
             <NButton secondary @click="() => { usesPage = 1; loadHwidUses(); }">查询</NButton>
           </div>
-          <NPopconfirm v-if="authStore.canWrite && usesTotal > 0" @positive-click="() => resetHwidUse()">
+          <NPopconfirm v-if="canWriteCardTypes && usesTotal > 0" @positive-click="() => resetHwidUse()">
             <template #trigger>
               <NButton type="warning" secondary size="small" :loading="resettingHwid === '__ALL__'">
                 <template #icon><NIcon :size="13"><RotateCcw /></NIcon></template>

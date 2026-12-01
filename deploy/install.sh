@@ -203,7 +203,7 @@ fi
 say "首次安装到 $APP_DIR（端口 $PORT）"
 if [ -e "$APP_DIR/server" ]; then die "$APP_DIR/server 已经存在但不像是装好的 MixrAuth（或者没有 $SERVICE 服务）。换个 --dir，或者确认里面没用后删掉再装"; fi
 if command -v ss >/dev/null && ss -Hltn "sport = :$PORT" 2>/dev/null | grep -q .; then
-  die "端口 $PORT 已经被占用（ss -ltnp 'sport = :$PORT' 看是谁）。换一个：加 --port 8080"
+  die "端口 $PORT 已经被占用（ss -ltnp 'sport = :$PORT' 看是谁）。换一个：加 --port 8088"
 fi
 
 mkdir -p "$APP_DIR"

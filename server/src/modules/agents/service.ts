@@ -16,8 +16,8 @@ import type {
 } from '../../db/types.js';
 import { ALL_AGENT_CAPS } from '../../db/types.js';
 import { config } from '../../config.js';
-import { addLog, getAgent, getCardType } from '../../core/audit.js';
-import { hashPassword } from '../../crypto/index.js';
+import { addLog, getAgent, getApp, getCardType } from '../../core/audit.js';
+import { hashPasswordAsync } from '../../crypto/index.js';
 import { ApiError, E } from '../../errors.js';
 import { getAgentAncestorIds, parseAgentCaps, resolveEffectiveAgentState } from '../auth/index.js';
 import { generateCards } from '../cards/service.js';
@@ -145,7 +145,8 @@ function cascadeAgentPermsDownTx(agentId: number, agentPath: string): void {
   const effectiveByAgent = new Map<number, Map<number, number>>();
   const rootMap = new Map<number, number>();
   for (const p of getAgentCardTypePerms(agentId)) {
-    if (p.agent_allowed && p.enabled) rootMap.set(p.card_type_id, p.effective_price);
+    // 保留暂时停用卡种的归属，避免卡种临时停用期间编辑上级误删下级授权
+    if (p.agent_allowed) rootMap.set(p.card_type_id, p.effective_price);
   }
   effectiveByAgent.set(agentId, rootMap);
 
@@ -194,29 +195,16 @@ function cascadeAgentCapsDownTx(agentId: number, agentPath: string, allowedCaps:
   }
 }
 
-/** 管理员修改卡种基准价时，确保所有父子代理链依然满足下级有效拿货价 >= 上级有效拿货价 */
-export function cascadeCardTypePriceFloorTx(cardTypeId: number): void {
-  const ct = getCardType(cardTypeId);
-  if (!ct) return;
-  const rows = all<{ id: number; agent_id: number; parent_id: number | null; price: number | null }>(
-    `SELECT act.id, act.agent_id, a.parent_id, act.price
-     FROM agent_card_types act
-     JOIN agents a ON a.id = act.agent_id
-     WHERE act.card_type_id = ? AND a.status != 'deleted'
-     ORDER BY a.level ASC, a.id ASC`,
-    cardTypeId,
+/** 上级缩短到期时间时，自顶向下级联收敛所有后代代理的到期时间，防止下级编辑陷入死锁 */
+function cascadeAgentExpireDownTx(agentId: number, agentPath: string, expireAt: number | null): void {
+  if (!agentPath || expireAt === null) return;
+  run(
+    "UPDATE agents SET expire_at = ? WHERE status != 'deleted' AND path GLOB ? AND id != ? AND (expire_at IS NULL OR expire_at > ?)",
+    expireAt,
+    `${agentPath}*`,
+    agentId,
+    expireAt,
   );
-  const effByAgent = new Map<number, number>();
-  for (const r of rows) {
-    const curEff = r.price !== null ? r.price : ct.price;
-    const parentEff = r.parent_id !== null ? effByAgent.get(r.parent_id) : undefined;
-    if (parentEff !== undefined && curEff < parentEff) {
-      run('UPDATE agent_card_types SET price = ? WHERE id = ?', parentEff, r.id);
-      effByAgent.set(r.agent_id, parentEff);
-    } else {
-      effByAgent.set(r.agent_id, curEff);
-    }
-  }
 }
 
 export interface CreateAgentInput {
@@ -232,7 +220,7 @@ export interface CreateAgentInput {
   perms?: AgentCardTypePerm[];
 }
 
-export function createAgent(input: CreateAgentInput, op: Operator, ip?: string, byParent?: AgentRow) {
+export async function createAgent(input: CreateAgentInput, op: Operator, ip?: string, byParent?: AgentRow) {
   const exists = one<{ id: number }>('SELECT id FROM agents WHERE username = ?', input.username);
   if (exists) throw new ApiError(E.BAD_REQUEST, `代理用户名 "${input.username}" 已存在`);
   const adminExists = one<{ id: number }>('SELECT id FROM admins WHERE username = ?', input.username);
@@ -241,6 +229,9 @@ export function createAgent(input: CreateAgentInput, op: Operator, ip?: string, 
   const parent = byParent ?? (input.parent_id ? getAgent(input.parent_id) : undefined);
   if ((byParent || input.parent_id) && (!parent || parent.status === 'deleted')) {
     throw new ApiError(E.BAD_REQUEST, '指定的上级代理不存在');
+  }
+  if (parent && parent.status !== 'enabled') {
+    throw new ApiError(E.BAD_REQUEST, '上级代理已被冻结，无法在其名下新建下级');
   }
 
   const level = parent ? parent.level + 1 : 1;
@@ -266,11 +257,23 @@ export function createAgent(input: CreateAgentInput, op: Operator, ip?: string, 
     }
   }
   const initBalance = Math.max(0, Math.floor(input.balance ?? 0));
-  const passHash = hashPassword(input.password);
+  const passHash = await hashPasswordAsync(input.password);
   const now = Date.now();
+  // 允许具备发展下级权限且未达最大层级的上级代理为直属下级分配发展名额（上限不超过自身名额）
+  const maxSubAgents = byParent
+    ? level < config.maxAgentLevel && caps.includes('sub_agent')
+      ? Math.max(0, Math.min(byParent.max_sub_agents, Math.floor(input.max_sub_agents ?? 0)))
+      : 0
+    : Math.max(0, Math.floor(input.max_sub_agents ?? 0));
   let newId = 0;
 
   transaction(() => {
+    if (one<{ id: number }>('SELECT id FROM agents WHERE username = ?', input.username)) {
+      throw new ApiError(E.BAD_REQUEST, `代理用户名 "${input.username}" 已存在`);
+    }
+    if (one<{ id: number }>('SELECT id FROM admins WHERE username = ?', input.username)) {
+      throw new ApiError(E.BAD_REQUEST, `用户名 "${input.username}" 已被管理员占用`);
+    }
     // 若由上级代理开户且带初始余额，从上级 1:1 划扣
     if (byParent && initBalance > 0) {
       const r = run('UPDATE agents SET balance = balance - ? WHERE id = ? AND balance >= ?', initBalance, byParent.id, initBalance);
@@ -300,7 +303,7 @@ export function createAgent(input: CreateAgentInput, op: Operator, ip?: string, 
       '',
       level,
       initBalance,
-      byParent ? 0 : Math.max(0, input.max_sub_agents ?? 0),
+      maxSubAgents,
       targetExpireAt,
       input.note ?? '',
       JSON.stringify(caps),
@@ -421,7 +424,7 @@ export function listAgents(opts: { parentId?: number; subtreeOf?: AgentRow; q?: 
   };
 }
 
-export function updateAgent(
+export async function updateAgent(
   id: number,
   patch: {
     nickname?: string;
@@ -465,7 +468,15 @@ export function updateAgent(
     }
   }
 
-  const nextPassHash = patch.password ? hashPassword(patch.password) : null;
+  const nextMaxSub = byParent
+    ? patch.max_sub_agents === undefined
+      ? ag.max_sub_agents
+      : ag.level < config.maxAgentLevel && nextCapsArr.includes('sub_agent')
+        ? Math.max(0, Math.min(byParent.max_sub_agents, Math.floor(patch.max_sub_agents)))
+        : 0
+    : Math.max(0, Math.floor(patch.max_sub_agents ?? ag.max_sub_agents));
+
+  const nextPassHash = patch.password ? await hashPasswordAsync(patch.password) : null;
   const now = Date.now();
 
   transaction(() => {
@@ -479,7 +490,7 @@ export function updateAgent(
             patch.nickname ?? ag.nickname,
             nextStatus,
             nextFrozenOp,
-            byParent ? ag.max_sub_agents : (patch.max_sub_agents ?? ag.max_sub_agents),
+            nextMaxSub,
             nextExpireAt,
             patch.note ?? ag.note,
             nextCaps,
@@ -491,13 +502,16 @@ export function updateAgent(
             patch.nickname ?? ag.nickname,
             nextStatus,
             nextFrozenOp,
-            byParent ? ag.max_sub_agents : (patch.max_sub_agents ?? ag.max_sub_agents),
+            nextMaxSub,
             nextExpireAt,
             patch.note ?? ag.note,
             nextCaps,
             id,
           ]),
     );
+    if (patch.expire_at !== undefined && nextExpireAt !== null) {
+      cascadeAgentExpireDownTx(id, ag.path, nextExpireAt);
+    }
     if (patch.caps !== undefined) {
       cascadeAgentCapsDownTx(id, ag.path, new Set(nextCapsArr));
     }
@@ -505,7 +519,7 @@ export function updateAgent(
       setAgentPermsTx(id, patch.perms, parent);
       cascadeAgentPermsDownTx(id, ag.path);
     }
-    addLog('agent_update', { ip, targetAgentId: id, detail: { status: patch.status, hasPass: !!patch.password }, operator: op });
+    addLog('agent_update', { ip, targetAgentId: id, detail: { status: patch.status, hasPass: !!patch.password, expire_at: nextExpireAt }, operator: op });
   });
 
   const updated = getAgent(id)!;
@@ -516,6 +530,7 @@ export function deleteAgent(id: number, op: Operator, ip?: string): void {
   const ag = getAgent(id);
   if (!ag || ag.status === 'deleted') throw new ApiError(E.BAD_REQUEST, '代理不存在', undefined, 404);
   if (getDirectChildrenCount(id) > 0) throw new ApiError(E.BAD_REQUEST, '该代理仍有下级代理，请先处理下级代理');
+  if (ag.balance > 0) throw new ApiError(E.BAD_REQUEST, '该代理尚有未结清余额，请先清零余额后再删除');
   run("UPDATE agents SET status = 'deleted', pass_changed_at = ? WHERE id = ?", Date.now(), id);
   addLog('agent_delete', { ip, targetAgentId: id, detail: { username: ag.username }, operator: op });
 }
@@ -555,6 +570,12 @@ export function transferToSubAgent(parent: AgentRow, childId: number, amount: nu
   const child = getAgent(childId);
   if (!child || child.status === 'deleted' || child.parent_id !== parent.id) {
     throw new ApiError(403, '仅可向自己的直属下级代理划转余额', undefined, 403);
+  }
+  if (child.status !== 'enabled') {
+    throw new ApiError(E.BAD_REQUEST, '目标下级代理已冻结，无法划转余额');
+  }
+  if (child.expire_at !== null && child.expire_at <= Date.now()) {
+    throw new ApiError(E.BAD_REQUEST, '目标下级代理已过期，无法划转余额');
   }
   const amt = Math.trunc(amount);
   if (amt <= 0) throw new ApiError(E.BAD_REQUEST, '划转金额必须大于 0');
@@ -604,6 +625,10 @@ export function agentMakeCards(
   const ct = getCardType(input.card_type_id);
   if (!ct || !ct.enabled || !ct.agent_allowed) {
     throw new ApiError(E.BAD_REQUEST, '该卡种不可用或未对代理开放');
+  }
+  const appRow = getApp(ct.app_id);
+  if (!appRow || appRow.status === 'disabled' || appRow.frozen_at !== null) {
+    throw new ApiError(E.BAD_REQUEST, '目标应用已停用或处于冻结状态，暂时无法制卡');
   }
   const state = resolveEffectiveAgentState(agent);
   if (!state.ok) throw new ApiError(state.code, state.message, undefined, state.httpStatus);
