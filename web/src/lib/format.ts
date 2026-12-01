@@ -23,7 +23,8 @@ export function fmtDuration(sec: number | null | undefined): string {
 }
 
 export function fmtYuan(fen: number | null | undefined): string {
-  return `¥${((fen ?? 0) / 100).toFixed(2)}`;
+  const val = fen ?? 0;
+  return `${val < 0 ? '-' : ''}¥${(Math.abs(val) / 100).toFixed(2)}`;
 }
 
 export function fmtBytes(bytes: number): string {
