@@ -4,7 +4,8 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { count } from '../../db/index.js';
-import { getActiveAgentNotices } from '../../core/audit.js';
+import type { AgentRow } from '../../db/types.js';
+import { getActiveAgentNotices, getAgent } from '../../core/audit.js';
 import { ApiError, E } from '../../errors.js';
 import { requireAdmin, requireAgent } from '../auth/index.js';
 import { adminUnbindDevice, batchCards, listCards } from '../cards/service.js';
@@ -91,6 +92,28 @@ const agentNoticeSchema = z.object({
   end_at: nullableTs.optional(),
 });
 
+function parseOptionalTs(val?: string): number | undefined {
+  if (!val) return undefined;
+  const n = Number(val);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
+}
+
+function resolveAgentScopeIds(me: AgentRow, q: Record<string, string | undefined>): number[] {
+  const mySubtree = getSubtreeIds(me);
+  if (q.owner_agent_id) {
+    const aid = idParam(q.owner_agent_id, '代理 ID');
+    if (!mySubtree.includes(aid)) {
+      throw new ApiError(403, '无权查看非名下代理卡密', undefined, 403);
+    }
+    if (q.include_sub === '1' || q.include_sub === 'true') {
+      const target = getAgent(aid);
+      return target ? getSubtreeIds(target) : [aid];
+    }
+    return [aid];
+  }
+  return q.scope === 'mine' ? [me.id] : mySubtree;
+}
+
 export function registerAgentRoutes(app: FastifyInstance): void {
   // ================= 管理员侧代理管理 =================
   app.get('/admin/api/agents', { preHandler: requireAdmin() }, async (req, reply) => {
@@ -154,14 +177,26 @@ export function registerAgentRoutes(app: FastifyInstance): void {
     const ids = getSubtreeIds(ag);
     const placeholders = ids.map(() => '?').join(',');
     const totalCards = count(`SELECT COUNT(*) AS c FROM cards WHERE owner_agent_id IN (${placeholders})`, ...ids);
-    const activeCards = count(`SELECT COUNT(*) AS c FROM cards WHERE owner_agent_id IN (${placeholders}) AND status = 'active'`, ...ids);
-    const unusedCards = count(`SELECT COUNT(*) AS c FROM cards WHERE owner_agent_id IN (${placeholders}) AND status = 'unused'`, ...ids);
+    const activeCards = count(
+      `SELECT COUNT(*) AS c FROM cards WHERE owner_agent_id IN (${placeholders}) AND activated_at IS NOT NULL`,
+      ...ids,
+    );
+    const unusedCards = count(
+      `SELECT COUNT(*) AS c FROM cards WHERE owner_agent_id IN (${placeholders}) AND activated_at IS NULL`,
+      ...ids,
+    );
     const todayStart = new Date();
     todayStart.setHours(0, 0, 0, 0);
+    const todayMs = todayStart.getTime();
     const todayCards = count(
       `SELECT COUNT(*) AS c FROM cards WHERE owner_agent_id IN (${placeholders}) AND created_at >= ?`,
       ...ids,
-      todayStart.getTime(),
+      todayMs,
+    );
+    const todayActivated = count(
+      `SELECT COUNT(*) AS c FROM cards WHERE owner_agent_id IN (${placeholders}) AND activated_at IS NOT NULL AND activated_at >= ?`,
+      ...ids,
+      todayMs,
     );
     return ok(reply, {
       balance: ag.balance,
@@ -172,6 +207,7 @@ export function registerAgentRoutes(app: FastifyInstance): void {
       active_cards: activeCards,
       unused_cards: unusedCards,
       today_cards: todayCards,
+      today_activated: todayActivated,
       notices: getActiveAgentNotices(),
     });
   });
@@ -189,15 +225,20 @@ export function registerAgentRoutes(app: FastifyInstance): void {
   app.get('/agent/api/cards', { preHandler: requireAgent() }, async (req, reply) => {
     const q = (req.query ?? {}) as Record<string, string | undefined>;
     const p = paging(q);
-    const scopeIds = q.scope === 'mine' ? [req.agent!.id] : getSubtreeIds(req.agent!);
+    const scopeIds = resolveAgentScopeIds(req.agent!, q);
     return ok(
       reply,
       listCards({
         app_id: q.app_id || undefined,
         status: q.status || undefined,
+        card_type: q.card_type || undefined,
         batch_id: q.batch_id || undefined,
         q: q.q || undefined,
         owner_agent_ids: scopeIds,
+        time_field: q.time_field === 'activated' ? 'activated' : 'created',
+        start_at: parseOptionalTs(q.start_at),
+        end_at: parseOptionalTs(q.end_at),
+        with_stats: q.with_stats === '1' || q.with_stats === 'true',
         page: p.page,
         pageSize: p.pageSize,
       }),
@@ -206,13 +247,17 @@ export function registerAgentRoutes(app: FastifyInstance): void {
 
   app.get('/agent/api/cards/export', { preHandler: requireAgent() }, async (req, reply) => {
     const q = (req.query ?? {}) as Record<string, string | undefined>;
-    const scopeIds = q.scope === 'mine' ? [req.agent!.id] : getSubtreeIds(req.agent!);
+    const scopeIds = resolveAgentScopeIds(req.agent!, q);
     const res = listCards({
       app_id: q.app_id || undefined,
       status: q.status || undefined,
+      card_type: q.card_type || undefined,
       batch_id: q.batch_id || undefined,
       q: q.q || undefined,
       owner_agent_ids: scopeIds,
+      time_field: q.time_field === 'activated' ? 'activated' : 'created',
+      start_at: parseOptionalTs(q.start_at),
+      end_at: parseOptionalTs(q.end_at),
       page: 1,
       pageSize: 3000,
     });
@@ -221,10 +266,23 @@ export function registerAgentRoutes(app: FastifyInstance): void {
       reply.header('Content-Disposition', 'attachment; filename="agent-cards.txt"');
       return reply.send(res.items.map((c) => c.card_key).join('\n'));
     }
+    const header = ['卡密', '应用', '卡种', '状态', '归属代理', '拿货成本(元)', '激活时间', '到期时间', '批次', '备注', '创建时间'];
     const lines = [
-      '\uFEFF卡密,应用,卡种,状态,批次,备注,创建时间',
+      '\uFEFF' + header.join(','),
       ...res.items.map((c) =>
-        [c.card_key, c.app_id, c.card_type, c.display_status, c.batch_id, c.note, new Date(c.created_at).toISOString()]
+        [
+          c.card_key,
+          c.app_id,
+          c.card_type,
+          c.display_status,
+          (c as { owner_name?: string | null }).owner_name ?? '',
+          ((c.cost ?? 0) / 100).toFixed(2),
+          c.activated_at ? new Date(c.activated_at).toISOString() : '',
+          c.expire_at ? new Date(c.expire_at).toISOString() : '',
+          c.batch_id,
+          c.note,
+          new Date(c.created_at).toISOString(),
+        ]
           .map(csvCell)
           .join(','),
       ),

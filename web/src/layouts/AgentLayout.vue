@@ -66,7 +66,7 @@ function renderIcon(icon: Component) {
 const routeTitles: Record<string, string> = {
   '/agent/dashboard': '工作台概览',
   '/agent/make': '制卡中心',
-  '/agent/cards': '名下卡密',
+  '/agent/cards': '卡密与销量',
   '/agent/sub-agents': '下级代理',
   '/agent/balance-logs': '余额流水',
   '/agent/account': '账号安全',
@@ -84,7 +84,7 @@ const menuOptions = computed<MenuOption[]>(() => {
       children: [
         { label: '工作台概览', key: '/agent/dashboard', icon: renderIcon(LayoutDashboard) },
         { label: '制卡中心', key: '/agent/make', icon: renderIcon(PlusCircle) },
-        { label: '名下卡密', key: '/agent/cards', icon: renderIcon(KeyRound) },
+        { label: '卡密与销量', key: '/agent/cards', icon: renderIcon(KeyRound) },
         ...(caps.has('sub_agent') ? [{ label: '下级代理', key: '/agent/sub-agents', icon: renderIcon(Users) }] : []),
         { label: '余额流水', key: '/agent/balance-logs', icon: renderIcon(ReceiptText) },
         { label: '账号安全', key: '/agent/account', icon: renderIcon(UserCircle) },

@@ -233,8 +233,13 @@ export function listAgents(opts: { parentId?: number; subtreeOf?: AgentRow; q?: 
   const where: string[] = ["a.status != 'deleted'"];
   const params: (string | number)[] = [];
   if (opts.subtreeOf) {
-    where.push('a.parent_id = ?');
-    params.push(opts.subtreeOf.id);
+    if (opts.subtreeOf.path) {
+      where.push('a.path LIKE ? AND a.id != ?');
+      params.push(`${opts.subtreeOf.path}%`, opts.subtreeOf.id);
+    } else {
+      where.push('a.parent_id = ?');
+      params.push(opts.subtreeOf.id);
+    }
   } else if (opts.parentId !== undefined) {
     where.push('a.parent_id = ?');
     params.push(opts.parentId);

@@ -478,6 +478,24 @@ describe('MixrAuth 全链路集成测试', () => {
     assert.equal(todayActivated.json().data.stats.total_cards, 1);
     assert.equal(todayActivated.json().data.stats.valid_cards, 1);
     assert.equal(todayActivated.json().data.stats.total_amount, 3500);
+
+    // 代理独立端 /agent/api/cards 同样支持激活时间、卡种、指定下级过滤与越权拦截
+    const ag1PortalAct = await app.inject({
+      method: 'GET',
+      url: `/agent/api/cards?owner_agent_id=${ag2Id}&time_field=activated&start_at=${todayStart.getTime()}&with_stats=1&card_type=${encodeURIComponent('月卡')}`,
+      headers: { authorization: `Bearer ${ag1Token}` },
+    });
+    assert.equal(ag1PortalAct.statusCode, 200, ag1PortalAct.body);
+    assert.equal(ag1PortalAct.json().data.total, 1);
+    assert.equal(ag1PortalAct.json().data.stats.total_amount, 3500);
+
+    // 越权校验：二级代理不可查询上级代理的卡密
+    const ag2Forbidden = await app.inject({
+      method: 'GET',
+      url: `/agent/api/cards?owner_agent_id=${ag1Id}`,
+      headers: { authorization: `Bearer ${ag2Token}` },
+    });
+    assert.equal(ag2Forbidden.statusCode, 403);
   });
 
   it('8. 云函数沙箱安全：失败自动退点 & 拒绝 async Promise', async () => {

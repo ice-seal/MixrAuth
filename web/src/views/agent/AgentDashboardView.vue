@@ -124,26 +124,26 @@ async function quickMake() {
           <div class="kpi-sub">支持即时制卡与下级 1:1 划转</div>
         </NCard>
 
-        <NCard bordered class="kpi-card">
+        <NCard bordered class="kpi-card" style="cursor: pointer;" @click="router.push('/agent/cards')">
           <div class="kpi-top">
-            <span>今日出卡数</span>
+            <span>今日制卡</span>
             <span class="kpi-icon-badge">
               <NIcon :size="14"><PlusCircle /></NIcon>
             </span>
           </div>
           <div class="kpi-value">{{ data.today_cards }}</div>
-          <div class="kpi-sub">当日已生成卡密张数</div>
+          <div class="kpi-sub">今日已激活 {{ data.today_activated ?? 0 }} 张</div>
         </NCard>
 
-        <NCard bordered class="kpi-card">
+        <NCard bordered class="kpi-card" style="cursor: pointer;" @click="router.push('/agent/cards')">
           <div class="kpi-top">
-            <span>名下总卡密</span>
+            <span>累计制卡</span>
             <span class="kpi-icon-badge">
               <NIcon :size="14"><KeyRound /></NIcon>
             </span>
           </div>
           <div class="kpi-value">{{ data.total_cards }}</div>
-          <div class="kpi-sub">未用 {{ data.unused_cards }} · 激活 {{ data.active_cards }}</div>
+          <div class="kpi-sub">已激活 {{ data.active_cards }} · 未激活 {{ data.unused_cards }}</div>
         </NCard>
 
         <NCard bordered class="kpi-card">
