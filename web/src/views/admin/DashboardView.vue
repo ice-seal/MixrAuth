@@ -3,8 +3,6 @@ import { computed, h, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import {
   NCard,
-  NGrid,
-  NGridItem,
   NButton,
   NIcon,
   NTag,
@@ -74,6 +72,13 @@ const sdkSnippet = computed(() => {
   const app = store.activeApp;
   if (!app) return '';
   return buildCppSnippet(store.siteUrl || window.location.origin, app.app_id, app.sign_pub);
+});
+
+const integrityMeta = computed(() => {
+  const mode = store.activeApp?.integrity_mode;
+  if (mode === 'enforce') return { text: '严格拦截', cls: 'text-success' };
+  if (mode === 'log') return { text: '仅记录', cls: 'text-warning' };
+  return { text: '未开启', cls: 'muted' };
 });
 
 const trendOption = computed<EChartsCoreOption>(() => {
@@ -255,7 +260,7 @@ const logColumns: DataTableColumns<AuditRow> = [
 </script>
 
 <template>
-  <NScrollbar style="height: 100%;" content-style="height: 100%; min-height: 760px; display: flex; flex-direction: column; gap: 14px;">
+  <NScrollbar style="height: 100%;" content-style="height: 100%; min-height: 812px; display: flex; flex-direction: column; gap: 14px;">
     <!-- 顶部页头 -->
     <div class="page-head">
       <div>
@@ -291,135 +296,129 @@ const logColumns: DataTableColumns<AuditRow> = [
       </NEmpty>
     </NCard>
 
-    <!-- 首次骨架屏 -->
+    <!-- 首次骨架屏（与正式网格严格同轴） -->
     <template v-else-if="!data">
-      <NGrid cols="1 s:2 l:4" responsive="screen" :x-gap="14" :y-gap="14">
-        <NGridItem v-for="i in 4" :key="i">
-          <NCard bordered class="kpi-card">
-            <NSkeleton text style="width: 40%;" />
-            <NSkeleton text style="width: 50%; height: 26px;" />
-            <NSkeleton text style="width: 65%;" />
-          </NCard>
-        </NGridItem>
-      </NGrid>
-      <NGrid cols="1 l:24" responsive="screen" :x-gap="14" :y-gap="14">
-        <NGridItem span="1 l:16"><NCard bordered style="height: 316px;"><NSkeleton height="100%" /></NCard></NGridItem>
-        <NGridItem span="1 l:8"><NCard bordered style="height: 316px;"><NSkeleton height="100%" /></NCard></NGridItem>
-      </NGrid>
+      <div class="dash-kpi-grid">
+        <NCard v-for="i in 4" :key="i" bordered class="kpi-card">
+          <NSkeleton text style="width: 42%;" />
+          <NSkeleton text style="width: 48%; height: 24px;" />
+          <NSkeleton text style="width: 68%;" />
+        </NCard>
+      </div>
+      <div class="dash-split-16-8 dash-chart-row">
+        <NCard bordered class="eq-card"><NSkeleton height="100%" /></NCard>
+        <NCard bordered class="eq-card"><NSkeleton height="100%" /></NCard>
+      </div>
+      <div class="dash-split-16-8 dash-bottom-row">
+        <NCard bordered class="eq-card"><NSkeleton height="100%" /></NCard>
+        <NCard bordered class="eq-card"><NSkeleton height="100%" /></NCard>
+      </div>
     </template>
 
     <template v-else>
-      <!-- 1. 严格 6+6+6+6 等高 112px 洁净 KPI 卡 -->
-      <NGrid cols="1 s:2 l:4" responsive="screen" :x-gap="14" :y-gap="14">
-        <NGridItem>
-          <NCard bordered class="kpi-card">
-            <div class="kpi-top">
-              <span>当前在线设备</span>
-              <NIcon :size="16" class="text-primary"><Radio /></NIcon>
-            </div>
-            <div class="kpi-value">{{ data.totals.online }}</div>
-            <div class="kpi-sub">
-              心跳周期 {{ store.activeApp?.heartbeat_interval ?? 30 }}s · SQLite 持久会话
-            </div>
-          </NCard>
-        </NGridItem>
+      <!-- 1. 严格 4 等分 102px 洁净 KPI 卡 -->
+      <div class="dash-kpi-grid">
+        <NCard bordered class="kpi-card">
+          <div class="kpi-top">
+            <span>当前在线设备</span>
+            <span class="kpi-icon-badge is-primary">
+              <NIcon :size="14"><Radio /></NIcon>
+            </span>
+          </div>
+          <div class="kpi-value">{{ data.totals.online }}</div>
+          <div class="kpi-sub">
+            心跳周期 {{ store.activeApp?.heartbeat_interval ?? 30 }}s · SQLite 持久会话
+          </div>
+        </NCard>
 
-        <NGridItem>
-          <NCard bordered class="kpi-card">
-            <div class="kpi-top">
-              <span>今日新增激活</span>
-              <NIcon :size="16" class="muted"><Activity /></NIcon>
-            </div>
-            <div class="kpi-value">{{ data.totals.today_activations }}</div>
-            <div class="kpi-sub">有效使用中 {{ data.totals.active }} 张</div>
-          </NCard>
-        </NGridItem>
+        <NCard bordered class="kpi-card">
+          <div class="kpi-top">
+            <span>今日新增激活</span>
+            <span class="kpi-icon-badge">
+              <NIcon :size="14"><Activity /></NIcon>
+            </span>
+          </div>
+          <div class="kpi-value">{{ data.totals.today_activations }}</div>
+          <div class="kpi-sub">有效使用中 {{ data.totals.active }} 张</div>
+        </NCard>
 
-        <NGridItem>
-          <NCard bordered class="kpi-card">
-            <div class="kpi-top">
-              <span>卡密总库存</span>
-              <NIcon :size="16" class="muted"><KeyRound /></NIcon>
-            </div>
-            <div class="kpi-value">{{ data.totals.cards }}</div>
-            <div class="kpi-sub">未用 {{ data.totals.unused }} · 封禁 {{ data.totals.banned }} · 代理 {{ data.totals.agents }}</div>
-          </NCard>
-        </NGridItem>
+        <NCard bordered class="kpi-card">
+          <div class="kpi-top">
+            <span>卡密总库存</span>
+            <span class="kpi-icon-badge">
+              <NIcon :size="14"><KeyRound /></NIcon>
+            </span>
+          </div>
+          <div class="kpi-value">{{ data.totals.cards }}</div>
+          <div class="kpi-sub">未用 {{ data.totals.unused }} · 封禁 {{ data.totals.banned }} · 代理 {{ data.totals.agents }}</div>
+        </NCard>
 
-        <NGridItem>
-          <NCard bordered class="kpi-card">
-            <div class="kpi-top">
-              <span>今日风控拦截</span>
-              <NIcon :size="16" :class="data.totals.risk_today > 0 ? 'text-danger' : 'muted'"><ShieldCheck /></NIcon>
-            </div>
-            <div class="kpi-value" :class="data.totals.risk_today > 0 ? 'text-danger' : ''">{{ data.totals.risk_today }}</div>
-            <div class="kpi-sub">
-              白名单模式：{{ store.activeApp?.integrity_mode === 'enforce' ? '严格拦截' : store.activeApp?.integrity_mode === 'log' ? '仅记录' : '未开启' }}
-            </div>
-          </NCard>
-        </NGridItem>
-      </NGrid>
+        <NCard bordered class="kpi-card">
+          <div class="kpi-top">
+            <span>今日风控拦截</span>
+            <span class="kpi-icon-badge" :class="data.totals.risk_today > 0 ? 'is-danger' : ''">
+              <NIcon :size="14"><ShieldCheck /></NIcon>
+            </span>
+          </div>
+          <div class="kpi-value" :class="data.totals.risk_today > 0 ? 'text-danger' : ''">{{ data.totals.risk_today }}</div>
+          <div class="kpi-sub">白名单模式：{{ integrityMeta.text }}</div>
+        </NCard>
+      </div>
 
-      <!-- 2. 16:8 影青 ECharts 图表双栏（等高 286px，贴合单屏） -->
-      <NGrid cols="1 l:24" responsive="screen" :x-gap="14" :y-gap="14" style="flex-shrink: 0;">
-        <NGridItem span="1 l:16">
-          <NCard title="近 7 日活跃趋势" bordered class="eq-card" style="height: 286px;">
-            <template #header-extra>
-              <span class="muted" style="font-size: 12px;">按日统计登录与激活</span>
-            </template>
-            <EChartBox :option="trendOption" height="206px" />
-          </NCard>
-        </NGridItem>
+      <!-- 2. 严格 16:8 影青 ECharts 图表双栏（与第 3 行共用同一条 66.7% 垂直中缝） -->
+      <div class="dash-split-16-8 dash-chart-row">
+        <NCard title="近 7 日活跃趋势" bordered class="eq-card">
+          <template #header-extra>
+            <span class="muted" style="font-size: 12px;">按日统计登录与激活</span>
+          </template>
+          <EChartBox :option="trendOption" height="168px" />
+        </NCard>
 
-        <NGridItem span="1 l:8">
-          <NCard title="卡密状态分布" bordered class="eq-card" style="height: 286px;">
-            <template #header-extra>
-              <span class="mono muted" style="font-size: 12px;">总计 {{ data.totals.cards }}</span>
-            </template>
-            <div class="donut-wrap">
-              <div class="donut-chart-area">
-                <EChartBox :option="donutOption" height="100%" />
-                <div class="donut-center">
-                  <div class="donut-total mono">{{ data.totals.cards }}</div>
-                  <div class="donut-label">卡密总量</div>
-                </div>
-              </div>
-              <div class="donut-legend">
-                <div v-for="item in statusLegend" :key="item.label" class="donut-legend-row">
-                  <span class="flex-row" style="gap: 8px; min-width: 0;">
-                    <span class="legend-dot" :style="{ backgroundColor: item.color }" />
-                    <span class="text-secondary truncate">{{ item.label }}</span>
-                  </span>
-                  <span class="mono" style="flex-shrink: 0;">
-                    <strong>{{ item.value }}</strong>
-                    <span class="muted" style="margin-left: 5px; font-size: 11.5px;">{{ item.pct }}%</span>
-                  </span>
-                </div>
+        <NCard title="卡密状态分布" bordered class="eq-card">
+          <template #header-extra>
+            <span class="mono muted" style="font-size: 12px;">总计 {{ data.totals.cards }}</span>
+          </template>
+          <div class="donut-wrap">
+            <div class="donut-chart-area">
+              <EChartBox :option="donutOption" height="100%" />
+              <div class="donut-center">
+                <div class="donut-total mono">{{ data.totals.cards }}</div>
+                <div class="donut-label">卡密总量</div>
               </div>
             </div>
-          </NCard>
-        </NGridItem>
-      </NGrid>
+            <div class="donut-legend">
+              <div v-for="item in statusLegend" :key="item.label" class="donut-legend-row">
+                <span class="flex-row" style="gap: 8px; min-width: 0;">
+                  <span class="legend-dot" :style="{ backgroundColor: item.color }" />
+                  <span class="text-secondary truncate">{{ item.label }}</span>
+                </span>
+                <span class="mono" style="flex-shrink: 0;">
+                  <strong>{{ item.value }}</strong>
+                  <span class="muted" style="margin-left: 5px; font-size: 11.5px;">{{ item.pct }}%</span>
+                </span>
+              </div>
+            </div>
+          </div>
+        </NCard>
+      </div>
 
-      <!-- 3. 14:10 底部等高三段式卡片（撑满剩余一屏，卡片内部独立滚动） -->
-      <div class="dash-bottom-row">
-        <NCard title="最近操作记录" bordered class="eq-card" style="min-height: 0;">
+      <!-- 3. 严格 16:8 底部等高三段式卡片（同轴贯通 + 等高底栏 + 卡片内部独立滚动） -->
+      <div class="dash-split-16-8 dash-bottom-row">
+        <NCard title="最近操作记录" bordered class="eq-card eq-card-flush">
           <template #header-extra>
             <NButton text size="small" type="primary" @click="router.push('/security')">
               全部日志
               <template #icon><NIcon :size="13"><ArrowRight /></NIcon></template>
             </NButton>
           </template>
-          <div style="flex: 1; min-height: 0; margin: -16px -18px; display: flex; flex-direction: column;">
-            <NDataTable
-              :columns="logColumns"
-              :data="data.recent_logs"
-              :bordered="false"
-              size="small"
-              flex-height
-              style="flex: 1; min-height: 0;"
-            />
-          </div>
+          <NDataTable
+            :columns="logColumns"
+            :data="data.recent_logs"
+            :bordered="false"
+            size="small"
+            flex-height
+            style="flex: 1; min-height: 0;"
+          />
           <template #footer>
             <div class="flex-between" style="font-size: 12px;">
               <span class="muted">全链路关键操作均写入 SQLite 审计日志</span>
@@ -428,7 +427,7 @@ const logColumns: DataTableColumns<AuditRow> = [
           </template>
         </NCard>
 
-        <NCard title="C++ SDK 极简接入" bordered class="eq-card" style="min-height: 0;">
+        <NCard title="C++ SDK 极简接入" bordered class="eq-card">
           <template #header-extra>
             <CopyBtn
               v-if="sdkSnippet"
@@ -439,10 +438,42 @@ const logColumns: DataTableColumns<AuditRow> = [
               secondary
             />
           </template>
-          <div style="flex: 1; min-height: 0; display: flex; flex-direction: column;">
-            <pre v-if="sdkSnippet" class="code-box" style="margin: 0; flex: 1; overflow: auto;">{{ sdkSnippet }}</pre>
-            <NEmpty v-else size="small" description="选择应用后自动生成对接配置" />
+
+          <div v-if="store.activeApp && sdkSnippet" class="sdk-body">
+            <!-- 2×2 核心接入参数速查 -->
+            <div class="sdk-meta-grid">
+              <div class="sdk-meta-cell">
+                <span class="sdk-meta-label">应用标识 (AppID)</span>
+                <span class="sdk-meta-val mono" :title="store.activeApp.app_id">{{ store.activeApp.app_id }}</span>
+              </div>
+              <div class="sdk-meta-cell">
+                <span class="sdk-meta-label">验签算法</span>
+                <span class="sdk-meta-val mono">ECDSA P-256</span>
+              </div>
+              <div class="sdk-meta-cell">
+                <span class="sdk-meta-label">心跳周期</span>
+                <span class="sdk-meta-val mono">{{ store.activeApp.heartbeat_interval ?? 30 }}s · 自动保活</span>
+              </div>
+              <div class="sdk-meta-cell">
+                <span class="sdk-meta-label">完整性校验</span>
+                <span class="sdk-meta-val" :class="integrityMeta.cls">{{ integrityMeta.text }}</span>
+              </div>
+            </div>
+
+            <!-- 紧凑 5 行代码区（自然高度不硬撑留白） -->
+            <div class="sdk-code-block">
+              <div class="sdk-code-head">
+                <span>客户端配置常量 (C / C++)</span>
+                <span class="mono">5 行即插即用</span>
+              </div>
+              <pre class="code-box sdk-code-pre">{{ sdkSnippet }}</pre>
+            </div>
           </div>
+
+          <div v-else class="sdk-empty-wrap">
+            <NEmpty size="small" description="选择应用后自动生成对接配置" />
+          </div>
+
           <template #footer>
             <div class="flex-between">
               <CopyBtn
@@ -467,45 +498,48 @@ const logColumns: DataTableColumns<AuditRow> = [
 </template>
 
 <style scoped>
-.donut-wrap {
-  flex: 1;
-  min-height: 0;
+/* 严格三行对齐网格：Row 1 4 等分，Row 2 & Row 3 共用同一条 66.7% 竖向中缝 */
+.dash-kpi-grid {
   display: grid;
-  grid-template-columns: 164px minmax(0, 1fr);
-  align-items: center;
-  gap: 18px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  flex-shrink: 0;
 }
 
-.donut-chart-area {
-  position: relative;
-  width: 164px;
-  height: 164px;
-  justify-self: center;
+.dash-split-16-8 {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 14px;
+}
+
+.dash-chart-row {
+  height: 242px;
+  flex-shrink: 0;
 }
 
 .dash-bottom-row {
   flex: 1;
-  min-height: 220px;
+  min-height: 382px;
+}
+
+/* 卡密状态分布：紧凑水平排版，宽屏居中不拉散、窄屏自动微缩不截断 */
+.donut-wrap {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  max-width: 400px;
+  margin: 0 auto;
   display: grid;
-  grid-template-columns: 14fr 10fr;
-  gap: 14px;
+  grid-template-columns: 144px minmax(0, 1fr);
+  align-items: center;
+  gap: 20px;
 }
 
-@media (max-width: 1320px) {
-  .donut-wrap {
-    grid-template-columns: 144px minmax(0, 1fr);
-    gap: 12px;
-  }
-  .donut-chart-area {
-    width: 144px;
-    height: 144px;
-  }
-}
-
-@media (max-width: 1024px) {
-  .dash-bottom-row {
-    grid-template-columns: 1fr;
-  }
+.donut-chart-area {
+  position: relative;
+  width: 144px;
+  height: 144px;
+  justify-self: center;
 }
 
 .donut-center {
@@ -519,7 +553,7 @@ const logColumns: DataTableColumns<AuditRow> = [
 }
 
 .donut-total {
-  font-size: 22px;
+  font-size: 21px;
   font-weight: 600;
   color: var(--yq-ink);
   line-height: 1.1;
@@ -528,13 +562,13 @@ const logColumns: DataTableColumns<AuditRow> = [
 .donut-label {
   font-size: 11.5px;
   color: var(--yq-ink-3);
-  margin-top: 4px;
+  margin-top: 3px;
 }
 
 .donut-legend {
   display: flex;
   flex-direction: column;
-  gap: 11px;
+  gap: 10px;
   font-size: 13px;
   min-width: 0;
 }
@@ -551,5 +585,110 @@ const logColumns: DataTableColumns<AuditRow> = [
   height: 8px;
   border-radius: 50%;
   flex-shrink: 0;
+}
+
+/* 右下角 SDK 接入卡片结构化内容区 */
+.sdk-body {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+}
+
+.sdk-empty-wrap {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sdk-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.sdk-meta-cell {
+  padding: 6px 10px;
+  border-radius: 6px;
+  background-color: var(--yq-surface-soft);
+  border: 1px solid var(--yq-divider);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sdk-meta-label {
+  font-size: 11.5px;
+  color: var(--yq-ink-3);
+  line-height: 1.3;
+}
+
+.sdk-meta-val {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--yq-ink);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sdk-code-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.sdk-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--yq-ink-3);
+}
+
+.sdk-code-pre {
+  margin: 0;
+  padding: 8px 11px;
+  font-size: 11.5px;
+  line-height: 1.52;
+}
+
+@media (max-width: 1320px) {
+  .donut-wrap {
+    grid-template-columns: 132px minmax(0, 1fr);
+    gap: 12px;
+  }
+  .donut-chart-area {
+    width: 132px;
+    height: 132px;
+  }
+}
+
+@media (max-width: 1024px) {
+  .dash-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .dash-split-16-8 {
+    grid-template-columns: 1fr;
+  }
+  .dash-chart-row {
+    height: auto;
+  }
+}
+
+@media (max-width: 640px) {
+  .dash-kpi-grid {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

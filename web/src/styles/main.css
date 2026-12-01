@@ -180,10 +180,10 @@ pre,
   flex-shrink: 0;
 }
 
-/* ==================== 规范化卡片（112px KPI / 三段式等高卡） ==================== */
+/* ==================== 规范化卡片（102px KPI / 三段式等高卡） ==================== */
 
 .kpi-card {
-  height: 112px;
+  height: 102px;
   display: flex;
   flex-direction: column;
 }
@@ -193,7 +193,7 @@ pre,
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: 15px 18px !important;
+  padding: 12px 16px !important;
 }
 
 .kpi-top {
@@ -205,10 +205,35 @@ pre,
   color: var(--yq-ink-2);
 }
 
+.kpi-icon-badge {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--yq-surface-soft);
+  border: 1px solid var(--yq-divider);
+  color: var(--yq-ink-3);
+  flex-shrink: 0;
+}
+
+.kpi-icon-badge.is-primary {
+  background-color: var(--yq-primary-wash);
+  border-color: var(--yq-primary-border);
+  color: var(--yq-primary);
+}
+
+.kpi-icon-badge.is-danger {
+  background-color: rgba(208, 48, 80, 0.09);
+  border-color: rgba(208, 48, 80, 0.22);
+  color: var(--yq-danger);
+}
+
 .kpi-value {
   font-family: var(--yq-font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 26px;
+  font-size: 25px;
   font-weight: 600;
   line-height: 1.1;
   letter-spacing: -0.02em;
@@ -223,7 +248,7 @@ pre,
   text-overflow: ellipsis;
 }
 
-/* 三段式等高卡片（Header 48px / Body flex:1 / Footer 44px） */
+/* 三段式等高卡片（Header 46px / Body flex:1 / Footer 46px 严格对齐） */
 .eq-card {
   height: 100%;
   min-width: 0;
@@ -234,8 +259,8 @@ pre,
 }
 
 .eq-card > .n-card-header {
-  min-height: 48px;
-  padding: 10px 18px !important;
+  min-height: 46px;
+  padding: 9px 18px !important;
   border-bottom: 1px solid var(--yq-divider);
   flex-shrink: 0;
 }
@@ -246,17 +271,28 @@ pre,
   min-width: 0;
   display: flex;
   flex-direction: column;
-  padding: 16px 18px !important;
+  padding: 14px 18px !important;
   overflow: hidden;
+}
+
+.eq-card-flush > .n-card-content {
+  padding: 0 !important;
 }
 
 .eq-card > .n-card__footer,
 .eq-card > .n-card__action {
-  min-height: 44px;
-  padding: 8px 18px !important;
+  min-height: 48px;
+  padding: 7px 18px !important;
+  display: flex;
+  align-items: center;
   border-top: 1px solid var(--yq-divider);
   background-color: var(--yq-surface-subtle);
   flex-shrink: 0;
+}
+
+.eq-card > .n-card__footer > *,
+.eq-card > .n-card__action > * {
+  width: 100%;
 }
 
 /* 卡片内部可滚内容区 */
@@ -298,19 +334,57 @@ pre,
   text-overflow: ellipsis;
 }
 
-/* 克制浅底代码面板（无 macOS 红绿灯） */
+/* 克制浅底代码面板（无 macOS 红绿灯，细滑柔和滚动条） */
 .code-box {
   position: relative;
-  padding: 12px 14px;
+  padding: 11px 13px;
   border-radius: 6px;
   background-color: var(--yq-code-bg);
   border: 1px solid var(--yq-border);
   font-family: var(--yq-font-mono);
   font-size: 12px;
-  line-height: 1.65;
+  line-height: 1.6;
   color: var(--yq-ink);
   overflow-x: auto;
   white-space: pre;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(43, 122, 140, 0.24) transparent;
+}
+
+.code-box::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.code-box::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.code-box::-webkit-scrollbar-thumb {
+  background-color: rgba(43, 122, 140, 0.22);
+  border-radius: 999px;
+}
+
+.code-box::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(43, 122, 140, 0.4);
+}
+
+.code-box::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.dark .code-box {
+  scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+}
+
+.dark .code-box::-webkit-scrollbar-thumb {
+  background-color: rgba(255, 255, 255, 0.18);
+}
+
+.dark .code-box::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(255, 255, 255, 0.34);
 }
 
 .code-box-wrap {
