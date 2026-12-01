@@ -3,8 +3,9 @@
  */
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { getApp } from '../../core/audit.js';
+import { getAgent, getApp } from '../../core/audit.js';
 import { ApiError, E } from '../../errors.js';
+import { getSubtreeIds } from '../agents/service.js';
 import { requireAdmin } from '../auth/index.js';
 import { csvCell, idParam, ok, opOf, paging, parseOr400 } from '../shared.js';
 import {
@@ -92,6 +93,17 @@ const cardDataSchema = z.object({
   locked: z.boolean().optional(),
 });
 
+function resolveOwnerAgentIds(q: Record<string, string | undefined>): number[] | undefined {
+  if (!q.owner_agent_id) return undefined;
+  const aid = idParam(q.owner_agent_id, '代理 ID');
+  const ag = getAgent(aid);
+  if (!ag || ag.status === 'deleted') return [];
+  if (q.include_sub === '1' || q.include_sub === 'true') {
+    return getSubtreeIds(ag);
+  }
+  return [ag.id];
+}
+
 export function registerCardRoutes(app: FastifyInstance): void {
   // ---------- 卡种 ----------
   app.get('/admin/api/apps/:appId/card-types', { preHandler: requireAdmin() }, async (req, reply) => {
@@ -143,6 +155,7 @@ export function registerCardRoutes(app: FastifyInstance): void {
         card_type: q.card_type || undefined,
         batch_id: q.batch_id || undefined,
         q: q.q || undefined,
+        owner_agent_ids: resolveOwnerAgentIds(q),
         page: p.page,
         pageSize: p.pageSize,
       }),
@@ -158,6 +171,7 @@ export function registerCardRoutes(app: FastifyInstance): void {
       card_type: q.card_type || undefined,
       batch_id: q.batch_id || undefined,
       q: q.q || undefined,
+      owner_agent_ids: resolveOwnerAgentIds(q),
       page: 1,
       pageSize: 5000,
     });

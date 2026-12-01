@@ -18,6 +18,8 @@ import {
   NInput,
   NInputNumber,
   NSelect,
+  NRadioGroup,
+  NRadioButton,
   NCheckbox,
   NCheckboxGroup,
   NPopconfirm,
@@ -28,11 +30,13 @@ import {
   type TabsInst,
   type TreeOption,
 } from 'naive-ui';
-import { Plus, Search, ChevronsUpDown, Network, Wallet, UserPlus, Pencil, Trash2 } from 'lucide-vue-next';
+import { Plus, Search, ChevronsUpDown, Network, Wallet, UserPlus, Pencil, Trash2, Download } from 'lucide-vue-next';
 import { adminApi } from '@/lib/http';
-import { AGENT_CAP_LABELS, fmtTime, fmtYuan } from '@/lib/format';
+import { AGENT_CAP_LABELS, fmtDuration, fmtTime, fmtYuan } from '@/lib/format';
+import { CARD_STATUS_TAG } from '@/theme/yingqing';
 import { useAppStore } from '@/stores/app';
 import { confirmAction, notify } from '@/ui/toast';
+import CopyBtn from '@/components/CopyBtn.vue';
 
 interface AgentPermItem {
   card_type_id: number;
@@ -71,8 +75,26 @@ type TreeKey = 'root' | number;
 
 const store = useAppStore();
 const tab = ref<'agents' | 'ledger' | 'notices'>('agents');
-const detailTab = ref<'children' | 'perms'>('children');
+const detailTab = ref<'children' | 'perms' | 'cards'>('children');
 const detailTabsRef = ref<TabsInst | null>(null);
+
+// 选中代理的名下卡密状态
+const agentCards = ref<any[]>([]);
+const agentCardsTotal = ref(0);
+const agentCardsLoading = ref(false);
+const agentCardsPage = ref(1);
+const agentCardsScope = ref<'mine' | 'subtree'>('mine');
+const agentCardsStatus = ref('');
+const agentCardsQuery = ref('');
+
+const cardStatusOptions = [
+  { label: '全部状态', value: '' },
+  { label: '使用中', value: 'active' },
+  { label: '未使用', value: 'unused' },
+  { label: '已冻结', value: 'frozen' },
+  { label: '已封禁', value: 'banned' },
+  { label: '已到期', value: 'expired' },
+];
 
 const agents = ref<AgentItem[]>([]);
 const agentTotal = ref(0);
@@ -181,12 +203,66 @@ function selectNode(key: TreeKey) {
         pid = agentMap.value.get(pid)!.parent_id;
       }
       expandedKeys.value = [...next];
-      if (ag.level >= 3 && ag.sub_agent_count === 0) {
-        detailTab.value = 'perms';
-      } else if (detailTab.value === 'perms' && ag.sub_agent_count > 0) {
-        detailTab.value = 'children';
+      if (detailTab.value !== 'cards') {
+        if (ag.level >= 3 && ag.sub_agent_count === 0) {
+          detailTab.value = 'perms';
+        } else if (detailTab.value === 'perms' && ag.sub_agent_count > 0) {
+          detailTab.value = 'children';
+        }
       }
     }
+  }
+}
+
+async function loadAgentCards() {
+  const ag = selectedAgent.value;
+  if (!ag) {
+    agentCards.value = [];
+    agentCardsTotal.value = 0;
+    return;
+  }
+  agentCardsLoading.value = true;
+  try {
+    const qs = new URLSearchParams({
+      owner_agent_id: String(ag.id),
+      page: String(agentCardsPage.value),
+      pageSize: '20',
+    });
+    if (agentCardsScope.value === 'subtree' && ag.sub_agent_count > 0) qs.set('include_sub', '1');
+    if (agentCardsStatus.value) qs.set('status', agentCardsStatus.value);
+    if (agentCardsQuery.value.trim()) qs.set('q', agentCardsQuery.value.trim());
+    const r = await adminApi.get<{ total: number; items: any[] }>(`/cards?${qs}`);
+    agentCards.value = r.items;
+    agentCardsTotal.value = r.total;
+  } catch (e: any) {
+    notify.error(e.message);
+  } finally {
+    agentCardsLoading.value = false;
+  }
+}
+
+async function exportAgentCards() {
+  const ag = selectedAgent.value;
+  if (!ag) return;
+  const qs = new URLSearchParams({ format: 'txt', owner_agent_id: String(ag.id) });
+  if (agentCardsScope.value === 'subtree' && ag.sub_agent_count > 0) qs.set('include_sub', '1');
+  if (agentCardsStatus.value) qs.set('status', agentCardsStatus.value);
+  if (agentCardsQuery.value.trim()) qs.set('q', agentCardsQuery.value.trim());
+  try {
+    await adminApi.download('GET', `/cards/export?${qs}`, `${ag.username}-cards.txt`);
+  } catch (e: any) {
+    notify.error(e.message);
+  }
+}
+
+async function execAgentCardAction(card: any, action: 'freeze' | 'unfreeze' | 'ban' | 'unban' | 'unbind_all' | 'delete') {
+  try {
+    await adminApi.post('/cards/batch', { ids: [card.id], action });
+    notify.success('操作已生效');
+    const keepId = selectedAgent.value?.id;
+    await Promise.all([loadAgentCards(), loadAgents(keepId)]);
+  } catch (e: any) {
+    notify.error(e.message);
   }
 }
 
@@ -203,7 +279,22 @@ function filterTreeNode(pattern: string, option: TreeOption): boolean {
   );
 }
 
-watch([detailTab, selectedKey], () => {
+watch(selectedKey, () => {
+  agentCardsPage.value = 1;
+  agentCardsScope.value = 'mine';
+  agentCardsStatus.value = '';
+  agentCardsQuery.value = '';
+  if (detailTab.value === 'cards' && selectedAgent.value) {
+    loadAgentCards();
+  }
+  nextTick(() => detailTabsRef.value?.syncBarPosition());
+});
+
+watch(detailTab, (val) => {
+  if (val === 'cards' && selectedAgent.value) {
+    agentCardsPage.value = 1;
+    loadAgentCards();
+  }
   nextTick(() => detailTabsRef.value?.syncBarPosition());
 });
 
@@ -697,6 +788,127 @@ const permColumns: DataTableColumns<AgentPermItem> = [
   },
 ];
 
+// 右侧「名下卡密」表（全列左对齐，紧凑适配 1440px 零横向滚动）
+const agentCardColumns = computed<DataTableColumns<any>>(() => [
+  {
+    title: '卡密凭证',
+    key: 'card_key',
+    width: 196,
+    render: (c) =>
+      h('div', { style: 'display:flex;flex-direction:column;gap:2px;' }, [
+        h('div', { style: 'display:flex;align-items:center;gap:4px;white-space:nowrap;' }, [
+          h(
+            'span',
+            {
+              class: 'mono',
+              style: `font-size:12px;font-weight:500;${c.status === 'banned' ? 'text-decoration:line-through;opacity:0.55;' : ''}`,
+            },
+            c.card_key,
+          ),
+          h(CopyBtn, { text: c.card_key, label: '已复制卡密', tooltip: '复制卡密' }),
+        ]),
+        h('span', { class: 'mono muted', style: 'font-size:11px;' }, fmtTime(c.created_at)),
+      ]),
+  },
+  {
+    title: '所属应用',
+    key: 'app_id',
+    width: 78,
+    render: (c) => h(NTag, { size: 'small', bordered: false, class: 'mono' }, () => c.app_id),
+  },
+  {
+    title: '卡种',
+    key: 'card_type',
+    width: 76,
+    ellipsis: { tooltip: true },
+  },
+  {
+    title: '状态',
+    key: 'display_status',
+    width: 74,
+    render: (c) => {
+      const m = CARD_STATUS_TAG[c.display_status] ?? { label: c.display_status, type: 'default' as const };
+      return h(NTag, { size: 'small', bordered: false, type: m.type }, () => m.label);
+    },
+  },
+  {
+    title: '剩余时长',
+    key: 'remaining',
+    width: 98,
+    render: (c) =>
+      h(
+        'span',
+        { class: 'mono', style: 'font-size:12px;white-space:nowrap;' },
+        c.status === 'unused' ? fmtDuration(c.duration_seconds) : fmtDuration(c.remaining_seconds),
+      ),
+  },
+  {
+    title: '拿货成本',
+    key: 'cost',
+    width: 80,
+    render: (c) => h('span', { class: 'mono text-secondary', style: 'font-size:12px;white-space:nowrap;' }, fmtYuan(c.cost)),
+  },
+  ...(agentCardsScope.value === 'subtree'
+    ? [
+        {
+          title: '归属代理',
+          key: 'owner_name',
+          width: 86,
+          ellipsis: { tooltip: true },
+          render: (c: any) => h(NTag, { size: 'small', bordered: false }, () => c.owner_name || '—'),
+        },
+      ]
+    : []),
+  {
+    title: '操作',
+    key: 'actions',
+    width: 148,
+    fixed: 'right',
+    render: (c) =>
+      store.canWrite
+        ? h('div', { style: 'display:inline-flex;align-items:center;gap:8px;white-space:nowrap;' }, [
+            c.display_status !== 'banned'
+              ? h(
+                  NButton,
+                  {
+                    text: true,
+                    size: 'small',
+                    type: c.frozen_by ? 'warning' : 'default',
+                    onClick: () => execAgentCardAction(c, c.frozen_by ? 'unfreeze' : 'freeze'),
+                  },
+                  () => (c.frozen_by ? '解冻' : '冻结'),
+                )
+              : null,
+            h(
+              NButton,
+              {
+                text: true,
+                size: 'small',
+                type: c.status === 'banned' ? 'success' : 'error',
+                onClick: () => execAgentCardAction(c, c.status === 'banned' ? 'unban' : 'ban'),
+              },
+              () => (c.status === 'banned' ? '解封' : '封禁'),
+            ),
+            c.bound_devices > 0
+              ? h(
+                  NButton,
+                  { text: true, size: 'small', type: 'primary', onClick: () => execAgentCardAction(c, 'unbind_all') },
+                  () => '解绑',
+                )
+              : null,
+            h(
+              NPopconfirm,
+              { onPositiveClick: () => execAgentCardAction(c, 'delete') },
+              {
+                trigger: () => h(NButton, { text: true, size: 'small', type: 'error' }, () => '删除'),
+                default: () => `确认删除卡密「${c.card_key}」？`,
+              },
+            ),
+          ])
+        : h('span', { class: 'muted' }, '只读'),
+  },
+]);
+
 const ledgerColumns: DataTableColumns<any> = [
   { title: '时间', key: 'created_at', width: 156, render: (l) => h('span', { class: 'mono muted', style: 'font-size:12px;' }, fmtTime(l.created_at)) },
   { title: '代理账号', key: 'username', width: 140, render: (l) => h('span', { style: 'font-weight:500;' }, l.username) },
@@ -898,9 +1110,9 @@ const subRowProps = (row: AgentItem) => ({
               <div class="agent-spec-label">授权卡种</div>
               <div class="agent-spec-val mono">{{ selectedAgent.perms.length }} 种</div>
             </div>
-            <div class="agent-spec-item">
-              <div class="agent-spec-label">累计制卡</div>
-              <div class="agent-spec-val mono">{{ selectedAgent.card_count }} 张</div>
+            <div class="agent-spec-item agent-spec-clickable" @click="detailTab = 'cards'">
+              <div class="agent-spec-label">累计制卡（点击查看）</div>
+              <div class="agent-spec-val mono text-primary">{{ selectedAgent.card_count }} 张</div>
             </div>
           </div>
 
@@ -920,12 +1132,13 @@ const subRowProps = (row: AgentItem) => ({
           </div>
         </NCard>
 
-        <!-- 下方 Tab 表格卡片：直属下级 + 授权卡种与拿货价 -->
+        <!-- 下方 Tab 表格卡片：直属下级 + 授权卡种与拿货价 + 名下卡密 -->
         <NCard bordered class="table-card-fill">
           <div class="agent-subcard-bar">
             <NTabs ref="detailTabsRef" v-model:value="detailTab" type="line" size="small" style="flex: 1;">
               <NTab name="children">直属下级 ({{ directChildren.length }})</NTab>
               <NTab name="perms">授权卡种与拿货价 ({{ selectedAgent.perms.length }})</NTab>
+              <NTab name="cards">名下卡密 ({{ selectedAgent.card_count }})</NTab>
             </NTabs>
             <NButton
               v-if="detailTab === 'children' && store.canWrite && selectedAgent.level < 3"
@@ -937,6 +1150,16 @@ const subRowProps = (row: AgentItem) => ({
             >
               <template #icon><NIcon :size="12"><Plus /></NIcon></template>
               新增下级
+            </NButton>
+            <NButton
+              v-else-if="detailTab === 'cards'"
+              size="tiny"
+              secondary
+              style="flex-shrink: 0;"
+              @click="exportAgentCards"
+            >
+              <template #icon><NIcon :size="12"><Download /></NIcon></template>
+              导出 TXT
             </NButton>
           </div>
 
@@ -965,7 +1188,7 @@ const subRowProps = (row: AgentItem) => ({
           </template>
 
           <NDataTable
-            v-else
+            v-else-if="detailTab === 'perms'"
             :columns="permColumns"
             :data="selectedAgent.perms"
             :row-key="(r: AgentPermItem) => r.card_type_id"
@@ -973,6 +1196,65 @@ const subRowProps = (row: AgentItem) => ({
             :scroll-x="680"
             flex-height
           />
+
+          <template v-else>
+            <div class="agent-cards-toolbar">
+              <NRadioGroup
+                v-if="selectedAgent.sub_agent_count > 0"
+                :value="agentCardsScope"
+                size="small"
+                @update:value="(v: 'mine' | 'subtree') => { agentCardsScope = v; agentCardsPage = 1; loadAgentCards(); }"
+              >
+                <NRadioButton value="mine">仅本人</NRadioButton>
+                <NRadioButton value="subtree">含下级</NRadioButton>
+              </NRadioGroup>
+              <NSelect
+                :value="agentCardsStatus"
+                :options="cardStatusOptions"
+                size="small"
+                style="width: 108px;"
+                @update:value="(v: string) => { agentCardsStatus = v; agentCardsPage = 1; loadAgentCards(); }"
+              />
+              <NInput
+                v-model:value="agentCardsQuery"
+                size="small"
+                clearable
+                placeholder="搜卡密 / 备注 / 批次"
+                style="width: 190px;"
+                @keyup.enter="() => { agentCardsPage = 1; loadAgentCards(); }"
+                @clear="() => { agentCardsPage = 1; loadAgentCards(); }"
+              >
+                <template #prefix>
+                  <NIcon :size="13" class="muted"><Search /></NIcon>
+                </template>
+              </NInput>
+              <NButton size="small" secondary @click="() => { agentCardsPage = 1; loadAgentCards(); }">查询</NButton>
+            </div>
+            <NDataTable
+              class="agent-cards-table"
+              :columns="agentCardColumns"
+              :data="agentCards"
+              :loading="agentCardsLoading"
+              :row-key="(r: any) => r.id"
+              :bordered="false"
+              :scroll-x="agentCardsScope === 'subtree' ? 836 : 750"
+              flex-height
+              remote
+            />
+            <div class="table-card-footer" style="min-height: 42px; padding: 6px 14px;">
+              <span class="muted" style="font-size: 12px;">
+                共 {{ agentCardsTotal }} 张卡密{{ agentCardsScope === 'subtree' ? '（含全部下级）' : '（仅该代理本人制作）' }}
+              </span>
+              <NPagination
+                v-if="agentCardsTotal > 20"
+                :page="agentCardsPage"
+                :page-size="20"
+                :item-count="agentCardsTotal"
+                size="small"
+                @update:page="(p: number) => { agentCardsPage = p; loadAgentCards(); }"
+              />
+            </div>
+          </template>
         </NCard>
       </div>
 
@@ -1288,6 +1570,34 @@ const subRowProps = (row: AgentItem) => ({
 .agent-subcard-bar :deep(.n-tabs-nav-scroll-wrapper),
 .agent-subcard-bar :deep(.n-tabs-nav--line-type .n-tabs-nav-scroll-content) {
   border-bottom: none !important;
+}
+
+.agent-spec-clickable {
+  cursor: pointer;
+  border-radius: 4px;
+  padding: 2px 6px;
+  margin: -2px -6px;
+  transition: background-color 0.15s;
+}
+
+.agent-spec-clickable:hover {
+  background-color: var(--yq-primary-wash);
+}
+
+.agent-cards-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--yq-divider);
+  flex-shrink: 0;
+}
+
+.agent-cards-table :deep(.n-data-table-th),
+.agent-cards-table :deep(.n-data-table-td) {
+  padding-left: 10px;
+  padding-right: 10px;
 }
 
 .agent-empty-center {

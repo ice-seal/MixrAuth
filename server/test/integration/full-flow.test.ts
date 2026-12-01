@@ -356,6 +356,34 @@ describe('MixrAuth 全链路集成测试', () => {
     assert.equal(makeRes.json().data.total_cost, 3500);
     assert.equal(makeRes.json().data.balance, 500);
     assert.equal(makeRes.json().data.cards.length, 1);
+
+    // 管理员按代理筛选名下卡密（含仅本人 vs 含下级）
+    const ag1Id = ag1Res.json().data.id;
+    const ag2Id = goodSub.json().data.id;
+    const ag1Own = await app.inject({
+      method: 'GET',
+      url: `/admin/api/cards?owner_agent_id=${ag1Id}`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(ag1Own.statusCode, 200);
+    assert.equal(ag1Own.json().data.total, 0);
+
+    const ag1Sub = await app.inject({
+      method: 'GET',
+      url: `/admin/api/cards?owner_agent_id=${ag1Id}&include_sub=1`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(ag1Sub.statusCode, 200);
+    assert.equal(ag1Sub.json().data.total, 1);
+    assert.equal(ag1Sub.json().data.items[0].card_key, makeRes.json().data.cards[0]);
+
+    const ag2Own = await app.inject({
+      method: 'GET',
+      url: `/admin/api/cards?owner_agent_id=${ag2Id}`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(ag2Own.statusCode, 200);
+    assert.equal(ag2Own.json().data.total, 1);
   });
 
   it('8. 云函数沙箱安全：失败自动退点 & 拒绝 async Promise', async () => {
