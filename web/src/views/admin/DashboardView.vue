@@ -11,14 +11,15 @@ import {
   NSkeleton,
   NScrollbar,
   NTooltip,
+  NModal,
   type DataTableColumns,
 } from 'naive-ui';
 import type { EChartsCoreOption } from 'echarts/core';
-import { Radio, Activity, KeyRound, ShieldCheck, Plus, RefreshCw, ArrowRight } from 'lucide-vue-next';
+import { Radio, Activity, KeyRound, ShieldCheck, Plus, RefreshCw, ArrowRight, Code2 } from 'lucide-vue-next';
 import { adminApi } from '@/lib/http';
-import { buildCppSnippet, fmtTime } from '@/lib/format';
+import { buildCppSnippet, fmtDuration, fmtTime } from '@/lib/format';
+import { auditActionLabel, auditActionTagType, auditTargetSummary } from '@/lib/audit';
 import { useAppStore } from '@/stores/app';
-import type { NaiveTagType } from '@/theme/yingqing';
 import EChartBox from '@/components/EChartBox.vue';
 import CopyBtn from '@/components/CopyBtn.vue';
 
@@ -28,13 +29,31 @@ interface AuditRow {
   app_id: string | null;
   card_key: string | null;
   ip: string | null;
+  detail?: unknown;
   operator_name: string;
   created_at: number;
+}
+
+interface CardTypeStatRow {
+  id: number;
+  app_id: string;
+  name: string;
+  duration_seconds: number | null;
+  points: number;
+  price: number;
+  enabled: boolean;
+  total: number;
+  active: number;
+  unused: number;
+  frozen: number;
+  banned: number;
+  expired: number;
 }
 
 const router = useRouter();
 const store = useAppStore();
 const loading = ref(false);
+const sdkModalOpen = ref(false);
 
 const data = ref<{
   version: string;
@@ -47,11 +66,17 @@ const data = ref<{
     banned: number;
     frozen: number;
     online: number;
+    online_card: number;
+    online_trial: number;
     today_activations: number;
+    today_logins: number;
+    expiring_7d: number;
     agents: number;
     risk_today: number;
+    risk_7d: number;
   };
   trend: Array<{ date: string; activations: number; logins: number }>;
+  card_type_stats: CardTypeStatRow[];
   recent_logs: AuditRow[];
 } | null>(null);
 
@@ -211,24 +236,6 @@ const donutOption = computed<EChartsCoreOption>(() => {
   };
 });
 
-function actionTagType(action: string): NaiveTagType {
-  if (
-    action.includes('fail') ||
-    action.includes('deny') ||
-    action.includes('err') ||
-    action.includes('ban') ||
-    action.includes('risk') ||
-    action.includes('report') ||
-    action.includes('kick')
-  ) {
-    return 'error';
-  }
-  if (action.includes('freeze') || action.includes('unbind')) return 'warning';
-  if (action.includes('login') || action.includes('activate')) return 'success';
-  if (action.includes('create') || action.includes('generate')) return 'info';
-  return 'default';
-}
-
 const logColumns: DataTableColumns<AuditRow> = [
   {
     title: '操作人',
@@ -238,36 +245,116 @@ const logColumns: DataTableColumns<AuditRow> = [
     render: (row) => h('span', { style: 'font-weight:500;' }, row.operator_name || '客户端'),
   },
   {
-    title: '操作类型',
+    title: '操作事件',
     key: 'action',
-    width: 158,
-    render: (row) => h(NTag, { size: 'small', bordered: false, type: actionTagType(row.action) }, () => row.action),
+    width: 108,
+    render: (row) =>
+      h(
+        NTag,
+        { size: 'small', bordered: false, type: auditActionTagType(row.action), title: row.action },
+        () => auditActionLabel(row.action),
+      ),
   },
   {
-    title: '目标 / 卡密',
+    title: '对象 / 摘要',
     key: 'card_key',
     ellipsis: { tooltip: true },
-    render: (row) => h('span', { class: 'mono', style: 'font-size:12px;' }, row.card_key || row.app_id || '—'),
+    render: (row) =>
+      h(
+        'span',
+        { class: row.card_key ? 'mono' : 'text-secondary', style: 'font-size:12px;' },
+        auditTargetSummary(row),
+      ),
   },
   {
     title: '时间',
     key: 'created_at',
-    width: 144,
+    width: 140,
     align: 'right',
-    render: (row) => h('span', { class: 'mono muted', style: 'font-size:11.5px;white-space:nowrap;' }, fmtTime(row.created_at)),
+    render: (row) =>
+      h('span', { class: 'mono muted', style: 'font-size:11.5px;white-space:nowrap;' }, fmtTime(row.created_at)),
+  },
+];
+
+function cardTypeSpecText(row: CardTypeStatRow): string {
+  const dur = fmtDuration(row.duration_seconds);
+  return row.points > 0 ? `${dur} · ${row.points}点` : dur;
+}
+
+const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
+  {
+    title: '卡种名称',
+    key: 'name',
+    ellipsis: { tooltip: true },
+    render: (row) =>
+      h('div', { class: 'ct-name-cell' }, [
+        h('span', { class: 'ct-name-main truncate' }, row.name),
+        h('span', { class: 'ct-name-spec muted mono' }, cardTypeSpecText(row)),
+        !row.enabled ? h(NTag, { size: 'tiny', bordered: false, type: 'default' }, () => '停用') : null,
+      ]),
+  },
+  {
+    title: '使用中',
+    key: 'active',
+    width: 68,
+    align: 'right',
+    render: (row) => h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, String(row.active)),
+  },
+  {
+    title: '剩余可用',
+    key: 'unused',
+    width: 80,
+    align: 'right',
+    render: (row) => {
+      const cls = row.total > 0 && row.unused === 0 ? 'text-warning' : row.unused > 0 ? 'text-primary' : 'muted';
+      return h('span', { class: `mono ${cls}`, style: 'font-size:12.5px;font-weight:600;' }, String(row.unused));
+    },
+  },
+  {
+    title: '消耗进度',
+    key: 'progress',
+    width: 132,
+    render: (row) => {
+      if (row.total === 0) {
+        return h('span', { class: 'muted', style: 'font-size:12px;' }, '暂无制卡');
+      }
+      const consumed = row.total - row.unused;
+      const pct = Math.round((consumed / row.total) * 100);
+      return h('div', { class: 'ct-bar-wrap' }, [
+        h('div', { class: 'ct-bar-track' }, [
+          h('div', {
+            class: 'ct-bar-fill',
+            style: {
+              width: `${pct}%`,
+              backgroundColor: pct >= 90 ? 'var(--yq-warning)' : 'var(--yq-primary)',
+            },
+          }),
+        ]),
+        h('span', { class: 'mono muted', style: 'font-size:11.5px;width:32px;text-align:right;flex-shrink:0;' }, `${pct}%`),
+      ]);
+    },
+  },
+  {
+    title: '总计',
+    key: 'total',
+    width: 62,
+    align: 'right',
+    render: (row) => h('span', { class: 'mono', style: 'font-size:12.5px;font-weight:500;' }, String(row.total)),
   },
 ];
 </script>
 
 <template>
-  <NScrollbar style="height: 100%;" content-style="height: 100%; min-height: 812px; display: flex; flex-direction: column; gap: 14px;">
+  <NScrollbar style="height: 100%;" content-style="height: 100%; min-height: 740px; display: flex; flex-direction: column; gap: 14px;">
     <!-- 顶部页头 -->
     <div class="page-head">
       <div>
         <h1 class="page-head-title">概览</h1>
         <p class="page-head-sub">
-          当前应用：<strong style="color: var(--yq-ink); font-weight: 500;">{{ store.activeApp?.name || '全部应用' }}</strong>
-          <span v-if="store.activeApp" class="mono" style="margin-left: 6px;">({{ store.activeApp.app_id }})</span>
+          实时掌握在线设备、卡密库存消耗与近期安全动态
+          <template v-if="store.activeApp?.latest_version">
+            · 最新客户端版本 <span class="mono">v{{ store.activeApp.latest_version }}</span>
+          </template>
         </p>
       </div>
       <div class="toolbar-group">
@@ -289,7 +376,7 @@ const logColumns: DataTableColumns<AuditRow> = [
 
     <!-- 0 应用引导态 -->
     <NCard v-if="store.apps.length === 0 && !loading" bordered style="flex: 1; display: flex; align-items: center; justify-content: center;">
-      <NEmpty description="尚未创建应用，请先创建应用以生成独立 ECDSA P-256 验签密钥">
+      <NEmpty description="尚未创建应用，请先创建第一个应用开始发卡与授权管理">
         <template #extra>
           <NButton type="primary" @click="router.push('/apps')">前往创建第一个应用</NButton>
         </template>
@@ -327,7 +414,7 @@ const logColumns: DataTableColumns<AuditRow> = [
           </div>
           <div class="kpi-value">{{ data.totals.online }}</div>
           <div class="kpi-sub">
-            心跳周期 {{ store.activeApp?.heartbeat_interval ?? 30 }}s · SQLite 持久会话
+            正式卡 {{ data.totals.online_card }} · 免费试用 {{ data.totals.online_trial }}
           </div>
         </NCard>
 
@@ -339,7 +426,9 @@ const logColumns: DataTableColumns<AuditRow> = [
             </span>
           </div>
           <div class="kpi-value">{{ data.totals.today_activations }}</div>
-          <div class="kpi-sub">有效使用中 {{ data.totals.active }} 张</div>
+          <div class="kpi-sub">
+            今日登录 {{ data.totals.today_logins }} 次 · 使用中 {{ data.totals.active }} 张
+          </div>
         </NCard>
 
         <NCard bordered class="kpi-card">
@@ -350,7 +439,9 @@ const logColumns: DataTableColumns<AuditRow> = [
             </span>
           </div>
           <div class="kpi-value">{{ data.totals.cards }}</div>
-          <div class="kpi-sub">未用 {{ data.totals.unused }} · 封禁 {{ data.totals.banned }} · 代理 {{ data.totals.agents }}</div>
+          <div class="kpi-sub">
+            可用 {{ data.totals.unused }} · 使用中 {{ data.totals.active }} · 异常 {{ data.totals.frozen + data.totals.banned }}
+          </div>
         </NCard>
 
         <NCard bordered class="kpi-card">
@@ -361,7 +452,9 @@ const logColumns: DataTableColumns<AuditRow> = [
             </span>
           </div>
           <div class="kpi-value" :class="data.totals.risk_today > 0 ? 'text-danger' : ''">{{ data.totals.risk_today }}</div>
-          <div class="kpi-sub">白名单模式：{{ integrityMeta.text }}</div>
+          <div class="kpi-sub">
+            近 7 日累计 {{ data.totals.risk_7d }} 次 · 完整性校验：{{ integrityMeta.text }}
+          </div>
         </NCard>
       </div>
 
@@ -376,7 +469,7 @@ const logColumns: DataTableColumns<AuditRow> = [
 
         <NCard title="卡密状态分布" bordered class="eq-card">
           <template #header-extra>
-            <span class="mono muted" style="font-size: 12px;">总计 {{ data.totals.cards }}</span>
+            <span class="mono muted" style="font-size: 12px;">总计 {{ data.totals.cards }} 张</span>
           </template>
           <div class="donut-wrap">
             <div class="donut-chart-area">
@@ -402,7 +495,7 @@ const logColumns: DataTableColumns<AuditRow> = [
         </NCard>
       </div>
 
-      <!-- 3. 严格 2:2（50% 中轴）底部等高三段式卡片（同轴贯通 + 等高底栏 + 卡片内部独立滚动） -->
+      <!-- 3. 严格 2:2（50% 中轴）底部双表等高卡片（左：最近操作记录｜右：各卡种库存与消耗） -->
       <div class="grid-2-col dash-bottom-row">
         <NCard title="最近操作记录" bordered class="eq-card eq-card-flush">
           <template #header-extra>
@@ -414,6 +507,7 @@ const logColumns: DataTableColumns<AuditRow> = [
           <NDataTable
             :columns="logColumns"
             :data="data.recent_logs"
+            :row-key="(r: AuditRow) => r.id"
             :bordered="false"
             size="small"
             flex-height
@@ -421,72 +515,44 @@ const logColumns: DataTableColumns<AuditRow> = [
           />
           <template #footer>
             <div class="flex-between" style="font-size: 12px;">
-              <span class="muted">全链路关键操作均写入 SQLite 审计日志</span>
-              <span class="mono muted">v{{ data.version }}</span>
+              <span class="muted">展示最近 {{ data.recent_logs.length }} 条操作记录</span>
+              <span :class="data.totals.expiring_7d > 0 ? 'text-warning' : 'muted'" class="mono">
+                7 日内到期 {{ data.totals.expiring_7d }} 张
+              </span>
             </div>
           </template>
         </NCard>
 
-        <NCard title="C++ SDK 极简接入" bordered class="eq-card">
+        <NCard title="各卡种库存与消耗" bordered class="eq-card eq-card-flush">
           <template #header-extra>
-            <CopyBtn
-              v-if="sdkSnippet"
-              :text="sdkSnippet"
-              button-text="复制代码"
-              label="已复制 C SDK 配置代码"
-              size="small"
-              secondary
-            />
+            <span class="mono muted" style="font-size: 12px;">共 {{ data.card_type_stats.length }} 个卡种</span>
           </template>
-
-          <div v-if="store.activeApp && sdkSnippet" class="sdk-body">
-            <!-- 2×2 核心接入参数速查 -->
-            <div class="sdk-meta-grid">
-              <div class="sdk-meta-cell">
-                <span class="sdk-meta-label">应用标识 (AppID)</span>
-                <span class="sdk-meta-val mono" :title="store.activeApp.app_id">{{ store.activeApp.app_id }}</span>
-              </div>
-              <div class="sdk-meta-cell">
-                <span class="sdk-meta-label">验签算法</span>
-                <span class="sdk-meta-val mono">ECDSA P-256</span>
-              </div>
-              <div class="sdk-meta-cell">
-                <span class="sdk-meta-label">心跳周期</span>
-                <span class="sdk-meta-val mono">{{ store.activeApp.heartbeat_interval ?? 30 }}s · 自动保活</span>
-              </div>
-              <div class="sdk-meta-cell">
-                <span class="sdk-meta-label">完整性校验</span>
-                <span class="sdk-meta-val" :class="integrityMeta.cls">{{ integrityMeta.text }}</span>
-              </div>
-            </div>
-
-            <!-- 紧凑 5 行代码区（自然高度不硬撑留白） -->
-            <div class="sdk-code-block">
-              <div class="sdk-code-head">
-                <span>客户端配置常量 (C / C++)</span>
-                <span class="mono">5 行即插即用</span>
-              </div>
-              <pre class="code-box sdk-code-pre">{{ sdkSnippet }}</pre>
-            </div>
+          <NDataTable
+            v-if="data.card_type_stats.length > 0"
+            :columns="cardTypeColumns"
+            :data="data.card_type_stats"
+            :row-key="(r: CardTypeStatRow) => r.id"
+            :bordered="false"
+            size="small"
+            flex-height
+            style="flex: 1; min-height: 0;"
+          />
+          <div v-else class="empty-table-wrap">
+            <NEmpty size="small" description="暂未配置卡种规则">
+              <template #extra>
+                <NButton size="small" secondary @click="router.push('/card-types')">前往创建卡种</NButton>
+              </template>
+            </NEmpty>
           </div>
-
-          <div v-else class="sdk-empty-wrap">
-            <NEmpty size="small" description="选择应用后自动生成对接配置" />
-          </div>
-
           <template #footer>
             <div class="flex-between">
-              <CopyBtn
-                v-if="store.activeApp"
-                :text="store.activeApp.sign_pub"
-                button-text="复制验签公钥"
-                label="已复制 ECDSA P-256 公钥"
-                size="small"
-                secondary
-              />
-              <span v-else class="muted" style="font-size: 12px;">ECDSA P-256</span>
-              <NButton text size="small" type="primary" @click="router.push('/cloud')">
-                云端配置
+              <NButton v-if="store.activeApp" size="small" secondary @click="sdkModalOpen = true">
+                <template #icon><NIcon :size="14"><Code2 /></NIcon></template>
+                SDK 接入代码
+              </NButton>
+              <span v-else class="muted" style="font-size: 12px;">选择应用后可查看 SDK 接入配置</span>
+              <NButton text size="small" type="primary" @click="router.push('/card-types')">
+                管理卡种
                 <template #icon><NIcon :size="13"><ArrowRight /></NIcon></template>
               </NButton>
             </div>
@@ -494,6 +560,64 @@ const logColumns: DataTableColumns<AuditRow> = [
         </NCard>
       </div>
     </template>
+
+    <!-- 按需弹出的 C++ SDK 快速接入弹窗（不占用日常概览首页空间） -->
+    <NModal
+      v-model:show="sdkModalOpen"
+      preset="card"
+      title="C++ SDK 快速接入"
+      style="width: 620px; max-width: 94vw;"
+    >
+      <template v-if="store.activeApp && sdkSnippet">
+        <div class="sdk-modal-grid">
+          <div class="spec-cell">
+            <div class="spec-cell-label">应用标识 (AppID)</div>
+            <div class="spec-cell-val mono">{{ store.activeApp.app_id }}</div>
+          </div>
+          <div class="spec-cell">
+            <div class="spec-cell-label">验签算法</div>
+            <div class="spec-cell-val mono">ECDSA P-256</div>
+          </div>
+          <div class="spec-cell">
+            <div class="spec-cell-label">心跳周期</div>
+            <div class="spec-cell-val mono">{{ store.activeApp.heartbeat_interval ?? 30 }}s</div>
+          </div>
+          <div class="spec-cell">
+            <div class="spec-cell-label">完整性校验</div>
+            <div class="spec-cell-val" :class="integrityMeta.cls">{{ integrityMeta.text }}</div>
+          </div>
+        </div>
+
+        <div class="flex-between" style="margin: 14px 0 6px;">
+          <span class="muted" style="font-size: 12px;">客户端配置常量（C / C++ 单头文件即插即用）</span>
+          <CopyBtn
+            :text="sdkSnippet"
+            button-text="复制代码"
+            label="已复制 C SDK 配置代码"
+            size="small"
+            secondary
+          />
+        </div>
+        <pre class="code-box" style="margin: 0;">{{ sdkSnippet }}</pre>
+      </template>
+
+      <template #footer>
+        <div class="flex-between">
+          <CopyBtn
+            v-if="store.activeApp"
+            :text="store.activeApp.sign_pub"
+            button-text="复制验签公钥"
+            label="已复制 ECDSA P-256 公钥"
+            size="small"
+            secondary
+          />
+          <NButton text size="small" type="primary" @click="sdkModalOpen = false; router.push('/cloud')">
+            前往云端配置
+            <template #icon><NIcon :size="13"><ArrowRight /></NIcon></template>
+          </NButton>
+        </div>
+      </template>
+    </NModal>
   </NScrollbar>
 </template>
 
@@ -505,7 +629,7 @@ const logColumns: DataTableColumns<AuditRow> = [
 
 .dash-bottom-row {
   flex: 1;
-  min-height: 382px;
+  min-height: 310px;
 }
 
 /* 卡密状态分布：紧凑水平排版，宽屏居中不拉散、窄屏自动微缩不截断 */
@@ -573,80 +697,57 @@ const logColumns: DataTableColumns<AuditRow> = [
   flex-shrink: 0;
 }
 
-/* 右下角 SDK 接入卡片结构化内容区 */
-.sdk-body {
-  flex: 1;
-  min-height: 0;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  overflow-y: auto;
-}
-
-.sdk-empty-wrap {
+/* 卡种库存表格内部样式 */
+.empty-table-wrap {
   flex: 1;
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: 24px;
 }
 
-.sdk-meta-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.sdk-meta-cell {
-  padding: 6px 10px;
-  border-radius: 6px;
-  background-color: var(--yq-surface-soft);
-  border: 1px solid var(--yq-divider);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.sdk-meta-label {
-  font-size: 11.5px;
-  color: var(--yq-ink-3);
-  line-height: 1.3;
-}
-
-.sdk-meta-val {
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--yq-ink);
-  line-height: 1.35;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sdk-code-block {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  min-width: 0;
-  flex-shrink: 0;
-}
-
-.sdk-code-head {
+:deep(.ct-name-cell) {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
-  font-size: 11.5px;
-  color: var(--yq-ink-3);
+  min-width: 0;
 }
 
-.sdk-code-pre {
-  margin: 0;
-  padding: 8px 11px;
+:deep(.ct-name-main) {
+  font-weight: 500;
+  color: var(--yq-ink);
+  min-width: 0;
+}
+
+:deep(.ct-name-spec) {
   font-size: 11.5px;
-  line-height: 1.52;
+  flex-shrink: 0;
+}
+
+:deep(.ct-bar-wrap) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+:deep(.ct-bar-track) {
+  flex: 1;
+  height: 5px;
+  border-radius: 999px;
+  background-color: var(--yq-divider);
+  overflow: hidden;
+}
+
+:deep(.ct-bar-fill) {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 240ms ease;
+}
+
+.sdk-modal-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
 }
 
 @media (max-width: 1320px) {

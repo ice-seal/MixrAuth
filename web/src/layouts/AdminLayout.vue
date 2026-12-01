@@ -332,20 +332,19 @@ const isAppRoute = computed(() => appRoutes.includes(route.path));
                   </template>
                 </NButton>
               </template>
-              {{ copiedPub ? '已复制公钥' : '复制当前应用 P-256 验签公钥' }}
+              {{ copiedPub ? '已复制公钥' : '复制当前应用验签公钥' }}
             </NTooltip>
           </template>
         </div>
 
         <div class="header-right">
           <NTag
-            v-if="isAppRoute && store.activeApp && !isMobile"
+            v-if="isAppRoute && store.activeApp && !isMobile && (store.activeApp.frozen_at || store.activeApp.status !== 'enabled')"
             size="small"
             :bordered="false"
-            type="success"
-            class="mono"
+            type="warning"
           >
-            心跳 {{ store.activeApp.heartbeat_interval }}s
+            {{ store.activeApp.frozen_at ? '应用已冻结' : '应用已停用' }}
           </NTag>
 
           <NTooltip>

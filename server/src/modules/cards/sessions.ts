@@ -148,6 +148,35 @@ export function onlineCount(appId?: string): number {
   return count('SELECT COUNT(*) AS c FROM sessions WHERE kicked_code IS NULL AND expires_at > ?', now);
 }
 
+export function onlineBreakdown(appId?: string): { total: number; card: number; trial: number } {
+  const now = Date.now();
+  const row = appId
+    ? one<{ total: number; card: number | null; trial: number | null }>(
+        `SELECT
+           COUNT(*) AS total,
+           SUM(CASE WHEN is_trial = 0 THEN 1 ELSE 0 END) AS card,
+           SUM(CASE WHEN is_trial = 1 THEN 1 ELSE 0 END) AS trial
+         FROM sessions
+         WHERE app_id = ? AND kicked_code IS NULL AND expires_at > ?`,
+        appId,
+        now,
+      )
+    : one<{ total: number; card: number | null; trial: number | null }>(
+        `SELECT
+           COUNT(*) AS total,
+           SUM(CASE WHEN is_trial = 0 THEN 1 ELSE 0 END) AS card,
+           SUM(CASE WHEN is_trial = 1 THEN 1 ELSE 0 END) AS trial
+         FROM sessions
+         WHERE kicked_code IS NULL AND expires_at > ?`,
+        now,
+      );
+  return {
+    total: Number(row?.total ?? 0),
+    card: Number(row?.card ?? 0),
+    trial: Number(row?.trial ?? 0),
+  };
+}
+
 export function listSessions(opts: {
   appId?: string;
   q?: string;

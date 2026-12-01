@@ -92,7 +92,7 @@ const captchaOptions = [
     <div class="page-head">
       <div>
         <h1 class="page-head-title">系统设置</h1>
-        <p class="page-head-sub">所有配置持久化在 SQLite 数据库中，修改即时生效，无需重启服务</p>
+        <p class="page-head-sub">全局品牌、站点地址、验证码策略与日志留存配置，保存后即时生效</p>
       </div>
     </div>
 

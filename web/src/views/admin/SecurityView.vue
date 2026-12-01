@@ -22,6 +22,7 @@ import type { EChartsCoreOption } from 'echarts/core';
 import { Plus, Download, Search, ShieldAlert, Hash, Ban, Sparkles, Trash2 } from 'lucide-vue-next';
 import { adminApi } from '@/lib/http';
 import { fmtTime } from '@/lib/format';
+import { auditActionLabel, auditActionTagType, auditDetailSummary } from '@/lib/audit';
 import { useAppStore } from '@/stores/app';
 import { notify } from '@/ui/toast';
 import EChartBox from '@/components/EChartBox.vue';
@@ -222,12 +223,17 @@ const riskColumns: DataTableColumns<any> = [
   {
     title: '事件类型',
     key: 'action',
-    width: 140,
-    render: (r) => h(NTag, { size: 'small', bordered: false, type: 'error' }, () => r.action),
+    width: 112,
+    render: (r) =>
+      h(
+        NTag,
+        { size: 'small', bordered: false, type: 'error', title: r.action },
+        () => auditActionLabel(r.action),
+      ),
   },
   { title: '卡密', key: 'card_key', width: 138, ellipsis: { tooltip: true }, render: (r) => h('span', { class: 'mono', style: 'font-size:12px;' }, r.card_key || '—') },
   { title: '来源 IP', key: 'ip', width: 112, ellipsis: { tooltip: true }, render: (r) => h('span', { class: 'mono text-secondary', style: 'font-size:12px;' }, r.ip || '—') },
-  { title: '详情', key: 'detail', ellipsis: { tooltip: true }, render: (r) => h('span', { class: 'mono text-secondary', style: 'font-size:12px;' }, r.detail || '—') },
+  { title: '详情', key: 'detail', ellipsis: { tooltip: true }, render: (r) => h('span', { class: 'text-secondary', style: 'font-size:12px;' }, auditDetailSummary(r.detail)) },
   { title: '时间', key: 'created_at', width: 144, align: 'right', render: (r) => h('span', { class: 'mono muted', style: 'font-size:11.5px;white-space:nowrap;' }, fmtTime(r.created_at)) },
 ];
 
@@ -288,11 +294,21 @@ const blColumns = computed<DataTableColumns<any>>(() => [
 ]);
 
 const logColumns: DataTableColumns<any> = [
-  { title: '时间', key: 'created_at', width: 152, render: (l) => h('span', { class: 'mono muted', style: 'font-size:12px;' }, fmtTime(l.created_at)) },
-  { title: '事件', key: 'action', width: 150, render: (l) => h(NTag, { size: 'small', bordered: false }, () => l.action) },
-  { title: '操作者 / 卡密', key: 'card_key', width: 200, ellipsis: { tooltip: true }, render: (l) => h('span', { class: 'mono', style: 'font-size:12.5px;' }, l.card_key || l.operator_name || l.operator_type) },
+  { title: '时间', key: 'created_at', width: 152, render: (l) => h('span', { class: 'mono muted', style: 'font-size:12px;white-space:nowrap;' }, fmtTime(l.created_at)) },
+  {
+    title: '事件',
+    key: 'action',
+    width: 120,
+    render: (l) =>
+      h(
+        NTag,
+        { size: 'small', bordered: false, type: auditActionTagType(l.action), title: l.action },
+        () => auditActionLabel(l.action),
+      ),
+  },
+  { title: '操作者 / 卡密', key: 'card_key', width: 200, ellipsis: { tooltip: true }, render: (l) => h('span', { class: 'mono', style: 'font-size:12.5px;' }, l.card_key || l.operator_name || (l.operator_type === 'client' ? '客户端' : l.operator_type)) },
   { title: '来源 IP', key: 'ip', width: 135, render: (l) => h('span', { class: 'mono text-secondary', style: 'font-size:12px;' }, l.ip || '—') },
-  { title: '详情', key: 'detail', minWidth: 240, ellipsis: { tooltip: true }, render: (l) => h('span', { class: 'mono text-secondary', style: 'font-size:12px;' }, l.detail || '—') },
+  { title: '详情', key: 'detail', minWidth: 240, ellipsis: { tooltip: true }, render: (l) => h('span', { class: 'text-secondary', style: 'font-size:12px;' }, auditDetailSummary(l.detail)) },
 ];
 
 const integrityLabel = computed(() => {

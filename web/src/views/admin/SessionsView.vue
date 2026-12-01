@@ -146,7 +146,7 @@ const columns = computed<DataTableColumns<any>>(() => [
     <div class="page-head">
       <div>
         <h1 class="page-head-title">在线会话</h1>
-        <p class="page-head-sub">SQLite 持久化会话 · 服务端重启不断线，心跳实时同步</p>
+        <p class="page-head-sub">实时查看当前活跃设备连接状态，支持单机或全量强制下线</p>
       </div>
       <div class="toolbar-group">
         <NInput

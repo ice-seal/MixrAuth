@@ -14,7 +14,7 @@ import { addLog } from '../../core/audit.js';
 import { hashPassword } from '../../crypto/index.js';
 import { ApiError, E } from '../../errors.js';
 import { requireAdmin } from '../auth/index.js';
-import { onlineCount } from '../cards/sessions.js';
+import { onlineBreakdown } from '../cards/sessions.js';
 import { csvCell, idParam, nullableTs, ok, opOf, paging, parseOr400 } from '../shared.js';
 
 const writeRoles = ['super_admin', 'admin'] as ('super_admin' | 'admin')[];
@@ -72,10 +72,26 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     const expiredCards = Math.max(0, totalCards - activeCards - unusedCards - bannedCards - frozenCards);
     const todayActivations = count(`SELECT COUNT(*) AS c FROM cards WHERE activated_at >= ?${whereApp}`, t0, ...appArg);
     const totalAgents = count("SELECT COUNT(*) AS c FROM agents WHERE status != 'deleted'");
-    const online = onlineCount(appId);
+    const onlineStats = onlineBreakdown(appId);
+    const online = onlineStats.total;
     const riskToday = count(
       `SELECT COUNT(*) AS c FROM logs WHERE action IN ('client_warn','client_report','integrity_fail','blacklist_hit','func_limit') AND created_at >= ?${whereApp}`,
       t0,
+      ...appArg,
+    );
+    const weekStart = t0 - 6 * 86400_000;
+    const risk7d = count(
+      `SELECT COUNT(*) AS c FROM logs WHERE action IN ('client_warn','client_report','integrity_fail','blacklist_hit','func_limit') AND created_at >= ?${whereApp}`,
+      weekStart,
+      ...appArg,
+    );
+    const expiring7d = count(
+      `SELECT COUNT(*) AS c FROM cards
+       WHERE status = 'active' AND frozen_by IS NULL
+         AND expire_at IS NOT NULL AND expire_at > ? AND expire_at <= ?
+         AND (points IS NULL OR points > 0)${whereApp}`,
+      now,
+      now + 7 * 86400_000,
       ...appArg,
     );
 
@@ -95,6 +111,62 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       );
       trend.push({ date: label, activations, logins });
     }
+    const todayLogins = trend[trend.length - 1]?.logins ?? 0;
+
+    // 各卡种库存与消耗明细
+    const ctWhere = appId ? ' WHERE ct.app_id = ?' : '';
+    const rawCtStats = all<{
+      id: number;
+      app_id: string;
+      name: string;
+      duration_seconds: number | null;
+      points: number;
+      price: number;
+      enabled: number;
+      total: number;
+      active: number | null;
+      unused: number | null;
+      frozen: number | null;
+      banned: number | null;
+    }>(
+      `SELECT
+         ct.id, ct.app_id, ct.name, ct.duration_seconds, ct.points, ct.price, ct.enabled,
+         COUNT(c.id) AS total,
+         SUM(CASE WHEN c.id IS NOT NULL AND c.status = 'active' AND c.frozen_by IS NULL AND (c.expire_at IS NULL OR c.expire_at > ?) AND (c.points IS NULL OR c.points > 0) THEN 1 ELSE 0 END) AS active,
+         SUM(CASE WHEN c.id IS NOT NULL AND c.status = 'unused' AND c.frozen_by IS NULL THEN 1 ELSE 0 END) AS unused,
+         SUM(CASE WHEN c.id IS NOT NULL AND c.status != 'banned' AND c.frozen_by IS NOT NULL THEN 1 ELSE 0 END) AS frozen,
+         SUM(CASE WHEN c.id IS NOT NULL AND c.status = 'banned' THEN 1 ELSE 0 END) AS banned
+       FROM card_types ct
+       LEFT JOIN cards c ON c.card_type_id = ct.id
+       ${ctWhere}
+       GROUP BY ct.id
+       ORDER BY ct.sort ASC, ct.id ASC`,
+      now,
+      ...appArg,
+    );
+    const cardTypeStats = rawCtStats.map((r) => {
+      const total = Number(r.total ?? 0);
+      const active = Number(r.active ?? 0);
+      const unused = Number(r.unused ?? 0);
+      const frozen = Number(r.frozen ?? 0);
+      const banned = Number(r.banned ?? 0);
+      const expired = Math.max(0, total - active - unused - frozen - banned);
+      return {
+        id: r.id,
+        app_id: r.app_id,
+        name: r.name,
+        duration_seconds: r.duration_seconds,
+        points: r.points,
+        price: r.price,
+        enabled: Boolean(r.enabled),
+        total,
+        active,
+        unused,
+        frozen,
+        banned,
+        expired,
+      };
+    });
 
     const recentLogs = all<LogRow>(
       `SELECT * FROM logs WHERE 1=1${whereApp} ORDER BY id DESC LIMIT 12`,
@@ -112,11 +184,17 @@ export function registerSystemRoutes(app: FastifyInstance): void {
         banned: bannedCards,
         frozen: frozenCards,
         online,
+        online_card: onlineStats.card,
+        online_trial: onlineStats.trial,
         today_activations: todayActivations,
+        today_logins: todayLogins,
+        expiring_7d: expiring7d,
         agents: totalAgents,
         risk_today: riskToday,
+        risk_7d: risk7d,
       },
       trend,
+      card_type_stats: cardTypeStats,
       recent_logs: recentLogs,
     });
   });
