@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import { computed, h, onMounted, reactive, ref, watch } from 'vue';
+import { computed, h, nextTick, onMounted, reactive, ref, watch } from 'vue';
 import {
   NCard,
   NTabs,
   NTab,
+  NTree,
+  NBreadcrumb,
+  NBreadcrumbItem,
   NButton,
   NIcon,
   NDataTable,
@@ -22,19 +25,35 @@ import {
   NEmpty,
   NTooltip,
   type DataTableColumns,
-  type DataTableRowKey,
+  type TabsInst,
+  type TreeOption,
 } from 'naive-ui';
-import { Plus, Search, ChevronsUpDown } from 'lucide-vue-next';
+import { Plus, Search, ChevronsUpDown, Network, Wallet, UserPlus, Pencil, Trash2 } from 'lucide-vue-next';
 import { adminApi } from '@/lib/http';
 import { AGENT_CAP_LABELS, fmtTime, fmtYuan } from '@/lib/format';
 import { useAppStore } from '@/stores/app';
 import { confirmAction, notify } from '@/ui/toast';
 
-interface AgentTreeNode {
+interface AgentPermItem {
+  card_type_id: number;
+  price: number | null;
+  app_id: string;
+  app_name: string;
+  name: string;
+  duration_seconds: number | null;
+  base_price: number;
+  effective_price: number;
+  points: number;
+  max_devices: number;
+  agent_allowed: number;
+  enabled: number;
+}
+
+interface AgentItem {
   id: number;
   username: string;
   nickname: string;
-  status: string;
+  status: 'enabled' | 'frozen';
   parent_id: number | null;
   parent_username?: string | null;
   level: number;
@@ -42,20 +61,24 @@ interface AgentTreeNode {
   max_sub_agents: number;
   note: string;
   caps: string[];
-  perms: any[];
+  perms: AgentPermItem[];
   card_count: number;
   sub_agent_count: number;
   created_at: number;
-  children?: AgentTreeNode[];
 }
+
+type TreeKey = 'root' | number;
 
 const store = useAppStore();
 const tab = ref<'agents' | 'ledger' | 'notices'>('agents');
+const detailTab = ref<'children' | 'perms'>('children');
+const detailTabsRef = ref<TabsInst | null>(null);
 
-const agents = ref<AgentTreeNode[]>([]);
+const agents = ref<AgentItem[]>([]);
 const agentTotal = ref(0);
 const agentSearch = ref('');
-const expandedKeys = ref<DataTableRowKey[]>([]);
+const selectedKey = ref<TreeKey>('root');
+const expandedKeys = ref<Array<string | number>>(['root']);
 const allCardTypes = ref<Array<{ id: number; app_id: string; name: string; price: number }>>([]);
 
 const ledger = ref<any[]>([]);
@@ -64,77 +87,129 @@ const ledgerPage = ref(1);
 
 const notices = ref<any[]>([]);
 
-async function loadAllCardTypes() {
-  const res: any[] = [];
-  for (const a of store.apps) {
-    const cts = await adminApi.get<any[]>(`/apps/${encodeURIComponent(a.app_id)}/card-types`);
-    for (const ct of cts) if (ct.agent_allowed && ct.enabled) res.push(ct);
-  }
-  allCardTypes.value = res;
-}
-
-function collectParentKeys(nodes: AgentTreeNode[], out: DataTableRowKey[] = []): DataTableRowKey[] {
-  for (const n of nodes) {
-    if (n.children && n.children.length > 0) {
-      out.push(n.id);
-      collectParentKeys(n.children, out);
-    }
-  }
-  return out;
-}
-
-const agentTree = computed<AgentTreeNode[]>(() => {
-  const map = new Map<number, AgentTreeNode>();
-  for (const a of agents.value) {
-    map.set(a.id, { ...a });
-  }
-  const roots: AgentTreeNode[] = [];
-  for (const a of agents.value) {
-    const node = map.get(a.id)!;
-    if (node.parent_id && map.has(node.parent_id)) {
-      const parent = map.get(node.parent_id)!;
-      if (!parent.children) parent.children = [];
-      parent.children.push(node);
-    } else {
-      roots.push(node);
-    }
-  }
-  return roots;
+const agentMap = computed(() => {
+  const m = new Map<number, AgentItem>();
+  for (const a of agents.value) m.set(a.id, a);
+  return m;
 });
 
-const filteredAgentTree = computed<AgentTreeNode[]>(() => {
-  const q = agentSearch.value.trim().toLowerCase();
-  if (!q) return agentTree.value;
-  function filterNodes(nodes: AgentTreeNode[]): AgentTreeNode[] {
-    const out: AgentTreeNode[] = [];
-    for (const n of nodes) {
-      const selfHit =
-        n.username.toLowerCase().includes(q) ||
-        (n.nickname || '').toLowerCase().includes(q) ||
-        (n.note || '').toLowerCase().includes(q) ||
-        (n.parent_username || '').toLowerCase().includes(q);
-      const childHits = n.children ? filterNodes(n.children) : [];
-      if (selfHit || childHits.length > 0) {
-        out.push(childHits.length > 0 ? { ...n, children: childHits } : { ...n, children: undefined });
-      }
-    }
-    return out;
-  }
-  return filterNodes(agentTree.value);
+const rootAgents = computed(() =>
+  agents.value.filter((a) => !a.parent_id || !agentMap.value.has(a.parent_id)),
+);
+
+const selectedAgent = computed<AgentItem | null>(() =>
+  typeof selectedKey.value === 'number' ? agentMap.value.get(selectedKey.value) ?? null : null,
+);
+
+const directChildren = computed<AgentItem[]>(() => {
+  const cur = selectedAgent.value;
+  if (!cur) return rootAgents.value;
+  return agents.value.filter((a) => a.parent_id === cur.id);
 });
 
-const allParentKeys = computed(() => collectParentKeys(filteredAgentTree.value));
+const ancestorChain = computed<AgentItem[]>(() => {
+  const cur = selectedAgent.value;
+  if (!cur) return [];
+  const chain: AgentItem[] = [];
+  const seen = new Set<number>();
+  let p: AgentItem | undefined = cur;
+  while (p && !seen.has(p.id)) {
+    seen.add(p.id);
+    chain.unshift(p);
+    p = p.parent_id ? agentMap.value.get(p.parent_id) : undefined;
+  }
+  return chain;
+});
+
+const treeData = computed<TreeOption[]>(() => {
+  const childrenMap = new Map<number, AgentItem[]>();
+  for (const a of agents.value) {
+    if (a.parent_id && agentMap.value.has(a.parent_id)) {
+      const list = childrenMap.get(a.parent_id) ?? [];
+      list.push(a);
+      childrenMap.set(a.parent_id, list);
+    }
+  }
+  const toOption = (a: AgentItem): TreeOption => {
+    const kids = childrenMap.get(a.id) ?? [];
+    return {
+      key: a.id,
+      label: a.username,
+      agent: a,
+      children: kids.length > 0 ? kids.map(toOption) : undefined,
+    };
+  };
+  return [
+    {
+      key: 'root',
+      label: '全部代理',
+      isRoot: true,
+      children: rootAgents.value.map(toOption),
+    },
+  ];
+});
+
+const allExpandableKeys = computed<Array<string | number>>(() => {
+  const keys: Array<string | number> = ['root'];
+  const parentIds = new Set<number>();
+  for (const a of agents.value) {
+    if (a.parent_id && agentMap.value.has(a.parent_id)) parentIds.add(a.parent_id);
+  }
+  for (const id of parentIds) keys.push(id);
+  return keys;
+});
+
 const isAllExpanded = computed(
-  () => allParentKeys.value.length > 0 && allParentKeys.value.every((k) => expandedKeys.value.includes(k)),
+  () => allExpandableKeys.value.length > 1 && allExpandableKeys.value.every((k) => expandedKeys.value.includes(k)),
 );
 
 function toggleExpandAll() {
-  expandedKeys.value = isAllExpanded.value ? [] : [...allParentKeys.value];
+  expandedKeys.value = isAllExpanded.value ? ['root'] : [...allExpandableKeys.value];
 }
 
-watch(agentSearch, () => {
-  if (agentSearch.value.trim()) {
-    expandedKeys.value = [...allParentKeys.value];
+function selectNode(key: TreeKey) {
+  selectedKey.value = key;
+  if (typeof key === 'number') {
+    const ag = agentMap.value.get(key);
+    if (ag) {
+      // 确保所有祖先节点展开，且当三级代理无下级时自动切到授权价视图
+      const next = new Set(expandedKeys.value);
+      next.add('root');
+      let pid = ag.parent_id;
+      while (pid && agentMap.value.has(pid)) {
+        next.add(pid);
+        pid = agentMap.value.get(pid)!.parent_id;
+      }
+      expandedKeys.value = [...next];
+      if (ag.level >= 3 && ag.sub_agent_count === 0) {
+        detailTab.value = 'perms';
+      } else if (detailTab.value === 'perms' && ag.sub_agent_count > 0) {
+        detailTab.value = 'children';
+      }
+    }
+  }
+}
+
+function filterTreeNode(pattern: string, option: TreeOption): boolean {
+  const q = pattern.trim().toLowerCase();
+  if (!q) return true;
+  if (option.isRoot) return false;
+  const ag = option.agent as AgentItem | undefined;
+  if (!ag) return false;
+  return (
+    ag.username.toLowerCase().includes(q) ||
+    (ag.nickname || '').toLowerCase().includes(q) ||
+    (ag.note || '').toLowerCase().includes(q)
+  );
+}
+
+watch([detailTab, selectedKey], () => {
+  nextTick(() => detailTabsRef.value?.syncBarPosition());
+});
+
+watch(agentSearch, (val) => {
+  if (val.trim()) {
+    expandedKeys.value = [...allExpandableKeys.value];
   }
 });
 
@@ -147,12 +222,68 @@ const levelStats = computed(() => {
   return counts;
 });
 
-async function loadAgents() {
-  const r = await adminApi.get<{ total: number; items: AgentTreeNode[] }>('/agents?page=1&pageSize=1000');
+function renderTreePrefix({ option }: { option: TreeOption }) {
+  if (option.isRoot) {
+    return h(NIcon, { size: 15, class: 'text-primary' }, { default: () => h(Network) });
+  }
+  const ag = option.agent as AgentItem | undefined;
+  if (!ag) return null;
+  return h('span', {
+    class: 'agent-node-dot',
+    style: { backgroundColor: ag.status === 'enabled' ? 'var(--yq-success)' : 'var(--yq-danger)' },
+  });
+}
+
+function renderTreeLabel({ option }: { option: TreeOption }) {
+  if (option.isRoot) {
+    return h('span', { style: 'font-weight: 600;' }, '总平台（全部代理）');
+  }
+  const ag = option.agent as AgentItem | undefined;
+  if (!ag) return String(option.label ?? '');
+  return h('span', { class: 'agent-node-label' }, [
+    h('span', { class: 'agent-node-name' }, ag.username),
+    ag.nickname ? h('span', { class: 'agent-node-nick muted' }, ag.nickname) : null,
+  ]);
+}
+
+function renderTreeSuffix({ option }: { option: TreeOption }) {
+  if (option.isRoot) {
+    return h('span', { class: 'mono muted', style: 'font-size: 11.5px;' }, String(agentTotal.value));
+  }
+  const ag = option.agent as AgentItem | undefined;
+  if (!ag) return null;
+  return h('span', { class: 'mono muted', style: 'font-size: 11px;' }, `L${ag.level}`);
+}
+
+async function loadAllCardTypes() {
+  const res: any[] = [];
+  for (const a of store.apps) {
+    const cts = await adminApi.get<any[]>(`/apps/${encodeURIComponent(a.app_id)}/card-types`);
+    for (const ct of cts) if (ct.agent_allowed && ct.enabled) res.push(ct);
+  }
+  allCardTypes.value = res;
+}
+
+async function loadAgents(preferredId?: number) {
+  const r = await adminApi.get<{ total: number; items: AgentItem[] }>('/agents?page=1&pageSize=1000');
   agents.value = r.items;
   agentTotal.value = r.total;
-  expandedKeys.value = collectParentKeys(agentTree.value);
+  expandedKeys.value = [...allExpandableKeys.value];
+
+  if (preferredId && agentMap.value.has(preferredId)) {
+    selectNode(preferredId);
+  } else if (typeof selectedKey.value === 'number' && !agentMap.value.has(selectedKey.value)) {
+    selectedKey.value = rootAgents.value[0]?.id ?? 'root';
+  } else if (selectedKey.value === 'root' && rootAgents.value.length > 0 && preferredId === undefined) {
+    // 首次加载时若未手动点总平台，默认聚焦首位一级代理，直接展示完整工作台
+    if (!initializedOnce.value) {
+      selectedKey.value = rootAgents.value[0]!.id;
+    }
+  }
+  initializedOnce.value = true;
 }
+
+const initializedOnce = ref(false);
 
 async function loadLedger() {
   const r = await adminApi.get<{ total: number; items: any[] }>(`/agent-balance-logs?page=${ledgerPage.value}&pageSize=20`);
@@ -202,7 +333,7 @@ const selectedParent = computed(() =>
 const modalCardTypes = computed(() => {
   const p = selectedParent.value;
   if (!editingId.value && p) {
-    const allowed = new Map<number, number>(p.perms.map((x: any) => [x.card_type_id, x.effective_price]));
+    const allowed = new Map<number, number>(p.perms.map((x) => [x.card_type_id, x.effective_price]));
     return allCardTypes.value
       .filter((ct) => allowed.has(ct.id))
       .map((ct) => ({ ...ct, min_yuan: (allowed.get(ct.id) ?? ct.price) / 100 }));
@@ -224,7 +355,7 @@ function applyParentDefaults(parentId: number | null) {
   const p = parentId ? agents.value.find((a) => a.id === parentId) ?? null : null;
   const pm: Record<number, { enabled: boolean; price_yuan: number }> = {};
   if (p) {
-    const parentPriceMap = new Map<number, number>(p.perms.map((x: any) => [x.card_type_id, x.effective_price]));
+    const parentPriceMap = new Map<number, number>(p.perms.map((x) => [x.card_type_id, x.effective_price]));
     for (const ct of allCardTypes.value) {
       const floor = parentPriceMap.get(ct.id);
       pm[ct.id] = { enabled: floor !== undefined, price_yuan: (floor !== undefined ? floor : ct.price) / 100 };
@@ -239,7 +370,7 @@ function applyParentDefaults(parentId: number | null) {
   agForm.permMap = pm;
 }
 
-function openCreate(parent?: AgentTreeNode) {
+function openCreate(parent?: AgentItem | null) {
   editingId.value = null;
   Object.assign(agForm, {
     parent_id: parent?.id ?? null,
@@ -257,9 +388,9 @@ function openCreate(parent?: AgentTreeNode) {
   modalOpen.value = true;
 }
 
-function openEdit(ag: any) {
+function openEdit(ag: AgentItem) {
   editingId.value = ag.id;
-  const existing = new Map<number, number>(ag.perms.map((p: any) => [p.card_type_id, p.effective_price]));
+  const existing = new Map<number, number>(ag.perms.map((p) => [p.card_type_id, p.effective_price]));
   const pm: Record<number, { enabled: boolean; price_yuan: number }> = {};
   for (const ct of allCardTypes.value) {
     const p = existing.get(ct.id);
@@ -287,6 +418,7 @@ async function saveAgent() {
     .map(([id, v]) => ({ card_type_id: Number(id), price: Math.max(0, Math.round(v.price_yuan * 100)) }));
   saving.value = true;
   try {
+    let targetId: number | undefined;
     if (editingId.value) {
       await adminApi.put(`/agents/${editingId.value}`, {
         nickname: agForm.nickname,
@@ -297,9 +429,10 @@ async function saveAgent() {
         caps: agForm.caps,
         perms,
       });
+      targetId = editingId.value;
       notify.success('代理信息已更新');
     } else {
-      await adminApi.post('/agents', {
+      const created = await adminApi.post<{ id: number }>('/agents', {
         parent_id: agForm.parent_id || null,
         username: agForm.username.trim(),
         password: agForm.password,
@@ -310,10 +443,11 @@ async function saveAgent() {
         caps: agForm.caps,
         perms,
       });
+      targetId = created.id;
       notify.success('代理创建成功');
     }
     modalOpen.value = false;
-    await Promise.all([loadAgents(), loadLedger()]);
+    await Promise.all([loadAgents(targetId), loadLedger()]);
   } catch (e: any) {
     notify.error(e.message);
   } finally {
@@ -321,19 +455,20 @@ async function saveAgent() {
   }
 }
 
-async function removeAgent(ag: any) {
+async function removeAgent(ag: AgentItem) {
   if (!(await confirmAction({ title: `删除代理「${ag.username}」`, message: '删除后该代理无法登录，已生成的卡密保持不受影响。', danger: true }))) return;
   try {
+    const fallbackParent = ag.parent_id ?? undefined;
     await adminApi.del(`/agents/${ag.id}`);
     notify.success('代理已删除');
-    await loadAgents();
+    await loadAgents(fallbackParent);
   } catch (e: any) {
     notify.error(e.message);
   }
 }
 
 // 充值/扣款弹窗（420px）
-const balAgent = ref<any | null>(null);
+const balAgent = ref<AgentItem | null>(null);
 const balOpen = computed({
   get: () => Boolean(balAgent.value),
   set: (v: boolean) => {
@@ -343,8 +478,15 @@ const balOpen = computed({
 const balYuan = ref(100);
 const balNote = ref('');
 
+function openBalance(ag: AgentItem) {
+  balAgent.value = ag;
+  balYuan.value = 100;
+  balNote.value = '';
+}
+
 async function submitBalance() {
   if (!balAgent.value) return;
+  const keepId = typeof selectedKey.value === 'number' ? selectedKey.value : undefined;
   try {
     await adminApi.post(`/agents/${balAgent.value.id}/balance`, {
       delta: Math.round(balYuan.value * 100),
@@ -353,7 +495,7 @@ async function submitBalance() {
     notify.success('余额已变动');
     balAgent.value = null;
     balNote.value = '';
-    await Promise.all([loadAgents(), loadLedger()]);
+    await Promise.all([loadAgents(keepId), loadLedger()]);
   } catch (e: any) {
     notify.error(e.message);
   }
@@ -382,111 +524,178 @@ async function delNotice(id: number) {
   await loadNotices();
 }
 
-function levelTagMeta(level: number): { label: string; type: 'info' | 'warning' | 'default' } {
-  if (level <= 1) return { label: '一级 · L1', type: 'info' };
-  if (level === 2) return { label: '二级 · L2', type: 'warning' };
-  return { label: `三级 · L${level}`, type: 'default' };
+function levelLabel(level: number): string {
+  if (level <= 1) return '一级代理';
+  if (level === 2) return '二级代理';
+  return `${level}级代理`;
 }
 
-function agentRowClass(row: AgentTreeNode): string {
-  if (row.level === 2) return 'agent-row-l2';
-  if (row.level >= 3) return 'agent-row-l3';
-  return '';
-}
-
-const agentColumns = computed<DataTableColumns<AgentTreeNode>>(() => [
+// 右侧「直属下级 / 全部一级」纯平铺表（全列左对齐）
+const subAgentColumns = computed<DataTableColumns<AgentItem>>(() => [
   {
     title: '代理账号',
     key: 'username',
-    width: 320,
+    width: 190,
+    ellipsis: { tooltip: true },
     render: (ag) =>
-      h('div', { class: 'agent-tree-cell' }, [
-        ag.level > 1 ? h('span', { class: 'agent-tree-branch', 'aria-hidden': 'true' }) : null,
-        h('div', { style: 'min-width: 0;' }, [
-          h('div', { style: 'display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;font-weight:500;' }, [
-            h('span', null, ag.username),
-            ag.nickname ? h('span', { class: 'muted', style: 'font-weight:400;font-size:12px;' }, `(${ag.nickname})`) : null,
-            ag.sub_agent_count > 0
-              ? h(NTag, { size: 'tiny', bordered: false, type: 'info', class: 'mono' }, () => `${ag.sub_agent_count} 下级`)
-              : null,
-          ]),
-          h('div', { class: 'muted', style: 'font-size:11.5px;' }, ag.note || fmtTime(ag.created_at)),
+      h('div', { style: 'line-height: 1.4;' }, [
+        h('div', { style: 'font-weight: 500;' }, [
+          ag.username,
+          ag.nickname ? h('span', { class: 'muted', style: 'margin-left: 6px; font-weight: 400; font-size: 12px;' }, `(${ag.nickname})`) : null,
         ]),
+        h('div', { class: 'muted', style: 'font-size: 11.5px;' }, ag.note || fmtTime(ag.created_at)),
       ]),
   },
   {
-    title: '层级',
-    key: 'level',
-    width: 96,
-    render: (ag) => {
-      const m = levelTagMeta(ag.level);
-      return h(NTag, { size: 'small', bordered: false, type: m.type, class: 'mono' }, () => m.label);
-    },
-  },
-  {
-    title: '上级代理',
-    key: 'parent_username',
-    width: 120,
-    ellipsis: { tooltip: true },
-    render: (ag) =>
-      ag.parent_username
-        ? h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, ag.parent_username)
-        : h('span', { class: 'muted', style: 'font-size:12.5px;' }, '直属'),
+    title: '下级数',
+    key: 'sub_agent_count',
+    width: 84,
+    render: (ag) => h('span', { class: 'mono text-secondary', style: 'font-size: 12.5px;' }, `${ag.sub_agent_count} 人`),
   },
   {
     title: '可用余额',
     key: 'balance',
-    width: 118,
-    render: (ag) => h('span', { class: 'mono text-success', style: 'font-weight:600;' }, fmtYuan(ag.balance)),
+    width: 114,
+    render: (ag) => h('span', { class: 'mono text-success', style: 'font-weight: 600;' }, fmtYuan(ag.balance)),
   },
   {
     title: '授权卡种',
     key: 'perms',
-    width: 88,
-    render: (ag) => h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, `${ag.perms.length} 种`),
+    width: 86,
+    render: (ag) => h('span', { class: 'mono text-secondary', style: 'font-size: 12.5px;' }, `${ag.perms.length} 种`),
   },
   {
     title: '累计制卡',
     key: 'card_count',
-    width: 88,
-    render: (ag) => h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, `${ag.card_count} 张`),
+    width: 86,
+    render: (ag) => h('span', { class: 'mono text-secondary', style: 'font-size: 12.5px;' }, `${ag.card_count} 张`),
   },
   {
     title: '状态',
     key: 'status',
-    width: 80,
-    render: (ag) => h(NTag, { size: 'small', bordered: false, type: ag.status === 'enabled' ? 'success' : 'error' }, () => (ag.status === 'enabled' ? '正常' : '冻结')),
+    width: 76,
+    render: (ag) =>
+      h(NTag, { size: 'small', bordered: false, type: ag.status === 'enabled' ? 'success' : 'error' }, () =>
+        ag.status === 'enabled' ? '正常' : '冻结',
+      ),
   },
   {
     title: '操作',
     key: 'actions',
-    width: 196,
+    width: 162,
     fixed: 'right',
     render: (ag) =>
-      store.canWrite
-        ? h('div', { style: 'display:inline-flex;gap:12px;white-space:nowrap;' }, [
-            h(
-              NButton,
-              {
-                text: true,
-                size: 'small',
-                type: 'primary',
-                onClick: () => {
-                  balAgent.value = ag;
-                  balYuan.value = 100;
+      h('div', { style: 'display: inline-flex; gap: 10px; white-space: nowrap;' }, [
+        h(
+          NButton,
+          {
+            text: true,
+            size: 'small',
+            type: 'primary',
+            onClick: (e: MouseEvent) => {
+              e.stopPropagation();
+              selectNode(ag.id);
+            },
+          },
+          () => '查看',
+        ),
+        ...(store.canWrite
+          ? [
+              h(
+                NButton,
+                {
+                  text: true,
+                  size: 'small',
+                  type: 'primary',
+                  onClick: (e: MouseEvent) => {
+                    e.stopPropagation();
+                    openBalance(ag);
+                  },
                 },
-              },
-              () => '充扣',
-            ),
-            ag.level < 3
-              ? h(NButton, { text: true, size: 'small', type: 'primary', onClick: () => openCreate(ag) }, () => '加下级')
-              : null,
-            h(NButton, { text: true, size: 'small', onClick: () => openEdit(ag) }, () => '编辑'),
-            h(NButton, { text: true, size: 'small', type: 'error', onClick: () => removeAgent(ag) }, () => '删除'),
-          ])
-        : h('span', { class: 'muted' }, '只读'),
+                () => '充扣',
+              ),
+              h(
+                NButton,
+                {
+                  text: true,
+                  size: 'small',
+                  onClick: (e: MouseEvent) => {
+                    e.stopPropagation();
+                    openEdit(ag);
+                  },
+                },
+                () => '编辑',
+              ),
+              h(
+                NButton,
+                {
+                  text: true,
+                  size: 'small',
+                  type: 'error',
+                  onClick: (e: MouseEvent) => {
+                    e.stopPropagation();
+                    removeAgent(ag);
+                  },
+                },
+                () => '删除',
+              ),
+            ]
+          : []),
+      ]),
   },
 ]);
+
+// 右侧「授权卡种与拿货价」表（全列左对齐）
+const permColumns: DataTableColumns<AgentPermItem> = [
+  {
+    title: '所属应用',
+    key: 'app_id',
+    width: 128,
+    render: (p) => h(NTag, { size: 'small', bordered: false, class: 'mono' }, () => p.app_id),
+  },
+  {
+    title: '卡种名称',
+    key: 'name',
+    minWidth: 150,
+    ellipsis: { tooltip: true },
+    render: (p) => h('span', { style: 'font-weight: 500;' }, p.name),
+  },
+  {
+    title: '系统基准价',
+    key: 'base_price',
+    width: 112,
+    render: (p) => h('span', { class: 'mono text-secondary' }, fmtYuan(p.base_price)),
+  },
+  {
+    title: '代理拿货价',
+    key: 'effective_price',
+    width: 112,
+    render: (p) => h('span', { class: 'mono text-primary', style: 'font-weight: 600;' }, fmtYuan(p.effective_price)),
+  },
+  {
+    title: '相对基准价',
+    key: 'diff',
+    width: 108,
+    render: (p) => {
+      const diff = p.effective_price - p.base_price;
+      if (diff === 0) return h('span', { class: 'mono muted' }, '平价');
+      return h(
+        'span',
+        { class: `mono ${diff > 0 ? 'text-warning' : 'text-success'}` },
+        `${diff > 0 ? '+' : ''}${fmtYuan(diff)}`,
+      );
+    },
+  },
+  {
+    title: '状态',
+    key: 'enabled',
+    width: 82,
+    render: (p) =>
+      h(NTag, { size: 'small', bordered: false, type: p.enabled && p.agent_allowed ? 'success' : 'default' }, () =>
+        p.enabled && p.agent_allowed ? '可用' : '已停用',
+      ),
+  },
+];
 
 const ledgerColumns: DataTableColumns<any> = [
   { title: '时间', key: 'created_at', width: 156, render: (l) => h('span', { class: 'mono muted', style: 'font-size:12px;' }, fmtTime(l.created_at)) },
@@ -506,6 +715,11 @@ const ledgerColumns: DataTableColumns<any> = [
   },
   { title: '备注说明', key: 'note', minWidth: 200, ellipsis: { tooltip: true }, render: (l) => l.note || l.reason },
 ];
+
+const subRowProps = (row: AgentItem) => ({
+  style: 'cursor: pointer;',
+  onClick: () => selectNode(row.id),
+});
 </script>
 
 <template>
@@ -518,7 +732,7 @@ const ledgerColumns: DataTableColumns<any> = [
       <div>
         <NTooltip v-if="tab === 'agents'" :disabled="store.canWrite">
           <template #trigger>
-            <NButton type="primary" :disabled="!store.canWrite" @click="openCreate()">
+            <NButton type="primary" :disabled="!store.canWrite" @click="openCreate(null)">
               <template #icon><NIcon :size="15"><Plus /></NIcon></template>
               新增代理
             </NButton>
@@ -538,47 +752,258 @@ const ledgerColumns: DataTableColumns<any> = [
     </div>
 
     <NTabs v-model:value="tab" type="line" style="flex-shrink: 0;">
-      <NTab name="agents">代理列表 ({{ agentTotal }})</NTab>
+      <NTab name="agents">代理架构 ({{ agentTotal }})</NTab>
       <NTab name="ledger">余额流水 ({{ ledgerTotal }})</NTab>
       <NTab name="notices">代理公告 ({{ notices.length }})</NTab>
     </NTabs>
 
-    <NCard v-if="tab === 'agents'" bordered class="table-card-fill">
-      <div class="agent-tree-toolbar">
-        <NInput
-          v-model:value="agentSearch"
-          clearable
-          placeholder="搜索代理账号 / 昵称 / 备注"
-          style="width: 260px;"
-        >
-          <template #prefix>
-            <NIcon :size="14" class="muted"><Search /></NIcon>
+    <!-- 左侧 NTree 带引导线组织树 + 右侧代理工作台 -->
+    <div v-if="tab === 'agents'" class="agent-org-grid">
+      <!-- 左侧组织树 -->
+      <NCard bordered class="table-card-fill agent-tree-card">
+        <template #header>
+          <div class="flex-row" style="gap: 6px;">
+            <span style="font-size: 14px; font-weight: 600;">代理组织树</span>
+            <span class="mono muted" style="font-size: 12px; font-weight: 400;">{{ agentTotal }}</span>
+          </div>
+        </template>
+        <template #header-extra>
+          <NButton
+            v-if="allExpandableKeys.length > 1"
+            text
+            size="tiny"
+            type="primary"
+            @click="toggleExpandAll"
+          >
+            <template #icon><NIcon :size="13"><ChevronsUpDown /></NIcon></template>
+            {{ isAllExpanded ? '收起' : '展开' }}
+          </NButton>
+        </template>
+
+        <div class="agent-tree-search">
+          <NInput
+            v-model:value="agentSearch"
+            size="small"
+            clearable
+            placeholder="搜索账号 / 昵称 / 备注"
+          >
+            <template #prefix>
+              <NIcon :size="13" class="muted"><Search /></NIcon>
+            </template>
+          </NInput>
+        </div>
+
+        <NScrollbar style="flex: 1; min-height: 0;" content-style="padding: 8px 10px;">
+          <NTree
+            v-if="agentTotal > 0"
+            class="agent-org-tree"
+            show-line
+            block-line
+            :data="treeData"
+            :selected-keys="[selectedKey]"
+            v-model:expanded-keys="expandedKeys"
+            :pattern="agentSearch"
+            :filter="filterTreeNode"
+            :show-irrelevant-nodes="false"
+            :render-prefix="renderTreePrefix"
+            :render-label="renderTreeLabel"
+            :render-suffix="renderTreeSuffix"
+            @update:selected-keys="(keys: Array<string | number>) => { if (keys.length) selectNode(keys[0] as TreeKey); }"
+          />
+          <NEmpty v-else size="small" description="暂无代理商" style="padding: 40px 0;">
+            <template #extra>
+              <NButton v-if="store.canWrite" size="small" type="primary" @click="openCreate(null)">新增一级代理</NButton>
+            </template>
+          </NEmpty>
+        </NScrollbar>
+
+        <div class="table-card-footer" style="padding: 8px 12px; min-height: 40px;">
+          <span class="mono muted" style="font-size: 11.5px;">
+            L1 {{ levelStats[1] }} · L2 {{ levelStats[2] }} · L3 {{ levelStats[3] }}
+          </span>
+        </div>
+      </NCard>
+
+      <!-- 右侧：选中具体代理的详情与下级工作台 -->
+      <div v-if="selectedAgent" class="agent-detail-col">
+        <NCard bordered size="small" class="agent-profile-card">
+          <div class="agent-profile-head">
+            <div style="min-width: 0;">
+              <NBreadcrumb style="margin-bottom: 4px;">
+                <NBreadcrumbItem @click="selectNode('root')">总平台</NBreadcrumbItem>
+                <NBreadcrumbItem
+                  v-for="anc in ancestorChain"
+                  :key="anc.id"
+                  @click="selectNode(anc.id)"
+                >
+                  {{ anc.username }}
+                </NBreadcrumbItem>
+              </NBreadcrumb>
+              <div class="flex-row" style="gap: 8px; flex-wrap: wrap;">
+                <span style="font-size: 17px; font-weight: 600;">{{ selectedAgent.username }}</span>
+                <span v-if="selectedAgent.nickname" class="muted" style="font-size: 13px;">({{ selectedAgent.nickname }})</span>
+                <NTag size="small" :bordered="false" :type="selectedAgent.status === 'enabled' ? 'success' : 'error'">
+                  {{ selectedAgent.status === 'enabled' ? '正常' : '已冻结' }}
+                </NTag>
+                <NTag size="small" :bordered="false" type="info" class="mono">
+                  {{ levelLabel(selectedAgent.level) }} · L{{ selectedAgent.level }}
+                </NTag>
+              </div>
+            </div>
+
+            <div v-if="store.canWrite" class="toolbar-group" style="flex-shrink: 0;">
+              <NButton size="small" type="primary" secondary @click="openBalance(selectedAgent)">
+                <template #icon><NIcon :size="14"><Wallet /></NIcon></template>
+                充扣余额
+              </NButton>
+              <NButton v-if="selectedAgent.level < 3" size="small" secondary @click="openCreate(selectedAgent)">
+                <template #icon><NIcon :size="14"><UserPlus /></NIcon></template>
+                新增下级
+              </NButton>
+              <NButton size="small" secondary @click="openEdit(selectedAgent)">
+                <template #icon><NIcon :size="14"><Pencil /></NIcon></template>
+                编辑
+              </NButton>
+              <NTooltip :disabled="selectedAgent.sub_agent_count === 0">
+                <template #trigger>
+                  <span style="display: inline-flex;">
+                    <NButton
+                      size="small"
+                      type="error"
+                      quaternary
+                      :disabled="selectedAgent.sub_agent_count > 0"
+                      @click="removeAgent(selectedAgent)"
+                    >
+                      <template #icon><NIcon :size="14"><Trash2 /></NIcon></template>
+                      删除
+                    </NButton>
+                  </span>
+                </template>
+                该代理名下仍有 {{ selectedAgent.sub_agent_count }} 位下级，请先处理下级代理
+              </NTooltip>
+            </div>
+          </div>
+
+          <!-- 4 列核心指标条 -->
+          <div class="agent-spec-bar">
+            <div class="agent-spec-item">
+              <div class="agent-spec-label">可用余额</div>
+              <div class="agent-spec-val mono text-success">{{ fmtYuan(selectedAgent.balance) }}</div>
+            </div>
+            <div class="agent-spec-item">
+              <div class="agent-spec-label">直属下级 / 上限</div>
+              <div class="agent-spec-val mono">{{ selectedAgent.sub_agent_count }} / {{ selectedAgent.max_sub_agents }}</div>
+            </div>
+            <div class="agent-spec-item">
+              <div class="agent-spec-label">授权卡种</div>
+              <div class="agent-spec-val mono">{{ selectedAgent.perms.length }} 种</div>
+            </div>
+            <div class="agent-spec-item">
+              <div class="agent-spec-label">累计制卡</div>
+              <div class="agent-spec-val mono">{{ selectedAgent.card_count }} 张</div>
+            </div>
+          </div>
+
+          <!-- 权限与备注元信息 -->
+          <div class="agent-meta-row">
+            <div class="flex-row" style="gap: 6px; flex-wrap: wrap;">
+              <span class="muted" style="font-size: 12px;">权限：</span>
+              <NTag v-for="cap in selectedAgent.caps" :key="cap" size="tiny" :bordered="false">
+                {{ AGENT_CAP_LABELS[cap] || cap }}
+              </NTag>
+              <span v-if="selectedAgent.caps.length === 0" class="muted" style="font-size: 12px;">仅基础制卡</span>
+            </div>
+            <div class="muted mono" style="font-size: 11.5px;">
+              创建于 {{ fmtTime(selectedAgent.created_at) }}
+              <template v-if="selectedAgent.note"> · {{ selectedAgent.note }}</template>
+            </div>
+          </div>
+        </NCard>
+
+        <!-- 下方 Tab 表格卡片：直属下级 + 授权卡种与拿货价 -->
+        <NCard bordered class="table-card-fill">
+          <div class="agent-subcard-bar">
+            <NTabs ref="detailTabsRef" v-model:value="detailTab" type="line" size="small" style="flex: 1;">
+              <NTab name="children">直属下级 ({{ directChildren.length }})</NTab>
+              <NTab name="perms">授权卡种与拿货价 ({{ selectedAgent.perms.length }})</NTab>
+            </NTabs>
+            <NButton
+              v-if="detailTab === 'children' && store.canWrite && selectedAgent.level < 3"
+              size="tiny"
+              type="primary"
+              secondary
+              style="flex-shrink: 0;"
+              @click="openCreate(selectedAgent)"
+            >
+              <template #icon><NIcon :size="12"><Plus /></NIcon></template>
+              新增下级
+            </NButton>
+          </div>
+
+          <template v-if="detailTab === 'children'">
+            <NDataTable
+              v-if="directChildren.length > 0"
+              :columns="subAgentColumns"
+              :data="directChildren"
+              :row-key="(r: AgentItem) => r.id"
+              :row-props="subRowProps"
+              :bordered="false"
+              :scroll-x="800"
+              flex-height
+            />
+            <div v-else class="agent-empty-center">
+              <NEmpty
+                :description="selectedAgent.level >= 3 ? '当前为三级代理，已达系统最大层级深度' : '暂无直属下级代理'"
+              >
+                <template v-if="store.canWrite && selectedAgent.level < 3" #extra>
+                  <NButton size="small" type="primary" secondary @click="openCreate(selectedAgent)">
+                    为 {{ selectedAgent.username }} 新增下级
+                  </NButton>
+                </template>
+              </NEmpty>
+            </div>
           </template>
-        </NInput>
-        <NButton v-if="allParentKeys.length > 0" secondary size="small" @click="toggleExpandAll">
-          <template #icon><NIcon :size="14"><ChevronsUpDown /></NIcon></template>
-          {{ isAllExpanded ? '全部折叠' : '全部展开' }}
-        </NButton>
+
+          <NDataTable
+            v-else
+            :columns="permColumns"
+            :data="selectedAgent.perms"
+            :row-key="(r: AgentPermItem) => r.card_type_id"
+            :bordered="false"
+            :scroll-x="680"
+            flex-height
+          />
+        </NCard>
       </div>
-      <NDataTable
-        v-model:expanded-row-keys="expandedKeys"
-        class="agent-tree-table"
-        :columns="agentColumns"
-        :data="filteredAgentTree"
-        :row-key="(r: AgentTreeNode) => r.id"
-        :row-class-name="agentRowClass"
-        :indent="24"
-        :bordered="false"
-        :scroll-x="1100"
-        flex-height
-      />
-      <div class="table-card-footer">
-        <span class="muted" style="font-size: 12.5px;">
-          共 {{ agentTotal }} 位代理商（一级 {{ levelStats[1] }} · 二级 {{ levelStats[2] }} · 三级 {{ levelStats[3] }}）
-        </span>
-        <span class="muted" style="font-size: 12px;">树形层级展示，点击账号左侧箭头可折叠或展开下级分支</span>
-      </div>
-    </NCard>
+
+      <!-- 右侧：选中虚拟根「总平台（全部代理）」时展示全部一级直属代理 -->
+      <NCard v-else bordered class="table-card-fill">
+        <template #header>
+          <div class="flex-row" style="gap: 8px;">
+            <span style="font-size: 14px; font-weight: 600;">直属一级代理</span>
+            <NTag size="small" :bordered="false" type="info" class="mono">{{ rootAgents.length }} 位</NTag>
+          </div>
+        </template>
+        <template #header-extra>
+          <NButton v-if="store.canWrite" size="small" type="primary" secondary @click="openCreate(null)">
+            <template #icon><NIcon :size="14"><Plus /></NIcon></template>
+            新增一级代理
+          </NButton>
+        </template>
+        <NDataTable
+          :columns="subAgentColumns"
+          :data="rootAgents"
+          :row-key="(r: AgentItem) => r.id"
+          :row-props="subRowProps"
+          :bordered="false"
+          :scroll-x="800"
+          flex-height
+        />
+        <div class="table-card-footer">
+          <span class="muted" style="font-size: 12.5px;">点击任意行或左侧组织树节点即可进入该代理工作台，查看下级与拿货价</span>
+        </div>
+      </NCard>
+    </div>
 
     <NCard v-else-if="tab === 'ledger'" bordered class="table-card-fill">
       <NDataTable :columns="ledgerColumns" :data="ledger" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="820" flex-height remote />
@@ -738,58 +1163,138 @@ const ledgerColumns: DataTableColumns<any> = [
 </template>
 
 <style scoped>
-.agent-tree-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 12px 16px;
+.agent-org-grid {
+  display: grid;
+  grid-template-columns: 300px minmax(0, 1fr);
+  gap: 14px;
+  flex: 1;
+  min-height: 0;
+}
+
+@media (max-width: 960px) {
+  .agent-org-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.agent-tree-search {
+  padding: 10px 12px;
   border-bottom: 1px solid var(--yq-divider);
   flex-shrink: 0;
 }
 
-.agent-tree-table :deep(.n-data-table-td:first-child) {
-  white-space: nowrap;
+.agent-org-tree :deep(.n-tree-node-content) {
+  padding-top: 3px;
+  padding-bottom: 3px;
 }
 
-.agent-tree-table :deep(.n-data-table-expand-trigger),
-.agent-tree-table :deep(.n-data-table-expand-placeholder) {
-  vertical-align: middle;
-}
-
-.agent-tree-table :deep(.agent-tree-cell) {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  vertical-align: middle;
-  white-space: normal;
-}
-
-.agent-tree-table :deep(.agent-tree-branch) {
+.agent-org-tree :deep(.agent-node-dot) {
   display: inline-block;
-  width: 14px;
-  height: 16px;
-  margin-top: -8px;
-  border-left: 1.5px solid var(--yq-primary);
-  border-bottom: 1.5px solid var(--yq-primary);
-  border-bottom-left-radius: 4px;
-  opacity: 0.5;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
   flex-shrink: 0;
 }
 
-.agent-tree-table :deep(.n-data-table-tr.agent-row-l2:not(:hover) td) {
-  background-color: rgba(43, 122, 140, 0.032);
+.agent-org-tree :deep(.agent-node-label) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
 }
 
-.agent-tree-table :deep(.n-data-table-tr.agent-row-l3:not(:hover) td) {
-  background-color: rgba(43, 122, 140, 0.068);
+.agent-org-tree :deep(.agent-node-name) {
+  font-weight: 500;
+  white-space: nowrap;
 }
 
-:global(.dark) .agent-tree-table :deep(.n-data-table-tr.agent-row-l2:not(:hover) td) {
-  background-color: rgba(91, 184, 201, 0.05);
+.agent-org-tree :deep(.agent-node-nick) {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-:global(.dark) .agent-tree-table :deep(.n-data-table-tr.agent-row-l3:not(:hover) td) {
-  background-color: rgba(91, 184, 201, 0.095);
+.agent-detail-col {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.agent-profile-card {
+  flex-shrink: 0;
+}
+
+.agent-profile-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.agent-spec-bar {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  background-color: var(--yq-surface-soft);
+  border: 1px solid var(--yq-divider);
+  border-radius: 6px;
+}
+
+.agent-spec-label {
+  font-size: 11.5px;
+  color: var(--yq-ink-3);
+  margin-bottom: 2px;
+}
+
+.agent-spec-val {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--yq-ink);
+  line-height: 1.3;
+}
+
+.agent-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--yq-divider);
+}
+
+.agent-subcard-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 16px 0;
+  border-bottom: 1px solid var(--yq-divider);
+  flex-shrink: 0;
+}
+
+.agent-subcard-bar :deep(.n-tabs-nav) {
+  line-height: 1.4;
+}
+
+.agent-subcard-bar :deep(.n-tabs-nav-scroll-wrapper),
+.agent-subcard-bar :deep(.n-tabs-nav--line-type .n-tabs-nav-scroll-content) {
+  border-bottom: none !important;
+}
+
+.agent-empty-center {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px 16px;
 }
 </style>
