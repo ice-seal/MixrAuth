@@ -475,6 +475,22 @@ export function importCards(
   return { batch_id: batchId, imported, skipped };
 }
 
+export interface CardSalesStats {
+  total_cards: number;
+  active_cards: number;
+  unused_cards: number;
+  activation_rate: number;
+  total_amount: number;
+  by_card_type: Array<{
+    app_id: string;
+    card_type: string;
+    cards: number;
+    active: number;
+    unused: number;
+    amount: number;
+  }>;
+}
+
 export interface ListCardsFilter {
   app_id?: string;
   status?: string;
@@ -482,50 +498,92 @@ export interface ListCardsFilter {
   batch_id?: string;
   q?: string;
   owner_agent_ids?: number[];
+  agents_only?: boolean;
+  start_at?: number;
+  end_at?: number;
+  with_stats?: boolean;
   page: number;
   pageSize: number;
 }
 
-export function listCards(f: ListCardsFilter): { total: number; items: ReturnType<typeof enrichCard>[] } {
+const EMPTY_CARD_STATS: CardSalesStats = {
+  total_cards: 0,
+  active_cards: 0,
+  unused_cards: 0,
+  activation_rate: 0,
+  total_amount: 0,
+  by_card_type: [],
+};
+
+export function listCards(f: ListCardsFilter): {
+  total: number;
+  items: ReturnType<typeof enrichCard>[];
+  stats?: CardSalesStats;
+} {
   const now = Date.now();
   const where: string[] = ['1=1'];
   const params: (string | number)[] = [];
+  const whereNoType: string[] = ['1=1'];
+  const paramsNoType: (string | number)[] = [];
+
+  const pushCond = (cond: string, ...vals: (string | number)[]) => {
+    where.push(cond);
+    params.push(...vals);
+    whereNoType.push(cond);
+    paramsNoType.push(...vals);
+  };
 
   if (f.app_id) {
-    where.push('c.app_id = ?');
-    params.push(f.app_id);
+    pushCond('c.app_id = ?', f.app_id);
   }
   if (f.card_type) {
     where.push('c.card_type = ?');
     params.push(f.card_type);
   }
   if (f.batch_id) {
-    where.push('c.batch_id = ?');
-    params.push(f.batch_id);
+    pushCond('c.batch_id = ?', f.batch_id);
   }
   if (f.owner_agent_ids) {
-    if (f.owner_agent_ids.length === 0) return { total: 0, items: [] };
-    where.push(`c.owner_agent_id IN (${f.owner_agent_ids.map(() => '?').join(',')})`);
-    params.push(...f.owner_agent_ids);
+    if (f.owner_agent_ids.length === 0) {
+      return f.with_stats ? { total: 0, items: [], stats: { ...EMPTY_CARD_STATS, by_card_type: [] } } : { total: 0, items: [] };
+    }
+    pushCond(`c.owner_agent_id IN (${f.owner_agent_ids.map(() => '?').join(',')})`, ...f.owner_agent_ids);
+  } else if (f.agents_only) {
+    pushCond('c.owner_agent_id IS NOT NULL');
+  }
+  if (f.start_at !== undefined) {
+    pushCond('c.created_at >= ?', f.start_at);
+  }
+  if (f.end_at !== undefined) {
+    pushCond('c.created_at <= ?', f.end_at);
   }
   if (f.q?.trim()) {
     const like = likeArg(f.q.trim());
-    where.push("(c.card_key LIKE ? ESCAPE '\\' OR c.note LIKE ? ESCAPE '\\' OR c.batch_id LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM card_devices d WHERE d.card_id = c.id AND d.hwid LIKE ? ESCAPE '\\'))");
-    params.push(like, like, like, like);
+    pushCond(
+      "(c.card_key LIKE ? ESCAPE '\\' OR c.note LIKE ? ESCAPE '\\' OR c.batch_id LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM card_devices d WHERE d.card_id = c.id AND d.hwid LIKE ? ESCAPE '\\'))",
+      like,
+      like,
+      like,
+      like,
+    );
   }
   if (f.status) {
     if (f.status === 'banned') {
-      where.push("c.status = 'banned'");
+      pushCond("c.status = 'banned'");
     } else if (f.status === 'frozen') {
-      where.push("c.status != 'banned' AND (c.frozen_by IS NOT NULL OR a.frozen_at IS NOT NULL)");
+      pushCond("c.status != 'banned' AND (c.frozen_by IS NOT NULL OR a.frozen_at IS NOT NULL)");
     } else if (f.status === 'unused') {
-      where.push("c.status = 'unused' AND c.frozen_by IS NULL AND a.frozen_at IS NULL");
+      pushCond("c.status = 'unused' AND c.frozen_by IS NULL AND a.frozen_at IS NULL");
     } else if (f.status === 'expired') {
-      where.push("c.status = 'active' AND c.frozen_by IS NULL AND a.frozen_at IS NULL AND ((c.expire_at IS NOT NULL AND c.expire_at <= ?) OR (c.points IS NOT NULL AND c.points <= 0))");
-      params.push(now);
+      pushCond(
+        "c.status = 'active' AND c.frozen_by IS NULL AND a.frozen_at IS NULL AND ((c.expire_at IS NOT NULL AND c.expire_at <= ?) OR (c.points IS NOT NULL AND c.points <= 0))",
+        now,
+      );
     } else if (f.status === 'active') {
-      where.push("c.status = 'active' AND c.frozen_by IS NULL AND a.frozen_at IS NULL AND (c.expire_at IS NULL OR c.expire_at > ?) AND (c.points IS NULL OR c.points > 0)");
-      params.push(now);
+      pushCond(
+        "c.status = 'active' AND c.frozen_by IS NULL AND a.frozen_at IS NULL AND (c.expire_at IS NULL OR c.expire_at > ?) AND (c.points IS NULL OR c.points > 0)",
+        now,
+      );
     }
   }
 
@@ -545,6 +603,70 @@ export function listCards(f: ListCardsFilter): { total: number; items: ReturnTyp
     offset,
   );
 
+  let stats: CardSalesStats | undefined;
+  if (f.with_stats) {
+    const sumRow = one<{
+      total_cards: number;
+      active_cards: number;
+      unused_cards: number;
+      total_amount: number;
+    }>(
+      `SELECT
+         COUNT(*) AS total_cards,
+         COALESCE(SUM(CASE WHEN c.activated_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS active_cards,
+         COALESCE(SUM(CASE WHEN c.status = 'unused' THEN 1 ELSE 0 END), 0) AS unused_cards,
+         COALESCE(SUM(c.cost), 0) AS total_amount
+       FROM cards c
+       JOIN apps a ON a.app_id = c.app_id
+       WHERE ${sqlWhere}`,
+      ...params,
+    );
+    const totalCards = Number(sumRow?.total_cards ?? 0);
+    const activeCards = Number(sumRow?.active_cards ?? 0);
+    const unusedCards = Number(sumRow?.unused_cards ?? 0);
+    const totalAmount = Number(sumRow?.total_amount ?? 0);
+
+    const sqlWhereNoType = whereNoType.join(' AND ');
+    const byCardType = all<{
+      app_id: string;
+      card_type: string;
+      cards: number;
+      active: number;
+      unused: number;
+      amount: number;
+    }>(
+      `SELECT
+         c.app_id,
+         c.card_type,
+         COUNT(*) AS cards,
+         COALESCE(SUM(CASE WHEN c.activated_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS active,
+         COALESCE(SUM(CASE WHEN c.status = 'unused' THEN 1 ELSE 0 END), 0) AS unused,
+         COALESCE(SUM(c.cost), 0) AS amount
+       FROM cards c
+       JOIN apps a ON a.app_id = c.app_id
+       WHERE ${sqlWhereNoType}
+       GROUP BY c.app_id, c.card_type
+       ORDER BY amount DESC, cards DESC`,
+      ...paramsNoType,
+    ).map((r) => ({
+      app_id: r.app_id,
+      card_type: r.card_type,
+      cards: Number(r.cards),
+      active: Number(r.active),
+      unused: Number(r.unused),
+      amount: Number(r.amount),
+    }));
+
+    stats = {
+      total_cards: totalCards,
+      active_cards: activeCards,
+      unused_cards: unusedCards,
+      activation_rate: totalCards > 0 ? Math.round((activeCards / totalCards) * 100) : 0,
+      total_amount: totalAmount,
+      by_card_type: byCardType,
+    };
+  }
+
   return {
     total,
     items: rows.map((r) => {
@@ -552,6 +674,7 @@ export function listCards(f: ListCardsFilter): { total: number; items: ReturnTyp
       const checked = maybeAutoUnban(card, now);
       return Object.assign(enrichCard(checked, app_frozen_at !== null, now), { owner_name });
     }),
+    ...(stats ? { stats } : {}),
   };
 }
 

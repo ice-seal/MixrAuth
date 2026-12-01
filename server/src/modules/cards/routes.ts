@@ -104,6 +104,12 @@ function resolveOwnerAgentIds(q: Record<string, string | undefined>): number[] |
   return [ag.id];
 }
 
+function parseOptionalTs(val?: string): number | undefined {
+  if (!val) return undefined;
+  const n = Number(val);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
+}
+
 export function registerCardRoutes(app: FastifyInstance): void {
   // ---------- 卡种 ----------
   app.get('/admin/api/apps/:appId/card-types', { preHandler: requireAdmin() }, async (req, reply) => {
@@ -156,6 +162,10 @@ export function registerCardRoutes(app: FastifyInstance): void {
         batch_id: q.batch_id || undefined,
         q: q.q || undefined,
         owner_agent_ids: resolveOwnerAgentIds(q),
+        agents_only: q.agents_only === '1' || q.agents_only === 'true',
+        start_at: parseOptionalTs(q.start_at),
+        end_at: parseOptionalTs(q.end_at),
+        with_stats: q.with_stats === '1' || q.with_stats === 'true',
         page: p.page,
         pageSize: p.pageSize,
       }),
@@ -172,6 +182,9 @@ export function registerCardRoutes(app: FastifyInstance): void {
       batch_id: q.batch_id || undefined,
       q: q.q || undefined,
       owner_agent_ids: resolveOwnerAgentIds(q),
+      agents_only: q.agents_only === '1' || q.agents_only === 'true',
+      start_at: parseOptionalTs(q.start_at),
+      end_at: parseOptionalTs(q.end_at),
       page: 1,
       pageSize: 5000,
     });
@@ -180,7 +193,7 @@ export function registerCardRoutes(app: FastifyInstance): void {
       reply.header('Content-Disposition', 'attachment; filename="cards.txt"');
       return reply.send(res.items.map((c) => c.card_key).join('\n'));
     }
-    const header = ['卡密', '应用', '卡种', '状态', '到期时间', '剩余点数', '设备数', '批次', '备注', '创建时间'];
+    const header = ['卡密', '应用', '卡种', '状态', '归属代理', '拿货成本(元)', '到期时间', '剩余点数', '设备数', '批次', '备注', '创建时间'];
     const lines = [
       '\uFEFF' + header.join(','),
       ...res.items.map((c) =>
@@ -189,6 +202,8 @@ export function registerCardRoutes(app: FastifyInstance): void {
           c.app_id,
           c.card_type,
           c.display_status,
+          (c as { owner_name?: string | null }).owner_name ?? '',
+          ((c.cost ?? 0) / 100).toFixed(2),
           c.expire_at ? new Date(c.expire_at).toISOString() : '',
           c.points ?? '',
           `${c.bound_devices}/${c.max_devices}`,

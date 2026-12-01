@@ -71,7 +71,8 @@ export const useAppStore = defineStore('app', () => {
 
   function syncTitle(path?: string) {
     const p = path ?? window.location.pathname;
-    document.title = p.startsWith('/agent') ? `${brandName.value} · 代理端` : brandName.value;
+    const isAgentPortal = p === '/agent' || p.startsWith('/agent/');
+    document.title = isAgentPortal ? `${brandName.value} · 代理端` : brandName.value;
   }
 
   function setBrandName(name?: string) {
