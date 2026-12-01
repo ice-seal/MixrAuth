@@ -111,6 +111,16 @@ const functionTestSchema = z.object({
   code: z.string().min(1).max(128 * 1024),
   params: z.unknown().optional(),
   timeout_ms: z.number().int().min(50).max(5000).optional(),
+  mock_ctx: z
+    .object({
+      cardKey: z.string().max(128).optional(),
+      cardType: z.string().max(64).optional(),
+      hwid: z.string().max(128).optional(),
+      isTrial: z.boolean().optional(),
+      points: z.number().int().min(0).max(1_000_000_000).nullable().optional(),
+      version: z.string().max(32).optional(),
+    })
+    .optional(),
 });
 
 const resourceUploadSchema = z.object({
@@ -324,27 +334,33 @@ export function registerAppRoutes(app: FastifyInstance): void {
 
   app.post('/admin/api/apps/:appId/functions/test', { preHandler: requireAdmin(superOnly) }, async (req, reply) => {
     const { appId } = req.params as { appId: string };
-    if (!getApp(appId)) throw new ApiError(E.APP_DISABLED, '应用不存在', undefined, 404);
+    const appRow = getApp(appId);
+    if (!appRow) throw new ApiError(E.APP_DISABLED, '应用不存在', undefined, 404);
     const body = parseOr400(functionTestSchema, req.body);
-    const out = await executeCode(
-      body.code,
-      body.params ?? {},
-      {
-        appId,
-        cardKey: 'TEST-CARD-0000-0000',
-        cardType: '测试卡',
-        hwid: 'TEST-HWID',
-        isTrial: false,
-        expireAt: Date.now() + 86400_000,
-        points: 100,
-        version: '1.0.0',
-        ip: req.ip,
-        now: Date.now(),
-        vars: getVars(appId, false),
-      },
-      body.timeout_ms ?? 1000,
-    );
-    return ok(reply, out);
+    const mock = body.mock_ctx ?? {};
+    const isTrial = Boolean(mock.isTrial);
+    const testCtx = {
+      appId,
+      cardKey: isTrial ? '' : (mock.cardKey ?? 'TEST-CARD-0000-0000'),
+      cardType: isTrial ? '免费试用' : (mock.cardType ?? '测试月卡'),
+      hwid: mock.hwid ?? 'TEST-HWID-0001',
+      isTrial,
+      expireAt: Date.now() + 86400_000,
+      points: isTrial ? null : (mock.points === undefined ? 100 : mock.points),
+      version: mock.version ?? (appRow.latest_version || '1.0.0'),
+      ip: req.ip,
+      now: Date.now(),
+      vars: getVars(appId, isTrial),
+    };
+    try {
+      const out = await executeCode(body.code, body.params ?? {}, testCtx, body.timeout_ms ?? 1000, { collectLogs: true });
+      return ok(reply, { result: out.result, ms: out.ms, logs: out.logs ?? [], ctx: testCtx });
+    } catch (err) {
+      if (err instanceof ApiError) {
+        throw new ApiError(err.code, err.message, { ...(err.data ?? {}), ctx: testCtx }, err.httpStatus);
+      }
+      throw err;
+    }
   });
 
   // ---------- 资源文件 ----------

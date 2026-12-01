@@ -21,12 +21,13 @@ import {
   NTooltip,
   type DataTableColumns,
 } from 'naive-ui';
-import { Plus, Play, Upload } from 'lucide-vue-next';
+import { Plus, Upload } from 'lucide-vue-next';
 import { adminApi } from '@/lib/http';
 import { fmtBytes, fmtTime } from '@/lib/format';
 import { useAppStore } from '@/stores/app';
 import { confirmAction, notify } from '@/ui/toast';
 import CopyBtn from '@/components/CopyBtn.vue';
+import CloudFunctionWorkbench, { type CloudFunctionRecord } from '@/components/CloudFunctionWorkbench.vue';
 
 const store = useAppStore();
 const tab = ref<'vars' | 'functions' | 'resources' | 'announcements'>('vars');
@@ -72,19 +73,7 @@ async function delVar(key: string) {
 // 2. 云函数
 const funcs = ref<any[]>([]);
 const fnModal = ref(false);
-const fnForm = reactive({
-  id: 0,
-  name: '',
-  code: 'function main(params, ctx) {\n  return { ok: true, card: ctx.cardKey, params };\n}',
-  enabled: true,
-  timeout_ms: 1000,
-  daily_limit: 0,
-  cost: 0,
-  remark: '',
-});
-const fnTestParams = ref('{"a": 1, "b": 2}');
-const fnTestResult = ref('');
-const fnTesting = ref(false);
+const fnEditing = ref<CloudFunctionRecord | null>(null);
 
 async function loadFuncs() {
   if (!store.activeAppId) return;
@@ -92,65 +81,8 @@ async function loadFuncs() {
 }
 
 function openFn(f?: any) {
-  fnTestResult.value = '';
-  Object.assign(
-    fnForm,
-    f
-      ? {
-          id: f.id,
-          name: f.name,
-          code: f.code || '',
-          enabled: Boolean(f.enabled),
-          timeout_ms: f.timeout_ms,
-          daily_limit: f.daily_limit,
-          cost: f.cost,
-          remark: f.remark,
-        }
-      : {
-          id: 0,
-          name: '',
-          code: 'function main(params, ctx) {\n  return { sum: (Number(params.a) || 0) + (Number(params.b) || 0) };\n}',
-          enabled: true,
-          timeout_ms: 1000,
-          daily_limit: 0,
-          cost: 0,
-          remark: '',
-        },
-  );
+  fnEditing.value = f ? { ...f } : null;
   fnModal.value = true;
-}
-
-async function saveFn() {
-  if (!fnForm.name.trim()) return notify.error('请填写函数名');
-  try {
-    if (fnForm.id) {
-      await adminApi.put(`/functions/${fnForm.id}`, fnForm);
-    } else {
-      await adminApi.post(`/apps/${encodeURIComponent(store.activeAppId)}/functions`, fnForm);
-    }
-    notify.success('云函数已保存');
-    fnModal.value = false;
-    await loadFuncs();
-  } catch (e: any) {
-    notify.error(e.message);
-  }
-}
-
-async function testFn() {
-  fnTesting.value = true;
-  fnTestResult.value = '';
-  try {
-    const parsedParams = fnTestParams.value.trim() ? JSON.parse(fnTestParams.value) : {};
-    const out = await adminApi.post<{ result: unknown; ms: number }>(
-      `/apps/${encodeURIComponent(store.activeAppId)}/functions/test`,
-      { code: fnForm.code, params: parsedParams, timeout_ms: fnForm.timeout_ms },
-    );
-    fnTestResult.value = `执行成功 (${out.ms} ms)\n${JSON.stringify(out.result, null, 2)}`;
-  } catch (e: any) {
-    fnTestResult.value = `执行出错: ${e.message}`;
-  } finally {
-    fnTesting.value = false;
-  }
 }
 
 async function delFn(f: any) {
@@ -489,7 +421,9 @@ const annTypeOptions = [
             <div style="min-width: 0; flex: 1;">
               <div class="flex-row" style="flex-wrap: wrap;">
                 <strong style="font-size: 14px;">{{ a.title }}</strong>
-                <NTag size="small" :bordered="false" :type="a.type === 'warning' ? 'warning' : 'info'">{{ a.type }}</NTag>
+                <NTag size="small" :bordered="false" :type="a.type === 'warning' ? 'warning' : 'info'">
+                  {{ a.type === 'warning' ? '重要警告' : a.type === 'popup' ? '弹窗公告' : '普通通知' }}
+                </NTag>
                 <NTag size="small" :bordered="false" :type="a.enabled ? 'success' : 'default'">{{ a.enabled ? '生效中' : '已关闭' }}</NTag>
               </div>
               <p class="text-secondary" style="margin: 6px 0 0; font-size: 13px; white-space: pre-line;">{{ a.content }}</p>
@@ -537,55 +471,15 @@ const annTypeOptions = [
       </template>
     </NModal>
 
-    <!-- 云函数 Modal（680px） -->
-    <NModal v-model:show="fnModal" preset="card" :title="fnForm.id ? `编辑云函数 · ${fnForm.name}` : '新建云函数'" style="width: 680px;" :mask-closable="false">
-      <NForm label-placement="top">
-        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px;">
-          <NFormItem label="函数名">
-            <NInput v-model:value="fnForm.name" placeholder="add_fn" class="mono" />
-          </NFormItem>
-          <NFormItem label="每次扣点">
-            <NInputNumber v-model:value="fnForm.cost" :min="0" style="width: 100%;" />
-          </NFormItem>
-          <NFormItem label="单卡日限 (0不限)">
-            <NInputNumber v-model:value="fnForm.daily_limit" :min="0" style="width: 100%;" />
-          </NFormItem>
-          <NFormItem label="超时 (ms)">
-            <NInputNumber v-model:value="fnForm.timeout_ms" :min="50" :max="5000" style="width: 100%;" />
-          </NFormItem>
-        </div>
-
-        <NFormItem label="JavaScript 源码（需定义同步函数 function main(params, ctx)）">
-          <NInput v-model:value="fnForm.code" type="textarea" :rows="9" class="mono" :input-props="{ spellcheck: false }" />
-        </NFormItem>
-
-        <div class="flex-between" style="margin-bottom: 14px;">
-          <NInput v-model:value="fnForm.remark" placeholder="函数用途备注" style="max-width: 340px;" />
-          <div class="flex-row">
-            <NSwitch v-model:value="fnForm.enabled" size="small" />
-            <span style="font-size: 13px;">启用此云函数</span>
-          </div>
-        </div>
-
-        <div class="soft-panel flex-col" style="gap: 10px;">
-          <div class="flex-between">
-            <strong style="font-size: 13px;">沙箱在线调试</strong>
-            <NButton size="small" secondary :loading="fnTesting" @click="testFn">
-              <template #icon><NIcon :size="13"><Play /></NIcon></template>
-              试运行
-            </NButton>
-          </div>
-          <NInput v-model:value="fnTestParams" class="mono" placeholder='测试参数 JSON，如 {"a": 1, "b": 2}' />
-          <pre v-if="fnTestResult" class="code-box" style="margin: 0; max-height: 140px; overflow: auto;">{{ fnTestResult }}</pre>
-        </div>
-      </NForm>
-      <template #footer>
-        <div class="flex-row" style="justify-content: flex-end;">
-          <NButton secondary @click="fnModal = false">取消</NButton>
-          <NButton type="primary" @click="saveFn">保存函数</NButton>
-        </div>
-      </template>
-    </NModal>
+    <!-- 宽屏分栏云函数工作台（左编辑+模拟 ctx/console 调试｜右交互式 params/ctx 字典+点击插入+C++ SDK 示例） -->
+    <CloudFunctionWorkbench
+      v-model:show="fnModal"
+      :app-id="store.activeAppId"
+      :latest-version="store.activeApp?.latest_version"
+      :editing="fnEditing"
+      :remote-vars="vars"
+      @saved="loadFuncs"
+    />
 
     <!-- 上传资源 Modal（520px） -->
     <NModal v-model:show="resModal" preset="card" title="上传资源文件" style="width: 520px;">

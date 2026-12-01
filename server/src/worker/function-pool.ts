@@ -24,17 +24,20 @@ export interface WorkerJobInput {
   ctxJson: string;
   timeoutMs: number;
   maxResultBytes: number;
+  collectLogs?: boolean;
 }
 
 export interface WorkerJobOutput {
   resultText: string;
   ms: number;
+  logs?: string[];
 }
 
 interface WorkerResponse {
   id: number;
   ok: boolean;
   resultText?: string;
+  logs?: string[];
   error?: string;
   ms: number;
 }
@@ -65,7 +68,7 @@ function safeThrownMessage(e) {
 }
 
 parentPort.on('message', (job) => {
-  const { id, code, paramsJson, ctxJson, timeoutMs, maxResultBytes } = job;
+  const { id, code, paramsJson, ctxJson, timeoutMs, maxResultBytes, collectLogs } = job;
   const t0 = Date.now();
   try {
     const sandbox = Object.create(null);
@@ -84,9 +87,40 @@ parentPort.on('message', (job) => {
     );
     for (const name of helperNames) sandbox['__h_' + name] = wrap(helpers[name]);
     const ctxExpr = \`Object.freeze(Object.assign(JSON.parse(__ctxJson), { \${helperNames.map((n) => \`\${n}: __h_\${n}\`).join(', ')} }))\`;
+    const consoleBlock = collectLogs
+      ? \`let __logBuf = '', __logCnt = 0;
+const __sep = String.fromCharCode(30);
+const __reSep = new RegExp(__sep, 'g');
+const __slice = Function.prototype.call.bind(String.prototype.slice);
+const __replace = Function.prototype.call.bind(String.prototype.replace);
+function __pushLog(level, args) {
+  if (__logCnt >= 30) return;
+  let line = level === 'log' ? '' : '[' + level + '] ';
+  const n = args.length < 8 ? args.length : 8;
+  for (let i = 0; i < n; i++) {
+    if (i > 0) line += ' ';
+    const v = args[i];
+    if (typeof v === 'string') line += v;
+    else {
+      try { const s = __stringify(v); line += s === undefined ? __S(v) : s; }
+      catch (_) { line += '[Object]'; }
+    }
+  }
+  const clean = __replace(__slice(line, 0, 300), __reSep, ' ');
+  __logBuf = __logCnt === 0 ? clean : (__logBuf + __sep + clean);
+  __logCnt++;
+}
+const console = Object.freeze({
+  log() { __pushLog('log', arguments); },
+  info() { __pushLog('info', arguments); },
+  warn() { __pushLog('warn', arguments); },
+  error() { __pushLog('error', arguments); },
+});\`
+      : \`const __logBuf = '';
+const console = Object.freeze({ log() {}, error() {}, warn() {}, info() {} });\`;
     const source = \`"use strict";
 const __stringify = JSON.stringify, __S = String, __E = Error, __Promise = Promise;
-const console = Object.freeze({ log() {}, error() {}, warn() {}, info() {} });
+\${consoleBlock}
 const __params = JSON.parse(__paramsJson);
 const __ctx = \${ctxExpr};
 \${code}
@@ -96,11 +130,11 @@ const __ctx = \${ctxExpr};
     const r = main(__params, __ctx);
     if (r instanceof __Promise) throw new __E('main 只支持同步返回，不支持 async/Promise');
     const j = __stringify(r === undefined ? null : r);
-    return '1' + (typeof j === 'string' ? j : 'null');
+    return '1' + __logBuf.length + ':' + __logBuf + (typeof j === 'string' ? j : 'null');
   } catch (e) {
     let m = '脚本抛出了异常';
     try { m = __S(e !== null && typeof e === 'object' && e.message !== undefined ? e.message : e); } catch (_) {}
-    return '0' + m;
+    return '0' + __logBuf.length + ':' + __logBuf + m;
   }
 })()\`;
     let value;
@@ -116,16 +150,24 @@ const __ctx = \${ctxExpr};
       parentPort.postMessage({ id, ok: false, error: '云函数没有正常返回', ms: Date.now() - t0 });
       return;
     }
+    const colon = value.indexOf(':', 1);
+    const logLen = colon > 1 ? Number(value.slice(1, colon)) : -1;
+    if (!Number.isInteger(logLen) || logLen < 0 || colon + 1 + logLen > value.length) {
+      parentPort.postMessage({ id, ok: false, error: '云函数没有正常返回', ms: Date.now() - t0 });
+      return;
+    }
+    const logStr = logLen > 0 ? value.slice(colon + 1, colon + 1 + logLen) : '';
+    const logs = collectLogs ? (logStr ? logStr.split(String.fromCharCode(30)) : []) : undefined;
+    const payload = value.slice(colon + 1 + logLen);
     if (value[0] === '0') {
-      parentPort.postMessage({ id, ok: false, error: '云函数执行出错：' + value.slice(1, 201), ms: Date.now() - t0 });
+      parentPort.postMessage({ id, ok: false, error: '云函数执行出错：' + payload.slice(0, 200), logs, ms: Date.now() - t0 });
       return;
     }
-    const text = value.slice(1);
-    if (Buffer.byteLength(text, 'utf8') > maxResultBytes) {
-      parentPort.postMessage({ id, ok: false, error: \`云函数返回值过大（上限 \${maxResultBytes / 1024} KB）\`, ms: Date.now() - t0 });
+    if (Buffer.byteLength(payload, 'utf8') > maxResultBytes) {
+      parentPort.postMessage({ id, ok: false, error: \`云函数返回值过大（上限 \${maxResultBytes / 1024} KB）\`, logs, ms: Date.now() - t0 });
       return;
     }
-    parentPort.postMessage({ id, ok: true, resultText: text, ms: Date.now() - t0 });
+    parentPort.postMessage({ id, ok: true, resultText: payload, logs, ms: Date.now() - t0 });
   } catch (e) {
     parentPort.postMessage({ id, ok: false, error: '云函数执行出错：' + safeThrownMessage(e).slice(0, 200), ms: Date.now() - t0 });
   }
@@ -172,8 +214,17 @@ function spawnSlot(): WorkerSlot {
   worker.on('message', (msg: WorkerResponse) => {
     if (slot.dead || !slot.active || msg.id !== slot.active.id) return;
     finishActive((job) => {
-      if (msg.ok && typeof msg.resultText === 'string') job.resolve({ resultText: msg.resultText, ms: msg.ms });
-      else job.reject(new ApiError(E.FUNC_ERROR, msg.error || '云函数执行出错'));
+      if (msg.ok && typeof msg.resultText === 'string') {
+        job.resolve({ resultText: msg.resultText, ms: msg.ms, logs: msg.logs });
+      } else {
+        job.reject(
+          new ApiError(
+            E.FUNC_ERROR,
+            msg.error || '云函数执行出错',
+            msg.logs ? { logs: msg.logs } : undefined,
+          ),
+        );
+      }
     });
     pump();
   });

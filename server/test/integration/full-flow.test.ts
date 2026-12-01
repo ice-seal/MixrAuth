@@ -404,5 +404,34 @@ describe('MixrAuth 全链路集成测试', () => {
       payload: { code: 'async function main() { return 1; }' },
     });
     assert.equal(asyncTest.statusCode, 400);
+
+    // 在线测试支持 console.log 调试输出与自定义模拟 ctx
+    const dbgTest = await app.inject({
+      method: 'POST',
+      url: '/admin/api/apps/demo/functions/test',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        code: `function main(params, ctx) {
+          console.log('ver=', ctx.version, 'trial=', ctx.isTrial);
+          console.warn('check', params.x);
+          return { sig: ctx.sha256(String(params.x)), ver: ctx.version, trial: ctx.isTrial };
+        }`,
+        params: { x: 42 },
+        mock_ctx: { isTrial: true, version: '2.5.0' },
+      },
+    });
+    assert.equal(dbgTest.statusCode, 200);
+    const dbgBody = dbgTest.json() as {
+      code: number;
+      data: { result: { sig: string; ver: string; trial: boolean }; logs: string[]; ctx: { isTrial: boolean; version: string } };
+    };
+    assert.equal(dbgBody.code, 0);
+    assert.equal(dbgBody.data.result.ver, '2.5.0');
+    assert.equal(dbgBody.data.result.trial, true);
+    assert.equal(dbgBody.data.result.sig.length, 64);
+    assert.equal(dbgBody.data.logs.length, 2);
+    assert.match(dbgBody.data.logs[0]!, /ver= 2\.5\.0/);
+    assert.match(dbgBody.data.logs[1]!, /^\[warn\] check 42$/);
+    assert.equal(dbgBody.data.ctx.isTrial, true);
   });
 });

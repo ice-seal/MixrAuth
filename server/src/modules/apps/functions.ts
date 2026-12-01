@@ -47,7 +47,8 @@ export async function executeCode(
   params: unknown,
   ctx: FunctionContext,
   timeoutMs = 1000,
-): Promise<{ result: unknown; ms: number }> {
+  opts?: { collectLogs?: boolean },
+): Promise<{ result: unknown; ms: number; logs?: string[] }> {
   const paramsJson = JSON.stringify(params ?? {});
   if (Buffer.byteLength(paramsJson, 'utf8') > MAX_PARAMS_BYTES) {
     throw new ApiError(E.BAD_REQUEST, '云函数请求参数过大（上限 64 KB）');
@@ -59,8 +60,9 @@ export async function executeCode(
     ctxJson: JSON.stringify(ctx),
     timeoutMs: safeTimeout,
     maxResultBytes: MAX_RESULT_BYTES,
+    collectLogs: Boolean(opts?.collectLogs),
   });
-  return { result: JSON.parse(out.resultText), ms: out.ms };
+  return { result: JSON.parse(out.resultText), ms: out.ms, logs: out.logs };
 }
 
 export interface CallFunctionSession {
