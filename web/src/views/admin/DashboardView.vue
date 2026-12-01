@@ -113,6 +113,7 @@ const trendOption = computed<EChartsCoreOption>(() => {
     },
     yAxis: {
       type: 'value',
+      min: 0,
       minInterval: 1,
       splitLine: { lineStyle: { color: splitColor, type: 'dashed' } },
       axisLabel: { color: axisColor, fontSize: 11, fontFamily: 'JetBrains Mono Variable, monospace' },
@@ -122,6 +123,7 @@ const trendOption = computed<EChartsCoreOption>(() => {
         name: '登录次数',
         type: 'line',
         smooth: true,
+        smoothMonotone: 'x',
         symbol: 'circle',
         symbolSize: 6,
         showSymbol: false,
@@ -146,6 +148,7 @@ const trendOption = computed<EChartsCoreOption>(() => {
         name: '新增激活',
         type: 'line',
         smooth: true,
+        smoothMonotone: 'x',
         symbol: 'circle',
         symbolSize: 5,
         showSymbol: false,
@@ -182,6 +185,7 @@ const donutOption = computed<EChartsCoreOption>(() => {
     tooltip: {
       show: hasData,
       trigger: 'item',
+      confine: true,
       backgroundColor: isDark ? '#1E1E24' : '#FFFFFF',
       borderColor: isDark ? 'rgba(255,255,255,0.12)' : '#E5ECEF',
       borderWidth: 1,
@@ -191,7 +195,7 @@ const donutOption = computed<EChartsCoreOption>(() => {
     series: [
       {
         type: 'pie',
-        radius: ['66%', '84%'],
+        radius: ['67%', '86%'],
         center: ['50%', '50%'],
         avoidLabelOverlap: false,
         label: { show: false },
@@ -203,7 +207,17 @@ const donutOption = computed<EChartsCoreOption>(() => {
 });
 
 function actionTagType(action: string): NaiveTagType {
-  if (action.includes('ban') || action.includes('risk') || action.includes('report') || action.includes('kick')) return 'error';
+  if (
+    action.includes('fail') ||
+    action.includes('deny') ||
+    action.includes('err') ||
+    action.includes('ban') ||
+    action.includes('risk') ||
+    action.includes('report') ||
+    action.includes('kick')
+  ) {
+    return 'error';
+  }
   if (action.includes('freeze') || action.includes('unbind')) return 'warning';
   if (action.includes('login') || action.includes('activate')) return 'success';
   if (action.includes('create') || action.includes('generate')) return 'info';
@@ -364,7 +378,7 @@ const logColumns: DataTableColumns<AuditRow> = [
             </template>
             <div class="donut-wrap">
               <div class="donut-chart-area">
-                <EChartBox :option="donutOption" height="126px" />
+                <EChartBox :option="donutOption" height="100%" />
                 <div class="donut-center">
                   <div class="donut-total mono">{{ data.totals.cards }}</div>
                   <div class="donut-label">卡密总量</div>
@@ -372,13 +386,13 @@ const logColumns: DataTableColumns<AuditRow> = [
               </div>
               <div class="donut-legend">
                 <div v-for="item in statusLegend" :key="item.label" class="donut-legend-row">
-                  <span class="flex-row" style="gap: 7px;">
+                  <span class="flex-row" style="gap: 8px; min-width: 0;">
                     <span class="legend-dot" :style="{ backgroundColor: item.color }" />
-                    <span class="text-secondary">{{ item.label }}</span>
+                    <span class="text-secondary truncate">{{ item.label }}</span>
                   </span>
-                  <span class="mono">
+                  <span class="mono" style="flex-shrink: 0;">
                     <strong>{{ item.value }}</strong>
-                    <span class="muted" style="margin-left: 4px; font-size: 11px;">({{ item.pct }}%)</span>
+                    <span class="muted" style="margin-left: 5px; font-size: 11.5px;">{{ item.pct }}%</span>
                   </span>
                 </div>
               </div>
@@ -455,15 +469,18 @@ const logColumns: DataTableColumns<AuditRow> = [
 <style scoped>
 .donut-wrap {
   flex: 1;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 6px;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 164px minmax(0, 1fr);
+  align-items: center;
+  gap: 18px;
 }
 
 .donut-chart-area {
   position: relative;
-  height: 126px;
+  width: 164px;
+  height: 164px;
+  justify-self: center;
 }
 
 .dash-bottom-row {
@@ -472,6 +489,17 @@ const logColumns: DataTableColumns<AuditRow> = [
   display: grid;
   grid-template-columns: 14fr 10fr;
   gap: 14px;
+}
+
+@media (max-width: 1320px) {
+  .donut-wrap {
+    grid-template-columns: 144px minmax(0, 1fr);
+    gap: 12px;
+  }
+  .donut-chart-area {
+    width: 144px;
+    height: 144px;
+  }
 }
 
 @media (max-width: 1024px) {
@@ -491,7 +519,7 @@ const logColumns: DataTableColumns<AuditRow> = [
 }
 
 .donut-total {
-  font-size: 20px;
+  font-size: 22px;
   font-weight: 600;
   color: var(--yq-ink);
   line-height: 1.1;
@@ -500,25 +528,27 @@ const logColumns: DataTableColumns<AuditRow> = [
 .donut-label {
   font-size: 11.5px;
   color: var(--yq-ink-3);
-  margin-top: 2px;
+  margin-top: 4px;
 }
 
 .donut-legend {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  font-size: 12.5px;
+  gap: 11px;
+  font-size: 13px;
+  min-width: 0;
 }
 
 .donut-legend-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
 }
 
 .legend-dot {
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   flex-shrink: 0;
 }
