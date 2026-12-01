@@ -5,8 +5,6 @@ import {
   NTabs,
   NTab,
   NTree,
-  NBreadcrumb,
-  NBreadcrumbItem,
   NButton,
   NIcon,
   NDataTable,
@@ -73,8 +71,8 @@ interface AgentItem {
 type TreeKey = 'root' | number;
 
 const store = useAppStore();
-const detailTab = ref<'cards' | 'children' | 'ledger'>('cards');
-const rootTab = ref<'children' | 'cards' | 'ledger'>('children');
+const detailTab = ref<'cards' | 'ledger'>('cards');
+const rootTab = ref<'cards' | 'ledger'>('cards');
 const detailTabsRef = ref<TabsInst | null>(null);
 const rootTabsRef = ref<TabsInst | null>(null);
 const agentCardsPanelRef = ref<InstanceType<typeof AgentCardsPanel> | null>(null);
@@ -112,24 +110,9 @@ const selectedAgent = computed<AgentItem | null>(() =>
   typeof selectedKey.value === 'number' ? agentMap.value.get(selectedKey.value) ?? null : null,
 );
 
-const directChildren = computed<AgentItem[]>(() => {
-  const cur = selectedAgent.value;
-  if (!cur) return rootAgents.value;
-  return agents.value.filter((a) => a.parent_id === cur.id);
-});
-
-const ancestorChain = computed<AgentItem[]>(() => {
-  const cur = selectedAgent.value;
-  if (!cur) return [];
-  const chain: AgentItem[] = [];
-  const seen = new Set<number>();
-  let p: AgentItem | undefined = cur;
-  while (p && !seen.has(p.id)) {
-    seen.add(p.id);
-    chain.unshift(p);
-    p = p.parent_id ? agentMap.value.get(p.parent_id) : undefined;
-  }
-  return chain;
+const parentAgent = computed<AgentItem | null>(() => {
+  const pid = selectedAgent.value?.parent_id;
+  return pid ? agentMap.value.get(pid) ?? null : null;
 });
 
 const treeData = computed<TreeOption[]>(() => {
@@ -183,7 +166,6 @@ function selectNode(key: TreeKey) {
   if (typeof key === 'number') {
     const ag = agentMap.value.get(key);
     if (ag) {
-      // 确保所有祖先节点展开；若停在直属下级页且切到无下级的三级代理，自动切到卡密与销量
       const next = new Set(expandedKeys.value);
       next.add('root');
       let pid = ag.parent_id;
@@ -192,9 +174,6 @@ function selectNode(key: TreeKey) {
         pid = agentMap.value.get(pid)!.parent_id;
       }
       expandedKeys.value = [...next];
-      if (detailTab.value === 'children' && ag.level >= 3 && ag.sub_agent_count === 0) {
-        detailTab.value = 'cards';
-      }
     }
   }
 }
@@ -260,13 +239,14 @@ function renderTreePrefix({ option }: { option: TreeOption }) {
 
 function renderTreeLabel({ option }: { option: TreeOption }) {
   if (option.isRoot) {
-    return h('span', { style: 'font-weight: 600;' }, '总平台（全部代理）');
+    return h('span', { style: 'font-weight: 600;' }, '全部代理');
   }
   const ag = option.agent as AgentItem | undefined;
   if (!ag) return String(option.label ?? '');
+  const showNick = Boolean(ag.nickname && ag.nickname !== ag.username);
   return h('span', { class: 'agent-node-label' }, [
     h('span', { class: 'agent-node-name' }, ag.username),
-    ag.nickname ? h('span', { class: 'agent-node-nick muted' }, ag.nickname) : null,
+    showNick ? h('span', { class: 'agent-node-nick muted' }, ag.nickname) : null,
   ]);
 }
 
@@ -362,7 +342,7 @@ const parentOptions = computed(() => [
   ...agents.value
     .filter((a) => a.level < 3 && a.status === 'enabled')
     .map((a) => ({
-      label: `${'　'.repeat(Math.max(0, a.level - 1))}${a.level > 1 ? '└ ' : ''}${a.username}${a.nickname ? ` (${a.nickname})` : ''} · L${a.level}`,
+      label: `${'　'.repeat(Math.max(0, a.level - 1))}${a.level > 1 ? '└ ' : ''}${a.username}${a.nickname && a.nickname !== a.username ? ` (${a.nickname})` : ''} · L${a.level}`,
       value: a.id,
     })),
 ]);
@@ -373,7 +353,7 @@ const selectedParent = computed(() =>
 
 const modalCardTypes = computed(() => {
   const p = selectedParent.value;
-  if (!editingId.value && p) {
+  if (p) {
     const allowed = new Map<number, number>(p.perms.map((x) => [x.card_type_id, x.effective_price]));
     return allCardTypes.value
       .filter((ct) => allowed.has(ct.id))
@@ -384,7 +364,7 @@ const modalCardTypes = computed(() => {
 
 const modalCapsEntries = computed(() => {
   const p = selectedParent.value;
-  if (!editingId.value && p) {
+  if (p) {
     const allowed = new Set(p.caps);
     return Object.entries(AGENT_CAP_LABELS).filter(([k]) => allowed.has(k));
   }
@@ -571,121 +551,6 @@ function levelLabel(level: number): string {
   return `${level}级代理`;
 }
 
-// 右侧「直属下级 / 全部一级」纯平铺表（全列左对齐）
-const subAgentColumns = computed<DataTableColumns<AgentItem>>(() => [
-  {
-    title: '代理账号',
-    key: 'username',
-    width: 190,
-    ellipsis: { tooltip: true },
-    render: (ag) =>
-      h('div', { style: 'line-height: 1.4;' }, [
-        h('div', { style: 'font-weight: 500;' }, [
-          ag.username,
-          ag.nickname ? h('span', { class: 'muted', style: 'margin-left: 6px; font-weight: 400; font-size: 12px;' }, `(${ag.nickname})`) : null,
-        ]),
-        h('div', { class: 'muted', style: 'font-size: 11.5px;' }, ag.note || fmtTime(ag.created_at)),
-      ]),
-  },
-  {
-    title: '下级数',
-    key: 'sub_agent_count',
-    width: 84,
-    render: (ag) => h('span', { class: 'mono text-secondary', style: 'font-size: 12.5px;' }, `${ag.sub_agent_count} 人`),
-  },
-  {
-    title: '可用余额',
-    key: 'balance',
-    width: 114,
-    render: (ag) => h('span', { class: 'mono text-success', style: 'font-weight: 600;' }, fmtYuan(ag.balance)),
-  },
-  {
-    title: '授权卡种',
-    key: 'perms',
-    width: 86,
-    render: (ag) => h('span', { class: 'mono text-secondary', style: 'font-size: 12.5px;' }, `${ag.perms.length} 种`),
-  },
-  {
-    title: '累计制卡',
-    key: 'card_count',
-    width: 86,
-    render: (ag) => h('span', { class: 'mono text-secondary', style: 'font-size: 12.5px;' }, `${ag.card_count} 张`),
-  },
-  {
-    title: '状态',
-    key: 'status',
-    width: 76,
-    render: (ag) =>
-      h(NTag, { size: 'small', bordered: false, type: ag.status === 'enabled' ? 'success' : 'error' }, () =>
-        ag.status === 'enabled' ? '正常' : '冻结',
-      ),
-  },
-  {
-    title: '操作',
-    key: 'actions',
-    width: 162,
-    fixed: 'right',
-    render: (ag) =>
-      h('div', { style: 'display: inline-flex; gap: 10px; white-space: nowrap;' }, [
-        h(
-          NButton,
-          {
-            text: true,
-            size: 'small',
-            type: 'primary',
-            onClick: (e: MouseEvent) => {
-              e.stopPropagation();
-              selectNode(ag.id);
-            },
-          },
-          () => '查看',
-        ),
-        ...(store.canWrite
-          ? [
-              h(
-                NButton,
-                {
-                  text: true,
-                  size: 'small',
-                  type: 'primary',
-                  onClick: (e: MouseEvent) => {
-                    e.stopPropagation();
-                    openBalance(ag);
-                  },
-                },
-                () => '充扣',
-              ),
-              h(
-                NButton,
-                {
-                  text: true,
-                  size: 'small',
-                  onClick: (e: MouseEvent) => {
-                    e.stopPropagation();
-                    openEdit(ag);
-                  },
-                },
-                () => '编辑',
-              ),
-              h(
-                NButton,
-                {
-                  text: true,
-                  size: 'small',
-                  type: 'error',
-                  onClick: (e: MouseEvent) => {
-                    e.stopPropagation();
-                    removeAgent(ag);
-                  },
-                },
-                () => '删除',
-              ),
-            ]
-          : []),
-      ]),
-  },
-]);
-
 const LEDGER_REASON_TAG: Record<string, { label: string; type: 'success' | 'error' | 'info' | 'warning' | 'default' }> = {
   recharge: { label: '充值', type: 'success' },
   deduct: { label: '扣款', type: 'error' },
@@ -759,11 +624,6 @@ const ledgerColumns = computed<DataTableColumns<any>>(() => [
     render: (l) => l.note || LEDGER_REASON_TAG[l.reason]?.label || l.reason || '—',
   },
 ]);
-
-const subRowProps = (row: AgentItem) => ({
-  style: 'cursor: pointer;',
-  onClick: () => selectNode(row.id),
-});
 </script>
 
 <template>
@@ -771,7 +631,7 @@ const subRowProps = (row: AgentItem) => ({
     <div class="page-head">
       <div>
         <h1 class="page-head-title">代理分销</h1>
-        <p class="page-head-sub">多级代理树、防价格倒挂校验、1:1 余额划转与代理独立工作台</p>
+        <p class="page-head-sub">多级代理管理、定价授权、制卡销量与余额流水</p>
       </div>
       <div class="toolbar-group" style="gap: 8px;">
         <NButton secondary @click="noticeDrawerOpen = true">
@@ -859,31 +719,31 @@ const subRowProps = (row: AgentItem) => ({
         </div>
       </NCard>
 
-      <!-- 右侧：选中具体代理的详情与下级工作台 -->
+      <!-- 右侧：选中具体代理的紧凑资料条 + 卡密与销量 / 余额流水 -->
       <div v-if="selectedAgent" class="agent-detail-col">
         <NCard bordered size="small" class="agent-profile-card">
           <div class="agent-profile-head">
-            <div style="min-width: 0;">
-              <NBreadcrumb style="margin-bottom: 4px;">
-                <NBreadcrumbItem @click="selectNode('root')">总平台</NBreadcrumbItem>
-                <NBreadcrumbItem
-                  v-for="anc in ancestorChain"
-                  :key="anc.id"
-                  @click="selectNode(anc.id)"
-                >
-                  {{ anc.username }}
-                </NBreadcrumbItem>
-              </NBreadcrumb>
-              <div class="flex-row" style="gap: 8px; flex-wrap: wrap;">
-                <span style="font-size: 17px; font-weight: 600;">{{ selectedAgent.username }}</span>
-                <span v-if="selectedAgent.nickname" class="muted" style="font-size: 13px;">({{ selectedAgent.nickname }})</span>
-                <NTag size="small" :bordered="false" :type="selectedAgent.status === 'enabled' ? 'success' : 'error'">
-                  {{ selectedAgent.status === 'enabled' ? '正常' : '已冻结' }}
-                </NTag>
-                <NTag size="small" :bordered="false" type="info" class="mono">
-                  {{ levelLabel(selectedAgent.level) }} · L{{ selectedAgent.level }}
-                </NTag>
-              </div>
+            <div class="flex-row" style="gap: 8px; flex-wrap: wrap; min-width: 0;">
+              <span style="font-size: 16.5px; font-weight: 600;">{{ selectedAgent.username }}</span>
+              <span
+                v-if="selectedAgent.nickname && selectedAgent.nickname !== selectedAgent.username"
+                class="muted"
+                style="font-size: 13px;"
+              >
+                ({{ selectedAgent.nickname }})
+              </span>
+              <NTag size="small" :bordered="false" :type="selectedAgent.status === 'enabled' ? 'success' : 'error'">
+                {{ selectedAgent.status === 'enabled' ? '正常' : '已冻结' }}
+              </NTag>
+              <NTag size="small" :bordered="false" type="info">
+                {{ levelLabel(selectedAgent.level) }}
+              </NTag>
+              <span v-if="parentAgent" class="muted" style="font-size: 12px; display: inline-flex; align-items: center; gap: 3px;">
+                上级：
+                <NButton text size="tiny" type="primary" @click="selectNode(parentAgent.id)">
+                  {{ parentAgent.username }}
+                </NButton>
+              </span>
             </div>
 
             <div v-if="store.canWrite" class="toolbar-group" style="flex-shrink: 0;">
@@ -919,31 +779,44 @@ const subRowProps = (row: AgentItem) => ({
             </div>
           </div>
 
-          <!-- 4 列核心指标条 -->
-          <div class="agent-spec-bar">
-            <div class="agent-spec-item agent-spec-clickable" @click="detailTab = 'ledger'">
-              <div class="agent-spec-label">可用余额（查流水）</div>
-              <div class="agent-spec-val mono text-success">{{ fmtYuan(selectedAgent.balance) }}</div>
+          <!-- 紧凑核心信息条 -->
+          <div class="agent-profile-summary">
+            <div class="agent-summary-metrics">
+              <div class="agent-summary-item">
+                <span class="agent-summary-label">可用余额</span>
+                <span class="agent-summary-val mono text-success">{{ fmtYuan(selectedAgent.balance) }}</span>
+              </div>
+              <span class="agent-summary-sep" />
+              <div class="agent-summary-item">
+                <span class="agent-summary-label">授权卡种</span>
+                <span class="agent-summary-val mono">{{ selectedAgent.perms.length }} 种</span>
+                <NButton
+                  v-if="store.canWrite"
+                  text
+                  size="tiny"
+                  type="primary"
+                  style="margin-left: 2px; font-size: 12px;"
+                  @click="openEdit(selectedAgent)"
+                >
+                  调价
+                </NButton>
+              </div>
+              <template v-if="selectedAgent.level < 3">
+                <span class="agent-summary-sep" />
+                <div class="agent-summary-item">
+                  <span class="agent-summary-label">下级名额</span>
+                  <span class="agent-summary-val mono">{{ selectedAgent.sub_agent_count }} / {{ selectedAgent.max_sub_agents }}</span>
+                </div>
+              </template>
             </div>
-            <div class="agent-spec-item agent-spec-clickable" @click="detailTab = 'children'">
-              <div class="agent-spec-label">直属下级 / 上限</div>
-              <div class="agent-spec-val mono">{{ selectedAgent.sub_agent_count }} / {{ selectedAgent.max_sub_agents }}</div>
-            </div>
-            <div
-              class="agent-spec-item"
-              :class="{ 'agent-spec-clickable': store.canWrite }"
-              @click="store.canWrite && openEdit(selectedAgent)"
-            >
-              <div class="agent-spec-label">授权卡种{{ store.canWrite ? '（点此调价）' : '' }}</div>
-              <div class="agent-spec-val mono">{{ selectedAgent.perms.length }} 种</div>
-            </div>
-            <div class="agent-spec-item agent-spec-clickable" @click="detailTab = 'cards'">
-              <div class="agent-spec-label">累计制卡（查卡密）</div>
-              <div class="agent-spec-val mono text-primary">{{ selectedAgent.card_count }} 张</div>
+
+            <div class="muted mono" style="font-size: 11.5px;">
+              创建于 {{ fmtTime(selectedAgent.created_at) }}
+              <template v-if="selectedAgent.note"> · {{ selectedAgent.note }}</template>
             </div>
           </div>
 
-          <!-- 权限与备注元信息 -->
+          <!-- 能力权限 -->
           <div class="agent-meta-row">
             <div class="flex-row" style="gap: 6px; flex-wrap: wrap;">
               <span class="muted" style="font-size: 12px;">权限：</span>
@@ -952,19 +825,14 @@ const subRowProps = (row: AgentItem) => ({
               </NTag>
               <span v-if="selectedAgent.caps.length === 0" class="muted" style="font-size: 12px;">仅基础制卡</span>
             </div>
-            <div class="muted mono" style="font-size: 11.5px;">
-              创建于 {{ fmtTime(selectedAgent.created_at) }}
-              <template v-if="selectedAgent.note"> · {{ selectedAgent.note }}</template>
-            </div>
           </div>
         </NCard>
 
-        <!-- 下方单层 Tab 卡片：卡密与销量 + 直属下级 + 余额流水 -->
+        <!-- 下方单层 Tab 卡片：卡密与销量 + 余额流水 -->
         <NCard bordered class="table-card-fill">
           <div class="agent-subcard-bar">
             <NTabs ref="detailTabsRef" v-model:value="detailTab" type="line" size="small" style="flex: 1;">
               <NTab name="cards">卡密与销量 ({{ selectedAgent.card_count }})</NTab>
-              <NTab name="children">直属下级 ({{ directChildren.length }})</NTab>
               <NTab name="ledger">余额流水 ({{ ledgerTotal }})</NTab>
             </NTabs>
             <div v-if="detailTab === 'cards'" class="toolbar-group" style="gap: 6px; flex-shrink: 0;">
@@ -977,28 +845,6 @@ const subRowProps = (row: AgentItem) => ({
                 导出 TXT
               </NButton>
             </div>
-            <NButton
-              v-else-if="detailTab === 'children' && store.canWrite && selectedAgent.level < 3"
-              size="tiny"
-              type="primary"
-              secondary
-              style="flex-shrink: 0;"
-              @click="openCreate(selectedAgent)"
-            >
-              <template #icon><NIcon :size="12"><Plus /></NIcon></template>
-              新增下级
-            </NButton>
-            <NButton
-              v-else-if="detailTab === 'ledger' && store.canWrite"
-              size="tiny"
-              type="primary"
-              secondary
-              style="flex-shrink: 0;"
-              @click="openBalance(selectedAgent)"
-            >
-              <template #icon><NIcon :size="12"><Wallet /></NIcon></template>
-              充扣余额
-            </NButton>
           </div>
 
           <AgentCardsPanel
@@ -1011,30 +857,6 @@ const subRowProps = (row: AgentItem) => ({
             @cards-changed="loadAgents(selectedAgent.id)"
           />
 
-          <template v-else-if="detailTab === 'children'">
-            <NDataTable
-              v-if="directChildren.length > 0"
-              :columns="subAgentColumns"
-              :data="directChildren"
-              :row-key="(r: AgentItem) => r.id"
-              :row-props="subRowProps"
-              :bordered="false"
-              :scroll-x="800"
-              flex-height
-            />
-            <div v-else class="agent-empty-center">
-              <NEmpty
-                :description="selectedAgent.level >= 3 ? '当前为三级代理，已达系统最大层级深度' : '暂无直属下级代理'"
-              >
-                <template v-if="store.canWrite && selectedAgent.level < 3" #extra>
-                  <NButton size="small" type="primary" secondary @click="openCreate(selectedAgent)">
-                    为 {{ selectedAgent.username }} 新增下级
-                  </NButton>
-                </template>
-              </NEmpty>
-            </div>
-          </template>
-
           <template v-else>
             <NDataTable
               :columns="ledgerColumns"
@@ -1046,10 +868,9 @@ const subRowProps = (row: AgentItem) => ({
               flex-height
               remote
             />
-            <div class="table-card-footer" style="min-height: 40px; padding: 6px 14px;">
-              <span class="muted" style="font-size: 12px;">共 {{ ledgerTotal }} 条流水（仅 {{ selectedAgent.username }}）</span>
+            <div v-if="ledgerTotal > 20" class="table-card-footer" style="min-height: 40px; padding: 6px 14px;">
+              <span class="muted" style="font-size: 12px;">共 {{ ledgerTotal }} 条流水</span>
               <NPagination
-                v-if="ledgerTotal > 20"
                 :page="ledgerPage"
                 :page-size="20"
                 :item-count="ledgerTotal"
@@ -1061,26 +882,14 @@ const subRowProps = (row: AgentItem) => ({
         </NCard>
       </div>
 
-      <!-- 右侧：选中虚拟根「总平台（全部代理）」时展示直属一级代理 + 全部卡密与销量 + 全平台余额流水 -->
+      <!-- 右侧：选中虚拟根「全部代理」时展示全部卡密与销量 + 全平台余额流水 -->
       <NCard v-else bordered class="table-card-fill">
         <div class="agent-subcard-bar">
           <NTabs ref="rootTabsRef" v-model:value="rootTab" type="line" size="small" style="flex: 1;">
-            <NTab name="children">直属一级代理 ({{ rootAgents.length }})</NTab>
             <NTab name="cards">全部卡密与销量 ({{ totalAgentCards }})</NTab>
             <NTab name="ledger">余额流水 ({{ ledgerTotal }})</NTab>
           </NTabs>
-          <NButton
-            v-if="rootTab === 'children' && store.canWrite"
-            size="tiny"
-            type="primary"
-            secondary
-            style="flex-shrink: 0;"
-            @click="openCreate(null)"
-          >
-            <template #icon><NIcon :size="12"><Plus /></NIcon></template>
-            新增一级代理
-          </NButton>
-          <div v-else-if="rootTab === 'cards'" class="toolbar-group" style="gap: 6px; flex-shrink: 0;">
+          <div v-if="rootTab === 'cards'" class="toolbar-group" style="gap: 6px; flex-shrink: 0;">
             <NButton size="tiny" secondary @click="rootCardsPanelRef?.exportCards('csv')">
               <template #icon><NIcon :size="12"><Download /></NIcon></template>
               导出 CSV
@@ -1092,23 +901,8 @@ const subRowProps = (row: AgentItem) => ({
           </div>
         </div>
 
-        <template v-if="rootTab === 'children'">
-          <NDataTable
-            :columns="subAgentColumns"
-            :data="rootAgents"
-            :row-key="(r: AgentItem) => r.id"
-            :row-props="subRowProps"
-            :bordered="false"
-            :scroll-x="800"
-            flex-height
-          />
-          <div class="table-card-footer">
-            <span class="muted" style="font-size: 12.5px;">点击任意行或左侧代理节点即可进入工作台，查看该代理的卡密与销量、下级及余额流水</span>
-          </div>
-        </template>
-
         <AgentCardsPanel
-          v-else-if="rootTab === 'cards'"
+          v-if="rootTab === 'cards'"
           ref="rootCardsPanelRef"
           @select-agent="selectNode"
           @cards-changed="loadAgents()"
@@ -1125,10 +919,9 @@ const subRowProps = (row: AgentItem) => ({
             flex-height
             remote
           />
-          <div class="table-card-footer" style="min-height: 40px; padding: 6px 14px;">
+          <div v-if="ledgerTotal > 20" class="table-card-footer" style="min-height: 40px; padding: 6px 14px;">
             <span class="muted" style="font-size: 12px;">共 {{ ledgerTotal }} 条全平台代理流水</span>
             <NPagination
-              v-if="ledgerTotal > 20"
               :page="ledgerPage"
               :page-size="20"
               :item-count="ledgerTotal"
@@ -1191,11 +984,11 @@ const subRowProps = (row: AgentItem) => ({
         <div>
           <div style="font-size: 13px; font-weight: 500; margin-bottom: 8px;">
             授权卡种与拿货价（元）
-            <span v-if="!editingId && selectedParent" class="muted" style="font-weight: 400; font-size: 12px; margin-left: 6px;">
+            <span v-if="selectedParent" class="muted" style="font-weight: 400; font-size: 12px; margin-left: 6px;">
               不能低于上级「{{ selectedParent.username }}」的拿货价
             </span>
           </div>
-          <div class="soft-panel" style="max-height: 200px; overflow-y: auto; padding: 8px 12px;">
+          <div class="soft-panel" style="max-height: 220px; overflow-y: auto; padding: 8px 12px;">
             <div
               v-for="ct in modalCardTypes"
               :key="ct.id"
@@ -1203,9 +996,9 @@ const subRowProps = (row: AgentItem) => ({
               style="padding: 6px 0; border-bottom: 1px solid var(--yq-divider);"
             >
               <NCheckbox v-model:checked="agForm.permMap[ct.id]!.enabled">
-                <NTag size="small" :bordered="false" class="mono" style="margin-right: 6px;">{{ ct.app_id }}</NTag>
+                <NTag v-if="store.apps.length > 1" size="small" :bordered="false" class="mono" style="margin-right: 6px;">{{ ct.app_id }}</NTag>
                 <span>{{ ct.name }}</span>
-                <span v-if="!editingId && selectedParent" class="mono muted" style="margin-left: 6px; font-size: 11.5px;">
+                <span v-if="selectedParent" class="mono muted" style="margin-left: 6px; font-size: 11.5px;">
                   (底价 ¥{{ ct.min_yuan.toFixed(2) }})
                 </span>
               </NCheckbox>
@@ -1303,7 +1096,7 @@ const subRowProps = (row: AgentItem) => ({
 <style scoped>
 .agent-org-grid {
   display: grid;
-  grid-template-columns: 300px minmax(0, 1fr);
+  grid-template-columns: 280px minmax(0, 1fr);
   gap: 14px;
   flex: 1;
   min-height: 0;
@@ -1368,34 +1161,54 @@ const subRowProps = (row: AgentItem) => ({
 
 .agent-profile-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
 }
 
-.agent-spec-bar {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
-  margin-top: 12px;
-  padding: 10px 12px;
+.agent-profile-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding: 8px 12px;
   background-color: var(--yq-surface-soft);
   border: 1px solid var(--yq-divider);
   border-radius: 6px;
 }
 
-.agent-spec-label {
-  font-size: 11.5px;
-  color: var(--yq-ink-3);
-  margin-bottom: 2px;
+.agent-summary-metrics {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
 }
 
-.agent-spec-val {
-  font-size: 16px;
+.agent-summary-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.agent-summary-label {
+  font-size: 12px;
+  color: var(--yq-ink-3);
+}
+
+.agent-summary-val {
+  font-size: 14.5px;
   font-weight: 600;
   color: var(--yq-ink);
   line-height: 1.3;
+}
+
+.agent-summary-sep {
+  width: 1px;
+  height: 12px;
+  background-color: var(--yq-border);
 }
 
 .agent-meta-row {
@@ -1404,9 +1217,7 @@ const subRowProps = (row: AgentItem) => ({
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px solid var(--yq-divider);
+  margin-top: 8px;
 }
 
 .agent-subcard-bar {
@@ -1426,25 +1237,5 @@ const subRowProps = (row: AgentItem) => ({
 .agent-subcard-bar :deep(.n-tabs-nav-scroll-wrapper),
 .agent-subcard-bar :deep(.n-tabs-nav--line-type .n-tabs-nav-scroll-content) {
   border-bottom: none !important;
-}
-
-.agent-spec-clickable {
-  cursor: pointer;
-  border-radius: 4px;
-  padding: 2px 6px;
-  margin: -2px -6px;
-  transition: background-color 0.15s;
-}
-
-.agent-spec-clickable:hover {
-  background-color: var(--yq-primary-wash);
-}
-
-.agent-empty-center {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 32px 16px;
 }
 </style>

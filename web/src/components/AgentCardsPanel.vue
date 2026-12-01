@@ -90,7 +90,9 @@ const appOptions = computed(() => [
   ...store.apps.map((a) => ({ label: a.name || a.app_id, value: a.app_id })),
 ]);
 
+const showAppCol = computed(() => store.apps.length > 1);
 const showOwnerCol = computed(() => !props.agentId || (scope.value === 'subtree' && Boolean(props.hasSub)));
+const tableScrollX = computed(() => 672 + (showAppCol.value ? 78 : 0) + (showOwnerCol.value ? 86 : 0));
 
 const multiAppInChips = computed(() => {
   const set = new Set(stats.value.by_card_type.map((x) => x.app_id));
@@ -244,7 +246,7 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '卡密凭证',
     key: 'card_key',
-    width: 196,
+    minWidth: 196,
     render: (c) =>
       h('div', { style: 'display:flex;flex-direction:column;gap:2px;' }, [
         h('div', { style: 'display:flex;align-items:center;gap:4px;white-space:nowrap;' }, [
@@ -261,16 +263,20 @@ const columns = computed<DataTableColumns<any>>(() => [
         h('span', { class: 'mono muted', style: 'font-size:11px;' }, fmtTime(c.created_at)),
       ]),
   },
-  {
-    title: '所属应用',
-    key: 'app_id',
-    width: 78,
-    render: (c) => h(NTag, { size: 'small', bordered: false, class: 'mono' }, () => c.app_id),
-  },
+  ...(showAppCol.value
+    ? [
+        {
+          title: '所属应用',
+          key: 'app_id',
+          width: 78,
+          render: (c: any) => h(NTag, { size: 'small', bordered: false, class: 'mono' }, () => c.app_id),
+        },
+      ]
+    : []),
   {
     title: '卡种',
     key: 'card_type',
-    width: 76,
+    minWidth: 76,
     ellipsis: { tooltip: true },
   },
   {
@@ -481,12 +487,12 @@ defineExpose({
     <div class="acp-stats-strip">
       <div class="acp-stats-metrics">
         <div class="acp-stat-item">
-          <span class="acp-stat-label">筛选销量</span>
+          <span class="acp-stat-label">制卡数</span>
           <span class="acp-stat-val mono">{{ stats.total_cards }} 张</span>
         </div>
         <span class="acp-stat-sep" />
         <div class="acp-stat-item">
-          <span class="acp-stat-label">拿货总额</span>
+          <span class="acp-stat-label">拿货额</span>
           <span class="acp-stat-val mono text-primary">{{ fmtYuan(stats.total_amount) }}</span>
         </div>
         <span class="acp-stat-sep" />
@@ -541,18 +547,17 @@ defineExpose({
       :loading="loading"
       :row-key="(r: any) => r.id"
       :bordered="false"
-      :scroll-x="showOwnerCol ? 836 : 750"
+      :scroll-x="tableScrollX"
       flex-height
       remote
     />
 
-    <!-- 底部分页条 -->
-    <div class="table-card-footer" style="min-height: 40px; padding: 6px 14px;">
+    <!-- 底部分页条（仅超出一页时展示，避免重复占据空间） -->
+    <div v-if="total > 20" class="table-card-footer" style="min-height: 40px; padding: 6px 14px;">
       <span class="muted" style="font-size: 12px;">
         共 {{ total }} 张卡密{{ scopeFooterHint }}
       </span>
       <NPagination
-        v-if="total > 20"
         :page="page"
         :page-size="20"
         :item-count="total"
