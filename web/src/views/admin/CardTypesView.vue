@@ -7,6 +7,9 @@ import {
   NDataTable,
   NTag,
   NModal,
+  NDrawer,
+  NDrawerContent,
+  NPagination,
   NForm,
   NFormItem,
   NInput,
@@ -16,11 +19,12 @@ import {
   NTooltip,
   type DataTableColumns,
 } from 'naive-ui';
-import { Plus } from 'lucide-vue-next';
+import { Plus, Search, RotateCcw } from 'lucide-vue-next';
 import { adminApi } from '@/lib/http';
-import { fmtDuration, fmtYuan } from '@/lib/format';
+import { fmtDuration, fmtTime, fmtYuan } from '@/lib/format';
 import { useAppStore } from '@/stores/app';
 import { notify } from '@/ui/toast';
+import CopyBtn from '@/components/CopyBtn.vue';
 
 const store = useAppStore();
 const list = ref<any[]>([]);
@@ -146,6 +150,176 @@ async function remove(ct: any) {
   }
 }
 
+// 单机限用记录与重置抽屉
+interface HwidUseItem {
+  hwid: string;
+  period_used: number;
+  total_used: number;
+  last_card_key: string;
+  last_used_at: number;
+  reached_limit: boolean;
+  next_available_at: number | null;
+}
+
+const usesOpen = ref(false);
+const usesCt = ref<any | null>(null);
+const usesLoading = ref(false);
+const usesList = ref<HwidUseItem[]>([]);
+const usesTotal = ref(0);
+const usesPage = ref(1);
+const usesQuery = ref('');
+const resettingHwid = ref<string | null>(null);
+
+async function loadHwidUses() {
+  if (!usesCt.value) return;
+  usesLoading.value = true;
+  try {
+    const qs = new URLSearchParams({
+      page: String(usesPage.value),
+      pageSize: '20',
+    });
+    if (usesQuery.value.trim()) qs.set('q', usesQuery.value.trim());
+    const res = await adminApi.get<{
+      card_type: any;
+      total: number;
+      items: HwidUseItem[];
+    }>(`/card-types/${usesCt.value.id}/hwid-uses?${qs}`);
+    usesCt.value = { ...usesCt.value, ...res.card_type };
+    usesTotal.value = res.total;
+    usesList.value = res.items;
+  } catch (e: any) {
+    notify.error(e.message);
+  } finally {
+    usesLoading.value = false;
+  }
+}
+
+function openHwidUses(ct: any) {
+  usesCt.value = ct;
+  usesPage.value = 1;
+  usesQuery.value = '';
+  usesOpen.value = true;
+  loadHwidUses();
+}
+
+async function resetHwidUse(hwid?: string) {
+  if (!usesCt.value) return;
+  resettingHwid.value = hwid ?? '__ALL__';
+  try {
+    const res = await adminApi.post<{ deleted: number }>(
+      `/card-types/${usesCt.value.id}/hwid-uses/reset`,
+      hwid ? { hwid } : {},
+    );
+    notify.success(
+      hwid
+        ? `已重置设备 ${hwid} 的限用记录（清除 ${res.deleted} 条）`
+        : `已清空该卡种全部机器限用记录（清除 ${res.deleted} 条）`,
+    );
+    await loadHwidUses();
+  } catch (e: any) {
+    notify.error(e.message);
+  } finally {
+    resettingHwid.value = null;
+  }
+}
+
+const usesRuleText = computed(() => {
+  const ct = usesCt.value;
+  if (!ct || !ct.hwid_use_limit) return '未限用（仍记录历史）';
+  return ct.hwid_use_period_days > 0
+    ? `每 ${ct.hwid_use_period_days} 天限 ${ct.hwid_use_limit} 次`
+    : `终身限 ${ct.hwid_use_limit} 次`;
+});
+
+const usesColumns = computed<DataTableColumns<HwidUseItem>>(() => {
+  const ct = usesCt.value;
+  const limit = Number(ct?.hwid_use_limit ?? 0);
+  const periodDays = Number(ct?.hwid_use_period_days ?? 0);
+  return [
+    {
+      title: '机器码 (HWID)',
+      key: 'hwid',
+      width: 200,
+      ellipsis: { tooltip: true },
+      render: (row) =>
+        h('div', { class: 'flex-row', style: 'gap: 4px; min-width: 0;' }, [
+          h('span', { class: 'mono', style: 'font-size: 12.5px; overflow: hidden; text-overflow: ellipsis;' }, row.hwid),
+          h(CopyBtn, { text: row.hwid, label: '已复制机器码' }),
+        ]),
+    },
+    {
+      title: '周期已用',
+      key: 'period_used',
+      width: 138,
+      render: (row) => {
+        if (limit > 0) {
+          return h(
+            NTag,
+            { size: 'small', bordered: false, type: row.reached_limit ? 'error' : 'default', class: 'mono' },
+            () => (row.reached_limit ? `${row.period_used} / ${limit} 已上限` : `${row.period_used} / ${limit} 次`),
+          );
+        }
+        return h('span', { class: 'mono text-secondary', style: 'font-size: 12.5px;' }, `累计 ${row.total_used} 次`);
+      },
+    },
+    {
+      title: '最近卡密',
+      key: 'last_card_key',
+      width: 170,
+      ellipsis: { tooltip: true },
+      render: (row) => h('span', { class: 'mono text-secondary', style: 'font-size: 12px;' }, row.last_card_key || '—'),
+    },
+    {
+      title: '最近使用 / 周期解锁',
+      key: 'last_used_at',
+      width: 170,
+      render: (row) =>
+        h('div', { style: 'line-height: 1.45;' }, [
+          h('div', { class: 'mono', style: 'font-size: 12px;' }, fmtTime(row.last_used_at)),
+          row.reached_limit
+            ? h(
+                'div',
+                { class: 'mono muted', style: 'font-size: 11px;' },
+                row.next_available_at
+                  ? `解锁: ${fmtTime(row.next_available_at).slice(5)}`
+                  : periodDays === 0
+                    ? '终身累计 · 需手动重置'
+                    : '',
+              )
+            : null,
+        ]),
+    },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 88,
+      fixed: 'right',
+      align: 'right',
+      render: (row) =>
+        store.canWrite
+          ? h(
+              NPopconfirm,
+              { onPositiveClick: () => resetHwidUse(row.hwid) },
+              {
+                trigger: () =>
+                  h(
+                    NButton,
+                    {
+                      text: true,
+                      size: 'small',
+                      type: 'warning',
+                      loading: resettingHwid.value === row.hwid,
+                    },
+                    () => '重置限用',
+                  ),
+                default: () => `确认清空设备「${row.hwid}」在「${ct?.name ?? ''}」下的限用记录？`,
+              },
+            )
+          : h('span', { class: 'muted' }, '只读'),
+    },
+  ];
+});
+
 const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '卡种名称',
@@ -222,23 +396,26 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '操作',
     key: 'actions',
-    width: 120,
+    width: 184,
     fixed: 'right',
     align: 'right',
     render: (ct) =>
-      store.canWrite
-        ? h('div', { style: 'display:inline-flex;gap:12px;' }, [
-            h(NButton, { text: true, size: 'small', type: 'primary', onClick: () => openEdit(ct) }, () => '编辑'),
-            h(
-              NPopconfirm,
-              { onPositiveClick: () => remove(ct) },
-              {
-                trigger: () => h(NButton, { text: true, size: 'small', type: 'error' }, () => '删除'),
-                default: () => `确认删除卡种「${ct.name}」？（不影响历史卡密）`,
-              },
-            ),
-          ])
-        : h('span', { class: 'muted' }, '只读'),
+      h('div', { style: 'display:inline-flex;gap:12px;' }, [
+        h(NButton, { text: true, size: 'small', type: 'primary', onClick: () => openHwidUses(ct) }, () => '限用记录'),
+        ...(store.canWrite
+          ? [
+              h(NButton, { text: true, size: 'small', type: 'primary', onClick: () => openEdit(ct) }, () => '编辑'),
+              h(
+                NPopconfirm,
+                { onPositiveClick: () => remove(ct) },
+                {
+                  trigger: () => h(NButton, { text: true, size: 'small', type: 'error' }, () => '删除'),
+                  default: () => `确认删除卡种「${ct.name}」？（不影响历史卡密）`,
+                },
+              ),
+            ]
+          : []),
+      ]),
   },
 ]);
 </script>
@@ -268,7 +445,7 @@ const columns = computed<DataTableColumns<any>>(() => [
         :loading="loading"
         :row-key="(r: any) => r.id"
         :bordered="false"
-        :scroll-x="1095"
+        :scroll-x="1160"
         flex-height
       />
     </NCard>
@@ -344,5 +521,67 @@ const columns = computed<DataTableColumns<any>>(() => [
         </div>
       </template>
     </NModal>
+
+    <NDrawer v-model:show="usesOpen" :width="800" style="max-width: 96vw;">
+      <NDrawerContent v-if="usesCt" closable body-content-style="display:flex;flex-direction:column;gap:12px;height:100%;">
+        <template #header>
+          <div class="flex-row" style="gap: 8px; flex-wrap: wrap;">
+            <span>单机限用记录 · {{ usesCt.name }}</span>
+            <NTag size="small" :bordered="false" :type="usesCt.hwid_use_limit > 0 ? 'warning' : 'default'">
+              {{ usesRuleText }}
+            </NTag>
+          </div>
+        </template>
+
+        <div class="flex-between" style="gap: 10px; flex-wrap: wrap;">
+          <div class="toolbar-group" style="flex: 1; min-width: 240px;">
+            <NInput
+              v-model:value="usesQuery"
+              placeholder="搜索机器码 HWID 或卡密"
+              clearable
+              style="max-width: 280px;"
+              @keyup.enter="() => { usesPage = 1; loadHwidUses(); }"
+              @clear="() => { usesPage = 1; loadHwidUses(); }"
+            >
+              <template #prefix><NIcon :size="14"><Search /></NIcon></template>
+            </NInput>
+            <NButton secondary @click="() => { usesPage = 1; loadHwidUses(); }">查询</NButton>
+          </div>
+          <NPopconfirm v-if="store.canWrite && usesTotal > 0" @positive-click="() => resetHwidUse()">
+            <template #trigger>
+              <NButton type="warning" secondary size="small" :loading="resettingHwid === '__ALL__'">
+                <template #icon><NIcon :size="13"><RotateCcw /></NIcon></template>
+                重置全部机器
+              </NButton>
+            </template>
+            确认清空「{{ usesCt.name }}」下全部 {{ usesTotal }} 台机器的限用记录？（不影响已激活卡密）
+          </NPopconfirm>
+        </div>
+
+        <div style="flex: 1; min-height: 0;">
+          <NDataTable
+            :columns="usesColumns"
+            :data="usesList"
+            :loading="usesLoading"
+            :row-key="(r: HwidUseItem) => r.hwid"
+            :bordered="false"
+            :scroll-x="740"
+            flex-height
+            style="height: 100%;"
+          />
+        </div>
+
+        <div v-if="usesTotal > 0" class="flex-between">
+          <span class="muted" style="font-size: 12px;">共 {{ usesTotal }} 台机器记录 · 重置不会影响已激活卡密的正常使用</span>
+          <NPagination
+            v-if="usesTotal > 20"
+            v-model:page="usesPage"
+            :page-count="Math.ceil(usesTotal / 20)"
+            size="small"
+            @update:page="loadHwidUses"
+          />
+        </div>
+      </NDrawerContent>
+    </NDrawer>
   </div>
 </template>

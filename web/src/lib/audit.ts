@@ -42,6 +42,7 @@ const ACTION_LABELS: Record<string, string> = {
   card_type_create: '创建卡种',
   card_type_update: '更新卡种',
   card_type_delete: '删除卡种',
+  card_type_hwid_reset: '重置卡种限用',
 
   // 应用与云端配置
   app_create: '创建应用',
@@ -172,6 +173,7 @@ const DETAIL_FIELD_LABELS: Record<string, string> = {
   imported: '导入数量',
   affected: '影响条数',
   bound: '已绑设备数',
+  card_type_id: '卡种 ID',
   card_type: '卡种名称',
   used: '周期内已用次数',
   limit: '周期限用上限',
@@ -322,7 +324,7 @@ export function auditDetailSummary(raw: unknown, action = ''): string {
     return parts.join(' · ');
   }
 
-  // 2. 卡种单机周期限用拦截
+  // 2. 卡种单机周期限用拦截 / 重置
   if (action === 'card_type_limit') {
     const parts: string[] = [];
     const ctName = d.card_type ? `「${d.card_type}」` : '该卡种';
@@ -334,6 +336,15 @@ export function auditDetailSummary(raw: unknown, action = ''): string {
     }
     if (d.hwid) parts.push(`设备: ${d.hwid}`);
     return parts.join(' · ');
+  }
+
+  if (action === 'card_type_hwid_reset') {
+    const parts: string[] = [];
+    if (d.card_type) parts.push(`卡种「${d.card_type}」`);
+    if (d.hwid === 'ALL') parts.push('清空全部设备');
+    else if (d.hwid) parts.push(`设备: ${d.hwid}`);
+    if (d.affected !== undefined) parts.push(`清除 ${d.affected} 条`);
+    return parts.join(' · ') || '重置卡种限用';
   }
 
   // 3. 登录失败：把数字错误码直接翻成中文原因

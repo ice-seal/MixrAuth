@@ -526,7 +526,55 @@ describe('MixrAuth 全链路集成测试', () => {
     assert.equal(l4Denied.code, E.CARD_TYPE_LIMIT);
     assert.match(l4Denied.msg, /累计最多使用 1 次/);
 
-    // 8. 重复调用 migrate() 保持幂等
+    // 8. 后台查询该卡种的机器限用记录并单独重置设备 A（不影响设备 B）
+    const usesBefore = await app.inject({
+      method: 'GET',
+      url: `/admin/api/card-types/${ct.id}/hwid-uses?q=${encodeURIComponent(hwidA)}`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(usesBefore.statusCode, 200, usesBefore.body);
+    assert.equal(usesBefore.json().data.total, 1);
+    assert.equal(usesBefore.json().data.items[0].hwid, hwidA);
+    assert.equal(usesBefore.json().data.items[0].reached_limit, true);
+
+    const resetOne = await app.inject({
+      method: 'POST',
+      url: `/admin/api/card-types/${ct.id}/hwid-uses/reset`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { hwid: hwidA },
+    });
+    assert.equal(resetOne.statusCode, 200, resetOne.body);
+    assert.ok(resetOne.json().data.deleted >= 1);
+
+    // 重置后设备 A 立即可以激活此前被拒的 k4，且设备 B 的记录仍在
+    const l4Ok = await v2Call('/api/v1/login', 'demo', demoPub, { card_key: k4, hwid: hwidA, version: '1.0.0' });
+    assert.equal(l4Ok.code, E.OK);
+
+    const usesAfterOne = await app.inject({
+      method: 'GET',
+      url: `/admin/api/card-types/${ct.id}/hwid-uses`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(usesAfterOne.json().data.total, 2); // hwidA (k4) + hwidB (k2)
+
+    // 9. 重置全部机器记录
+    const resetAll = await app.inject({
+      method: 'POST',
+      url: `/admin/api/card-types/${ct.id}/hwid-uses/reset`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {},
+    });
+    assert.equal(resetAll.statusCode, 200, resetAll.body);
+    assert.equal(resetAll.json().data.deleted, 2);
+
+    const usesAfterAll = await app.inject({
+      method: 'GET',
+      url: `/admin/api/card-types/${ct.id}/hwid-uses`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(usesAfterAll.json().data.total, 0);
+
+    // 10. 重复调用 migrate() 保持幂等
     migrate();
   });
 });

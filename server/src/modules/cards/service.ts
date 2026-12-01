@@ -200,6 +200,146 @@ export function deleteCardType(id: number, op: Operator, ip?: string): void {
   addLog('card_type_delete', { appId: cur.app_id, ip, detail: { id, name: cur.name }, operator: op });
 }
 
+export interface CardTypeHwidUseSummary {
+  hwid: string;
+  period_used: number;
+  total_used: number;
+  last_card_key: string;
+  last_used_at: number;
+  reached_limit: boolean;
+  next_available_at: number | null;
+}
+
+export function listCardTypeHwidUses(
+  cardTypeId: number,
+  q: string | undefined,
+  page: number,
+  pageSize: number,
+): {
+  card_type: Pick<CardTypeRow, 'id' | 'app_id' | 'name' | 'hwid_use_limit' | 'hwid_use_period_days'>;
+  total: number;
+  items: CardTypeHwidUseSummary[];
+} {
+  const ct = getCardType(cardTypeId);
+  if (!ct) throw new ApiError(E.BAD_REQUEST, '卡种不存在', undefined, 404);
+
+  const now = Date.now();
+  const hasPeriod = ct.hwid_use_period_days > 0;
+  const periodMs = ct.hwid_use_period_days * 86400_000;
+  const cutoff = hasPeriod ? now - periodMs : 0;
+
+  const where: string[] = ['u.card_type_id = ?'];
+  const params: (string | number)[] = [cardTypeId];
+  if (q?.trim()) {
+    const like = likeArg(q.trim());
+    where.push(
+      `u.hwid IN (SELECT DISTINCT hwid FROM card_type_hwid_uses WHERE card_type_id = ? AND (hwid LIKE ? ESCAPE '\\' OR card_key LIKE ? ESCAPE '\\'))`,
+    );
+    params.push(cardTypeId, like, like);
+  }
+  const sqlWhere = where.join(' AND ');
+
+  const total = count(`SELECT COUNT(DISTINCT u.hwid) AS c FROM card_type_hwid_uses u WHERE ${sqlWhere}`, ...params);
+
+  const periodExpr = hasPeriod ? 'SUM(CASE WHEN u.used_at >= ? THEN 1 ELSE 0 END)' : 'COUNT(*)';
+  const selectParams: (string | number)[] = hasPeriod ? [cutoff, ...params] : [...params];
+
+  const rows = all<{
+    hwid: string;
+    period_used: number;
+    total_used: number;
+    last_used_at: number;
+    last_card_key: string;
+  }>(
+    `SELECT
+       u.hwid,
+       ${periodExpr} AS period_used,
+       COUNT(*) AS total_used,
+       MAX(u.used_at) AS last_used_at,
+       (SELECT u2.card_key
+          FROM card_type_hwid_uses u2
+         WHERE u2.card_type_id = u.card_type_id AND u2.hwid = u.hwid
+         ORDER BY u2.used_at DESC, u2.id DESC
+         LIMIT 1) AS last_card_key
+     FROM card_type_hwid_uses u
+     WHERE ${sqlWhere}
+     GROUP BY u.hwid
+     ORDER BY period_used DESC, last_used_at DESC
+     LIMIT ? OFFSET ?`,
+    ...selectParams,
+    pageSize,
+    (page - 1) * pageSize,
+  );
+
+  const items: CardTypeHwidUseSummary[] = rows.map((r) => {
+    const periodUsed = Number(r.period_used ?? 0);
+    const totalUsed = Number(r.total_used ?? 0);
+    const reachedLimit = ct.hwid_use_limit > 0 && periodUsed >= ct.hwid_use_limit;
+    let nextAvailableAt: number | null = null;
+    if (reachedLimit && hasPeriod) {
+      const nth = one<{ used_at: number }>(
+        `SELECT used_at FROM card_type_hwid_uses
+         WHERE card_type_id = ? AND hwid = ? AND used_at >= ?
+         ORDER BY used_at DESC, id DESC
+         LIMIT 1 OFFSET ?`,
+        cardTypeId,
+        r.hwid,
+        cutoff,
+        ct.hwid_use_limit - 1,
+      );
+      if (nth) nextAvailableAt = Number(nth.used_at) + periodMs;
+    }
+    return {
+      hwid: r.hwid,
+      period_used: periodUsed,
+      total_used: totalUsed,
+      last_card_key: r.last_card_key ?? '',
+      last_used_at: Number(r.last_used_at),
+      reached_limit: reachedLimit,
+      next_available_at: nextAvailableAt,
+    };
+  });
+
+  return {
+    card_type: {
+      id: ct.id,
+      app_id: ct.app_id,
+      name: ct.name,
+      hwid_use_limit: ct.hwid_use_limit,
+      hwid_use_period_days: ct.hwid_use_period_days,
+    },
+    total,
+    items,
+  };
+}
+
+export function resetCardTypeHwidUses(
+  cardTypeId: number,
+  hwid: string | undefined,
+  op: Operator,
+  ip?: string,
+): { deleted: number } {
+  const ct = getCardType(cardTypeId);
+  if (!ct) throw new ApiError(E.BAD_REQUEST, '卡种不存在', undefined, 404);
+  const cleanHwid = hwid?.trim();
+  const r = cleanHwid
+    ? run('DELETE FROM card_type_hwid_uses WHERE card_type_id = ? AND hwid = ?', cardTypeId, cleanHwid)
+    : run('DELETE FROM card_type_hwid_uses WHERE card_type_id = ?', cardTypeId);
+  const deleted = Number(r.changes);
+  addLog('card_type_hwid_reset', {
+    appId: ct.app_id,
+    ip,
+    detail: {
+      card_type_id: ct.id,
+      card_type: ct.name,
+      hwid: cleanHwid || 'ALL',
+      affected: deleted,
+    },
+    operator: op,
+  });
+  return { deleted };
+}
+
 // ---------- 卡密生成 / 导入 / 查询 / 批处理 ----------
 
 export interface GenerateCardsInput {
@@ -635,6 +775,7 @@ function checkCardTypeHwidLimit(appId: string, card: CardRow, hwid: string, ip: 
       detail: {
         code: E.CARD_TYPE_LIMIT,
         hwid,
+        card_type_id: ct.id,
         card_type: ct.name,
         limit: ct.hwid_use_limit,
         period_days: ct.hwid_use_period_days,

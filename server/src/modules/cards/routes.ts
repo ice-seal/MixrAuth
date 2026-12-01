@@ -18,8 +18,10 @@ import {
   getCardDetail,
   importCards,
   listCards,
+  listCardTypeHwidUses,
   listCardTypes,
   listTrials,
+  resetCardTypeHwidUses,
   resetTrial,
   setCardDataEntry,
   updateCardType,
@@ -113,6 +115,20 @@ export function registerCardRoutes(app: FastifyInstance): void {
     const id = idParam((req.params as { id: string }).id, '卡种 ID');
     deleteCardType(id, opOf(req), req.ip);
     return ok(reply, { deleted: true });
+  });
+
+  app.get('/admin/api/card-types/:id/hwid-uses', { preHandler: requireAdmin() }, async (req, reply) => {
+    const id = idParam((req.params as { id: string }).id, '卡种 ID');
+    const q = (req.query ?? {}) as Record<string, string | undefined>;
+    const p = paging(q);
+    return ok(reply, listCardTypeHwidUses(id, q.q, p.page, p.pageSize));
+  });
+
+  app.post('/admin/api/card-types/:id/hwid-uses/reset', { preHandler: requireAdmin(writeRoles) }, async (req, reply) => {
+    const id = idParam((req.params as { id: string }).id, '卡种 ID');
+    const body = (req.body ?? {}) as { hwid?: unknown };
+    const hwid = typeof body.hwid === 'string' ? body.hwid : undefined;
+    return ok(reply, resetCardTypeHwidUses(id, hwid, opOf(req), req.ip));
   });
 
   // ---------- 卡密 ----------

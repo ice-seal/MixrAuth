@@ -10,8 +10,9 @@ import {
   NIcon,
   NAlert,
   NCollapseTransition,
+  NPopconfirm,
 } from 'naive-ui';
-import { Plus, Code2 } from 'lucide-vue-next';
+import { Plus, Code2, RotateCcw } from 'lucide-vue-next';
 import { adminApi } from '@/lib/http';
 import { fmtTime } from '@/lib/format';
 import {
@@ -49,6 +50,7 @@ const emit = defineEmits<{
 const store = useAppStore();
 const showRawJson = ref(false);
 const addingHash = ref(false);
+const resettingLimit = ref(false);
 
 const parsedDetail = computed(() => parseAuditDetail(props.row?.detail));
 const entries = computed(() => (props.row ? auditDetailEntries(props.row.detail) : []));
@@ -78,6 +80,19 @@ const missingBinaryHash = computed(() => {
   return !h || h === '(empty)';
 });
 
+/** 如果是「卡种限用拦截」且携带 card_type_id 与 hwid，支持一键重置该设备的该卡种限用记录 */
+const cardTypeLimitTarget = computed(() => {
+  if (!props.row || props.row.action !== 'card_type_limit') return null;
+  const ctId = Number(parsedDetail.value?.card_type_id);
+  const hwid = String(parsedDetail.value?.hwid ?? '').trim();
+  if (!Number.isInteger(ctId) || ctId <= 0 || !hwid) return null;
+  return {
+    cardTypeId: ctId,
+    cardTypeName: String(parsedDetail.value?.card_type ?? `卡种 #${ctId}`),
+    hwid,
+  };
+});
+
 const operatorDisplay = computed(() => {
   if (!props.row) return '—';
   if (props.row.operator_name) return props.row.operator_name;
@@ -101,6 +116,26 @@ async function quickAddWhitelist() {
     notify.error(e.message);
   } finally {
     addingHash.value = false;
+  }
+}
+
+async function quickResetCardTypeLimit() {
+  const t = cardTypeLimitTarget.value;
+  if (!t) return;
+  resettingLimit.value = true;
+  try {
+    const res = await adminApi.post<{ deleted: number }>(`/card-types/${t.cardTypeId}/hwid-uses/reset`, {
+      hwid: t.hwid,
+    });
+    notify.success(
+      res.deleted > 0
+        ? `已重置该设备在「${t.cardTypeName}」下的限用记录（清除 ${res.deleted} 条）`
+        : `该设备在「${t.cardTypeName}」下已无占用的限用记录`,
+    );
+  } catch (e: any) {
+    notify.error(e.message);
+  } finally {
+    resettingLimit.value = false;
   }
 }
 </script>
@@ -147,6 +182,23 @@ async function quickAddWhitelist() {
             </NButton>
           </div>
           <div class="mono" style="font-size: 11.5px; word-break: break-all;">{{ reportedBinaryHash }}</div>
+        </NAlert>
+
+        <!-- 卡种限用拦截快捷重置 -->
+        <NAlert v-else-if="cardTypeLimitTarget" type="warning" :show-icon="false">
+          <div class="flex-between" style="gap: 8px; margin-bottom: 4px;">
+            <strong style="font-size: 13px;">该设备触发了「{{ cardTypeLimitTarget.cardTypeName }}」单机限用</strong>
+            <NPopconfirm v-if="store.canWrite" @positive-click="quickResetCardTypeLimit">
+              <template #trigger>
+                <NButton size="tiny" type="warning" :loading="resettingLimit">
+                  <template #icon><NIcon :size="12"><RotateCcw /></NIcon></template>
+                  重置该机限用
+                </NButton>
+              </template>
+              确认清空设备「{{ cardTypeLimitTarget.hwid }}」在「{{ cardTypeLimitTarget.cardTypeName }}」下的使用计数？重置后该机可立即重新使用该卡种。
+            </NPopconfirm>
+          </div>
+          <div class="mono" style="font-size: 11.5px; word-break: break-all;">设备码：{{ cardTypeLimitTarget.hwid }}</div>
         </NAlert>
 
         <!-- 基本信息 -->
