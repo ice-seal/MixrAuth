@@ -423,6 +423,45 @@ describe('MixrAuth 全链路集成测试', () => {
     assert.match(agentCardsCsv.body, /agent2/);
     assert.match(agentCardsCsv.body, /35\.00/);
     assert.match(agentCardsCsv.body, new RegExp(makeRes.json().data.cards[0]));
+
+    // 按激活口径 vs 按制卡口径：10 天前制卡、今日激活的卡密，在今日「按制卡」为 0、今日「按激活」为 1
+    const agentCardKey = makeRes.json().data.cards[0] as string;
+    const tenDaysAgo = Date.now() - 10 * 86400_000;
+    db.prepare('UPDATE cards SET created_at = ? WHERE card_key = ?').run(tenDaysAgo, agentCardKey);
+
+    const actBefore = await app.inject({
+      method: 'GET',
+      url: `/admin/api/cards?owner_agent_id=${ag1Id}&include_sub=1&time_field=activated&with_stats=1`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(actBefore.statusCode, 200);
+    assert.equal(actBefore.json().data.total, 0);
+
+    const actLogin = await v2Call('/api/v1/login', 'demo', demoPub, {
+      card_key: agentCardKey,
+      hwid: 'HWID-AGENT-SALE-1',
+      version: '1.0.0',
+    });
+    assert.equal(actLogin.code, E.OK);
+
+    const todayCreated = await app.inject({
+      method: 'GET',
+      url: `/admin/api/cards?owner_agent_id=${ag1Id}&include_sub=1&time_field=created&start_at=${todayStart.getTime()}&with_stats=1`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(todayCreated.statusCode, 200);
+    assert.equal(todayCreated.json().data.total, 0);
+
+    const todayActivated = await app.inject({
+      method: 'GET',
+      url: `/admin/api/cards?owner_agent_id=${ag1Id}&include_sub=1&time_field=activated&start_at=${todayStart.getTime()}&with_stats=1`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(todayActivated.statusCode, 200);
+    assert.equal(todayActivated.json().data.total, 1);
+    assert.equal(todayActivated.json().data.stats.total_cards, 1);
+    assert.equal(todayActivated.json().data.stats.valid_cards, 1);
+    assert.equal(todayActivated.json().data.stats.total_amount, 3500);
   });
 
   it('8. 云函数沙箱安全：失败自动退点 & 拒绝 async Promise', async () => {

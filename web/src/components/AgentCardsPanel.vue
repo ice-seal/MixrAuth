@@ -34,6 +34,7 @@ interface CardTypeSalesRow {
 interface CardSalesStats {
   total_cards: number;
   active_cards: number;
+  valid_cards: number;
   unused_cards: number;
   activation_rate: number;
   total_amount: number;
@@ -41,6 +42,7 @@ interface CardSalesStats {
 }
 
 type TimePreset = 'all' | 'today' | '7d' | '30d' | 'month' | 'custom';
+type TimeField = 'created' | 'activated';
 
 const props = defineProps<{
   agentId?: number;
@@ -62,6 +64,7 @@ const page = ref(1);
 const stats = ref<CardSalesStats>({
   total_cards: 0,
   active_cards: 0,
+  valid_cards: 0,
   unused_cards: 0,
   activation_rate: 0,
   total_amount: 0,
@@ -69,6 +72,7 @@ const stats = ref<CardSalesStats>({
 });
 
 const scope = ref<'mine' | 'subtree'>('mine');
+const timeField = ref<TimeField>('created');
 const timePreset = ref<TimePreset>('all');
 const customRange = ref<[number, number] | null>(null);
 const selectedAppId = ref('');
@@ -76,14 +80,24 @@ const selectedCardType = ref('');
 const status = ref('');
 const query = ref('');
 
-const statusOptions = [
-  { label: '全部状态', value: '' },
-  { label: '使用中', value: 'active' },
-  { label: '未使用', value: 'unused' },
-  { label: '已冻结', value: 'frozen' },
-  { label: '已封禁', value: 'banned' },
-  { label: '已到期', value: 'expired' },
-];
+const statusOptions = computed(() =>
+  timeField.value === 'activated'
+    ? [
+        { label: '全部状态', value: '' },
+        { label: '使用中', value: 'active' },
+        { label: '已冻结', value: 'frozen' },
+        { label: '已封禁', value: 'banned' },
+        { label: '已到期', value: 'expired' },
+      ]
+    : [
+        { label: '全部状态', value: '' },
+        { label: '使用中', value: 'active' },
+        { label: '未使用', value: 'unused' },
+        { label: '已冻结', value: 'frozen' },
+        { label: '已封禁', value: 'banned' },
+        { label: '已到期', value: 'expired' },
+      ],
+);
 
 const appOptions = computed(() => [
   { label: '全部应用', value: '' },
@@ -105,6 +119,7 @@ const allTypesTotalCards = computed(() =>
 
 const hasActiveFilters = computed(
   () =>
+    timeField.value !== 'created' ||
     timePreset.value !== 'all' ||
     Boolean(selectedAppId.value) ||
     Boolean(selectedCardType.value) ||
@@ -149,6 +164,7 @@ function buildQueryParams(forExport = false): URLSearchParams {
     qs.set('agents_only', '1');
   }
   const { start_at, end_at } = resolveTimeBounds();
+  qs.set('time_field', timeField.value);
   if (start_at !== undefined) qs.set('start_at', String(start_at));
   if (end_at !== undefined) qs.set('end_at', String(end_at));
   if (selectedAppId.value) qs.set('app_id', selectedAppId.value);
@@ -186,6 +202,14 @@ function reloadFromFirstPage() {
   loadCards();
 }
 
+function setTimeField(val: TimeField) {
+  timeField.value = val;
+  if (val === 'activated' && status.value === 'unused') {
+    status.value = '';
+  }
+  reloadFromFirstPage();
+}
+
 function selectPreset(val: TimePreset) {
   timePreset.value = val;
   if (val !== 'custom') customRange.value = null;
@@ -211,6 +235,7 @@ function toggleCardTypeChip(cardType: string, appId?: string) {
 }
 
 function resetFilters() {
+  timeField.value = 'created';
   timePreset.value = 'all';
   customRange.value = null;
   selectedAppId.value = '';
@@ -260,7 +285,13 @@ const columns = computed<DataTableColumns<any>>(() => [
           ),
           h(CopyBtn, { text: c.card_key, label: '已复制卡密', tooltip: '复制卡密' }),
         ]),
-        h('span', { class: 'mono muted', style: 'font-size:11px;' }, fmtTime(c.created_at)),
+        h(
+          'span',
+          { class: 'mono muted', style: 'font-size:11px;' },
+          timeField.value === 'activated'
+            ? `激活 ${fmtTime(c.activated_at)}`
+            : `制卡 ${fmtTime(c.created_at)}`,
+        ),
       ]),
   },
   ...(showAppCol.value
@@ -388,11 +419,7 @@ watch(
   () => props.agentId,
   () => {
     scope.value = 'mine';
-    timePreset.value = 'all';
-    customRange.value = null;
-    selectedAppId.value = '';
     selectedCardType.value = '';
-    status.value = '';
     query.value = '';
     page.value = 1;
     loadCards();
@@ -425,6 +452,15 @@ defineExpose({
         </NRadioGroup>
 
         <NRadioGroup
+          :value="timeField"
+          size="small"
+          @update:value="(v: TimeField) => setTimeField(v)"
+        >
+          <NRadioButton value="created">按制卡</NRadioButton>
+          <NRadioButton value="activated">按激活</NRadioButton>
+        </NRadioGroup>
+
+        <NRadioGroup
           :value="timePreset === 'custom' ? '' : timePreset"
           size="small"
           @update:value="(v: TimePreset) => selectPreset(v)"
@@ -441,7 +477,7 @@ defineExpose({
           type="daterange"
           size="small"
           clearable
-          style="width: 222px;"
+          style="width: 214px;"
           @update:value="onCustomRangeChange"
         />
       </div>
@@ -485,7 +521,7 @@ defineExpose({
 
     <!-- 同条件实时销量汇总条 + 可点击卡种筛选标签 -->
     <div class="acp-stats-strip">
-      <div class="acp-stats-metrics">
+      <div v-if="timeField === 'created'" class="acp-stats-metrics">
         <div class="acp-stat-item">
           <span class="acp-stat-label">制卡数</span>
           <span class="acp-stat-val mono">{{ stats.total_cards }} 张</span>
@@ -507,6 +543,28 @@ defineExpose({
         <div class="acp-stat-item">
           <span class="acp-stat-label">未使用</span>
           <span class="acp-stat-val mono text-secondary">{{ stats.unused_cards }} 张</span>
+        </div>
+      </div>
+
+      <div v-else class="acp-stats-metrics">
+        <div class="acp-stat-item">
+          <span class="acp-stat-label">激活销量</span>
+          <span class="acp-stat-val mono">{{ stats.total_cards }} 张</span>
+        </div>
+        <span class="acp-stat-sep" />
+        <div class="acp-stat-item">
+          <span class="acp-stat-label">对应拿货额</span>
+          <span class="acp-stat-val mono text-primary">{{ fmtYuan(stats.total_amount) }}</span>
+        </div>
+        <span class="acp-stat-sep" />
+        <div class="acp-stat-item">
+          <span class="acp-stat-label">使用中</span>
+          <span class="acp-stat-val mono text-success">{{ stats.valid_cards }} 张</span>
+        </div>
+        <span class="acp-stat-sep" />
+        <div class="acp-stat-item">
+          <span class="acp-stat-label">已失效/停用</span>
+          <span class="acp-stat-val mono text-secondary">{{ Math.max(0, stats.total_cards - stats.valid_cards) }} 张</span>
         </div>
       </div>
 

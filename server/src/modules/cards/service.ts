@@ -478,6 +478,7 @@ export function importCards(
 export interface CardSalesStats {
   total_cards: number;
   active_cards: number;
+  valid_cards: number;
   unused_cards: number;
   activation_rate: number;
   total_amount: number;
@@ -499,6 +500,7 @@ export interface ListCardsFilter {
   q?: string;
   owner_agent_ids?: number[];
   agents_only?: boolean;
+  time_field?: 'created' | 'activated';
   start_at?: number;
   end_at?: number;
   with_stats?: boolean;
@@ -509,6 +511,7 @@ export interface ListCardsFilter {
 const EMPTY_CARD_STATS: CardSalesStats = {
   total_cards: 0,
   active_cards: 0,
+  valid_cards: 0,
   unused_cards: 0,
   activation_rate: 0,
   total_amount: 0,
@@ -551,11 +554,16 @@ export function listCards(f: ListCardsFilter): {
   } else if (f.agents_only) {
     pushCond('c.owner_agent_id IS NOT NULL');
   }
+  const isActivatedMode = f.time_field === 'activated';
+  const timeCol = isActivatedMode ? 'c.activated_at' : 'c.created_at';
+  if (isActivatedMode) {
+    pushCond('c.activated_at IS NOT NULL');
+  }
   if (f.start_at !== undefined) {
-    pushCond('c.created_at >= ?', f.start_at);
+    pushCond(`${timeCol} >= ?`, f.start_at);
   }
   if (f.end_at !== undefined) {
-    pushCond('c.created_at <= ?', f.end_at);
+    pushCond(`${timeCol} <= ?`, f.end_at);
   }
   if (f.q?.trim()) {
     const like = likeArg(f.q.trim());
@@ -588,6 +596,7 @@ export function listCards(f: ListCardsFilter): {
   }
 
   const sqlWhere = where.join(' AND ');
+  const orderBy = isActivatedMode ? 'c.activated_at DESC, c.id DESC' : 'c.id DESC';
   const total = count(`SELECT COUNT(*) AS c FROM cards c JOIN apps a ON a.app_id = c.app_id WHERE ${sqlWhere}`, ...params);
   const offset = (f.page - 1) * f.pageSize;
   const rows = all<CardRow & { app_frozen_at: number | null; owner_name: string | null }>(
@@ -596,7 +605,7 @@ export function listCards(f: ListCardsFilter): {
      JOIN apps a ON a.app_id = c.app_id
      LEFT JOIN agents ag ON ag.id = c.owner_agent_id
      WHERE ${sqlWhere}
-     ORDER BY c.id DESC
+     ORDER BY ${orderBy}
      LIMIT ? OFFSET ?`,
     ...params,
     f.pageSize,
@@ -608,21 +617,25 @@ export function listCards(f: ListCardsFilter): {
     const sumRow = one<{
       total_cards: number;
       active_cards: number;
+      valid_cards: number;
       unused_cards: number;
       total_amount: number;
     }>(
       `SELECT
          COUNT(*) AS total_cards,
          COALESCE(SUM(CASE WHEN c.activated_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS active_cards,
+         COALESCE(SUM(CASE WHEN c.status = 'active' AND c.frozen_by IS NULL AND a.frozen_at IS NULL AND (c.expire_at IS NULL OR c.expire_at > ?) AND (c.points IS NULL OR c.points > 0) THEN 1 ELSE 0 END), 0) AS valid_cards,
          COALESCE(SUM(CASE WHEN c.status = 'unused' THEN 1 ELSE 0 END), 0) AS unused_cards,
          COALESCE(SUM(c.cost), 0) AS total_amount
        FROM cards c
        JOIN apps a ON a.app_id = c.app_id
        WHERE ${sqlWhere}`,
+      now,
       ...params,
     );
     const totalCards = Number(sumRow?.total_cards ?? 0);
     const activeCards = Number(sumRow?.active_cards ?? 0);
+    const validCards = Number(sumRow?.valid_cards ?? 0);
     const unusedCards = Number(sumRow?.unused_cards ?? 0);
     const totalAmount = Number(sumRow?.total_amount ?? 0);
 
@@ -660,6 +673,7 @@ export function listCards(f: ListCardsFilter): {
     stats = {
       total_cards: totalCards,
       active_cards: activeCards,
+      valid_cards: validCards,
       unused_cards: unusedCards,
       activation_rate: totalCards > 0 ? Math.round((activeCards / totalCards) * 100) : 0,
       total_amount: totalAmount,
