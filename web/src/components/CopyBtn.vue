@@ -1,6 +1,4 @@
 <script setup lang="ts">
-import { ref } from 'vue';
-import { NButton, NIcon, NTooltip } from 'naive-ui';
 import { Check, Copy } from 'lucide-vue-next';
 import { copyText } from '@/lib/format';
 
@@ -36,9 +34,9 @@ async function handleCopy() {
 </script>
 
 <template>
-  <NTooltip :disabled="Boolean(buttonText)">
+  <n-tooltip :disabled="Boolean(buttonText)">
     <template #trigger>
-      <NButton
+      <n-button
         :size="size"
         :quaternary="!secondary && !buttonText"
         :secondary="secondary"
@@ -46,14 +44,14 @@ async function handleCopy() {
         @click.stop="handleCopy"
       >
         <template #icon>
-          <NIcon :size="14">
+          <n-icon :size="14">
             <Check v-if="copied" />
             <Copy v-else />
-          </NIcon>
+          </n-icon>
         </template>
         <template v-if="buttonText">{{ copied ? '已复制' : buttonText }}</template>
-      </NButton>
+      </n-button>
     </template>
     {{ copied ? '已复制' : tooltip }}
-  </NTooltip>
+  </n-tooltip>
 </template>

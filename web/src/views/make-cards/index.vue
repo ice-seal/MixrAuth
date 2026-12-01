@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { FormInst, FormRules } from 'naive-ui'
 import { Sparkles } from 'lucide-vue-next'
 import CopyBtn from '@/components/CopyBtn.vue'
 import { fmtDuration, fmtYuan } from '@/lib/format'
@@ -8,7 +9,12 @@ import { notify } from '@/ui/toast'
 
 const authStore = useAuthStore()
 const cardTypes = ref<any[]>([])
+const formRef = ref<FormInst | null>(null)
 const form = reactive({ card_type_id: null as number | null, count: 10, note: '' })
+const formRules: FormRules = {
+  card_type_id: [{ required: true, type: 'number', message: '请选择授权卡种', trigger: ['blur', 'change'] }],
+  count: [{ required: true, type: 'number', min: 1, max: 200, message: '制卡数量需在 1 ~ 200 之间', trigger: ['blur', 'change'] }],
+}
 const busy = ref(false)
 const resultCards = ref<string[]>([])
 
@@ -42,11 +48,15 @@ const currentBalance = computed(() => authStore.userInfo?.agent_profile?.balance
 const balanceAfter = computed(() => currentBalance.value - totalCost.value)
 
 async function make() {
+  try {
+    await formRef.value?.validate()
+  }
+  catch {
+    return
+  }
   if (!selectedCt.value)
     return
   const cnt = Math.floor(form.count || 0)
-  if (cnt < 1 || cnt > 200)
-    return notify.error('制卡数量需在 1 ~ 200 之间')
   if (balanceAfter.value < 0)
     return notify.error('当前余额不足')
   busy.value = true
@@ -87,12 +97,12 @@ async function make() {
 
     <div v-else class="grid-2-col make-split">
       <n-card title="批量出卡配置" bordered class="eq-card">
-        <n-form label-placement="top">
-          <n-form-item label="选择授权卡种">
+        <n-form ref="formRef" :model="form" :rules="formRules" label-placement="top">
+          <n-form-item label="选择授权卡种" path="card_type_id">
             <n-select v-model:value="form.card_type_id" :options="cardTypeOptions" filterable />
           </n-form-item>
 
-          <n-form-item label="制卡数量（1~200）">
+          <n-form-item label="制卡数量（1~200）" path="count">
             <div class="qty-preset-row">
               <n-input-number v-model:value="form.count" :min="1" :max="200" style="width: 116px; flex-shrink: 0;" />
               <div class="qty-preset-btns">

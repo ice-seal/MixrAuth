@@ -1,18 +1,6 @@
 ﻿<script setup lang="ts">
-import { computed, h, onMounted, reactive, ref } from 'vue';
-import {
-  NCard,
-  NButton,
-  NIcon,
-  NDataTable,
-  NTag,
-  NModal,
-  NForm,
-  NFormItem,
-  NInput,
-  NSelect,
-  type DataTableColumns,
-} from 'naive-ui';
+import type { DataTableColumns, FormInst, FormRules } from 'naive-ui'
+import { NButton, NTag } from 'naive-ui'
 import { Plus } from 'lucide-vue-next';
 import { consoleApi } from '@/service';
 import { fmtTime } from '@/lib/format';
@@ -25,7 +13,24 @@ const list = ref<any[]>([]);
 const modalOpen = ref(false);
 const editingId = ref<number | null>(null);
 const saving = ref(false);
+const formRef = ref<FormInst | null>(null);
 const form = reactive({ username: '', password: '', role: 'admin' as 'super_admin' | 'admin' | 'viewer' });
+const formRules = computed<FormRules>(() => ({
+  username: editingId.value
+    ? []
+    : [{ required: true, message: '请输入管理员用户名', trigger: ['blur', 'input'] }],
+  password: editingId.value
+    ? [
+        {
+          validator: (_rule, val: string) => (!val || val.length >= 8 ? true : new Error('重置密码至少需要 8 位')),
+          trigger: ['blur', 'input'],
+        },
+      ]
+    : [
+        { required: true, message: '请输入登录密码', trigger: ['blur', 'input'] },
+        { min: 8, message: '密码至少需要 8 位', trigger: ['blur', 'input'] },
+      ],
+}));
 
 async function load() {
   try {
@@ -46,17 +51,24 @@ function openCreate() {
   editingId.value = null;
   Object.assign(form, { username: '', password: '', role: 'admin' as const });
   modalOpen.value = true;
+  nextTick(() => formRef.value?.restoreValidation());
 }
 
 function openEdit(a: any) {
   editingId.value = a.id;
   Object.assign(form, { username: a.username, password: '', role: a.role });
   modalOpen.value = true;
+  nextTick(() => formRef.value?.restoreValidation());
 }
 
 async function save() {
+  try {
+    await formRef.value?.validate();
+  } catch {
+    return;
+  }
+
   if (editingId.value) {
-    if (form.password && form.password.length < 8) return notify.error('重置密码至少需要 8 位');
     saving.value = true;
     try {
       const payload: Record<string, unknown> = {};
@@ -79,10 +91,9 @@ async function save() {
     return;
   }
 
-  if (!form.username.trim() || form.password.length < 8) return notify.error('请填写用户名及至少 8 位密码');
   saving.value = true;
   try {
-    await consoleApi.post('/admins', form);
+    await consoleApi.post('/admins', { ...form, username: form.username.trim() });
     notify.success('管理员已创建');
     modalOpen.value = false;
     Object.assign(form, { username: '', password: '', role: 'admin' as const });
@@ -167,34 +178,34 @@ const roleOptions = [
         <h1 class="page-head-title">管理员账号</h1>
         <p class="page-head-sub">支持超级管理员（含云函数与密钥重置）、常规管理员与只读观察者三级权限</p>
       </div>
-      <NButton type="primary" @click="openCreate">
-        <template #icon><NIcon :size="15"><Plus /></NIcon></template>
+      <n-button type="primary" @click="openCreate">
+        <template #icon><n-icon :size="15"><Plus /></n-icon></template>
         新增管理员
-      </NButton>
+      </n-button>
     </div>
 
-    <NCard bordered class="table-card-fill">
-      <NDataTable :columns="columns" :data="list" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="820" flex-height />
-    </NCard>
+    <n-card bordered class="table-card-fill">
+      <n-data-table :columns="columns" :data="list" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="820" flex-height />
+    </n-card>
 
-    <NModal v-model:show="modalOpen" preset="card" :title="editingId ? `编辑管理员 · ${form.username}` : '新增管理员'" style="width: 420px;">
-      <NForm label-placement="top">
-        <NFormItem label="用户名">
-          <NInput v-model:value="form.username" :disabled="Boolean(editingId)" placeholder="如 ops_admin" class="mono" />
-        </NFormItem>
-        <NFormItem :label="editingId ? '重置密码（留空则不修改，至少 8 位）' : '密码（至少 8 位）'">
-          <NInput v-model:value="form.password" type="password" show-password-on="click" :placeholder="editingId ? '留空不修改密码' : '请输入登录密码'" />
-        </NFormItem>
-        <NFormItem label="权限角色" :show-feedback="false">
-          <NSelect v-model:value="form.role" :options="roleOptions" :disabled="editingId === authStore.userInfo?.id" />
-        </NFormItem>
-      </NForm>
+    <n-modal v-model:show="modalOpen" preset="card" :title="editingId ? `编辑管理员 · ${form.username}` : '新增管理员'" style="width: 420px;">
+      <n-form ref="formRef" :model="form" :rules="formRules" label-placement="top">
+        <n-form-item label="用户名" path="username">
+          <n-input v-model:value="form.username" :disabled="Boolean(editingId)" placeholder="如 ops_admin" class="mono" />
+        </n-form-item>
+        <n-form-item :label="editingId ? '重置密码（留空则不修改，至少 8 位）' : '密码（至少 8 位）'" path="password">
+          <n-input v-model:value="form.password" type="password" show-password-on="click" :placeholder="editingId ? '留空不修改密码' : '请输入登录密码'" />
+        </n-form-item>
+        <n-form-item label="权限角色" :show-feedback="false">
+          <n-select v-model:value="form.role" :options="roleOptions" :disabled="editingId === authStore.userInfo?.id" />
+        </n-form-item>
+      </n-form>
       <template #footer>
         <div class="flex-row" style="justify-content: flex-end;">
-          <NButton secondary @click="modalOpen = false">取消</NButton>
-          <NButton type="primary" :loading="saving" @click="save">{{ editingId ? '保存修改' : '创建账号' }}</NButton>
+          <n-button secondary @click="modalOpen = false">取消</n-button>
+          <n-button type="primary" :loading="saving" @click="save">{{ editingId ? '保存修改' : '创建账号' }}</n-button>
         </div>
       </template>
-    </NModal>
+    </n-modal>
   </div>
 </template>

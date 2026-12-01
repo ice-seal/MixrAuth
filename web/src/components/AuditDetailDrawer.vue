@@ -1,17 +1,4 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
-import {
-  NDrawer,
-  NDrawerContent,
-  NDescriptions,
-  NDescriptionsItem,
-  NTag,
-  NButton,
-  NIcon,
-  NAlert,
-  NCollapseTransition,
-  NPopconfirm,
-} from 'naive-ui';
 import { Plus, Code2, RotateCcw } from 'lucide-vue-next';
 import { consoleApi } from '@/service';
 import { fmtTime } from '@/lib/format';
@@ -141,108 +128,108 @@ async function quickResetCardTypeLimit() {
 </script>
 
 <template>
-  <NDrawer
+  <n-drawer
     :show="show"
     :width="520"
     style="max-width: 96vw;"
     @update:show="(v: boolean) => { if (!v) showRawJson = false; emit('update:show', v); }"
   >
-    <NDrawerContent v-if="row" :native-scrollbar="false" closable>
+    <n-drawer-content v-if="row" :native-scrollbar="false" closable>
       <template #header>
         <div class="flex-row" style="gap: 8px; flex-wrap: wrap;">
           <span>事件详情</span>
-          <NTag size="small" :bordered="false" :type="auditActionTagType(row.action)">
+          <n-tag size="small" :bordered="false" :type="auditActionTagType(row.action)">
             {{ auditActionLabel(row.action) }}
-          </NTag>
+          </n-tag>
           <span class="mono muted" style="font-size: 12px; font-weight: 400;">#{{ row.id }}</span>
         </div>
       </template>
 
       <div class="flex-col" style="gap: 14px;">
         <!-- 完整性拦截专项诊断提示 -->
-        <NAlert v-if="missingBinaryHash" type="warning" :show-icon="false">
+        <n-alert v-if="missingBinaryHash" type="warning" :show-icon="false">
           <div style="font-weight: 600; margin-bottom: 4px;">拦截原因：客户端未上报程序 SHA-256</div>
           <div style="font-size: 12.5px; line-height: 1.55;">
             该请求未携带 <code class="mono">binary_hash</code> 字段（通常是旧版客户端或自定义请求未计算 EXE 指纹）。使用最新版 C/C++ SDK 调用 <code class="mono">mixrauth_init(...)</code> 即会自动上报。
           </div>
-        </NAlert>
+        </n-alert>
 
-        <NAlert v-else-if="reportedBinaryHash" type="error" :show-icon="false">
+        <n-alert v-else-if="reportedBinaryHash" type="error" :show-icon="false">
           <div class="flex-between" style="gap: 8px; margin-bottom: 6px;">
             <strong style="font-size: 13px;">上报的程序 SHA-256 未在白名单中</strong>
-            <NButton
+            <n-button
               v-if="store.hasPerm('apps:write') && row.app_id"
               size="tiny"
               type="primary"
               :loading="addingHash"
               @click="quickAddWhitelist"
             >
-              <template #icon><NIcon :size="12"><Plus /></NIcon></template>
+              <template #icon><n-icon :size="12"><Plus /></n-icon></template>
               一键加入白名单
-            </NButton>
+            </n-button>
           </div>
           <div class="mono" style="font-size: 11.5px; word-break: break-all;">{{ reportedBinaryHash }}</div>
-        </NAlert>
+        </n-alert>
 
         <!-- 卡种限用拦截快捷重置 -->
-        <NAlert v-else-if="cardTypeLimitTarget" type="warning" :show-icon="false">
+        <n-alert v-else-if="cardTypeLimitTarget" type="warning" :show-icon="false">
           <div class="flex-between" style="gap: 8px; margin-bottom: 4px;">
             <strong style="font-size: 13px;">该设备触发了「{{ cardTypeLimitTarget.cardTypeName }}」单机限用</strong>
-            <NPopconfirm v-if="store.hasPerm('card_types:write')" @positive-click="quickResetCardTypeLimit">
+            <n-popconfirm v-if="store.hasPerm('card_types:write')" @positive-click="quickResetCardTypeLimit">
               <template #trigger>
-                <NButton size="tiny" type="warning" :loading="resettingLimit">
-                  <template #icon><NIcon :size="12"><RotateCcw /></NIcon></template>
+                <n-button size="tiny" type="warning" :loading="resettingLimit">
+                  <template #icon><n-icon :size="12"><RotateCcw /></n-icon></template>
                   重置该机限用
-                </NButton>
+                </n-button>
               </template>
               确认清空设备「{{ cardTypeLimitTarget.hwid }}」在「{{ cardTypeLimitTarget.cardTypeName }}」下的使用计数？重置后该机可立即重新使用该卡种。
-            </NPopconfirm>
+            </n-popconfirm>
           </div>
           <div class="mono" style="font-size: 11.5px; word-break: break-all;">设备码：{{ cardTypeLimitTarget.hwid }}</div>
-        </NAlert>
+        </n-alert>
 
         <!-- 基本信息 -->
-        <NDescriptions bordered label-placement="left" :column="1" size="small" label-style="width: 112px;">
-          <NDescriptionsItem label="事件类型">
+        <n-descriptions bordered label-placement="left" :column="1" size="small" label-style="width: 112px;">
+          <n-descriptions-item label="事件类型">
             <div class="flex-row" style="gap: 8px;">
-              <NTag size="small" :bordered="false" :type="auditActionTagType(row.action)">
+              <n-tag size="small" :bordered="false" :type="auditActionTagType(row.action)">
                 {{ auditActionLabel(row.action) }}
-              </NTag>
+              </n-tag>
               <span class="mono muted" style="font-size: 12px;">{{ row.action }}</span>
             </div>
-          </NDescriptionsItem>
-          <NDescriptionsItem label="发生时间">
+          </n-descriptions-item>
+          <n-descriptions-item label="发生时间">
             <span class="mono">{{ fmtTime(row.created_at) }}</span>
-          </NDescriptionsItem>
-          <NDescriptionsItem label="操作人 / 来源">
+          </n-descriptions-item>
+          <n-descriptions-item label="操作人 / 来源">
             <span>{{ operatorDisplay }}</span>
-          </NDescriptionsItem>
-          <NDescriptionsItem label="所属应用">
+          </n-descriptions-item>
+          <n-descriptions-item label="所属应用">
             <span class="mono">{{ row.app_id || '全局' }}</span>
-          </NDescriptionsItem>
-          <NDescriptionsItem label="关联卡密">
+          </n-descriptions-item>
+          <n-descriptions-item label="关联卡密">
             <div v-if="row.card_key" class="flex-between" style="gap: 8px;">
               <span class="mono" style="word-break: break-all;">{{ row.card_key }}</span>
               <CopyBtn :text="row.card_key" label="已复制卡密" />
             </div>
             <span v-else class="muted">—</span>
-          </NDescriptionsItem>
-          <NDescriptionsItem label="来源 IP">
+          </n-descriptions-item>
+          <n-descriptions-item label="来源 IP">
             <div v-if="row.ip" class="flex-between" style="gap: 8px;">
               <span class="mono">{{ row.ip }}</span>
               <CopyBtn :text="row.ip" label="已复制来源 IP" />
             </div>
             <span v-else class="muted">—</span>
-          </NDescriptionsItem>
-        </NDescriptions>
+          </n-descriptions-item>
+        </n-descriptions>
 
         <!-- 结构化明细 -->
         <div v-if="entries.length > 0">
           <div style="font-size: 13px; font-weight: 600; color: var(--yq-ink); margin-bottom: 8px;">
             事件具体信息
           </div>
-          <NDescriptions bordered label-placement="left" :column="1" size="small" label-style="width: 140px;">
-            <NDescriptionsItem v-for="item in entries" :key="item.key" :label="item.label">
+          <n-descriptions bordered label-placement="left" :column="1" size="small" label-style="width: 140px;">
+            <n-descriptions-item v-for="item in entries" :key="item.key" :label="item.label">
               <div class="flex-between" style="gap: 8px; align-items: flex-start;">
                 <span
                   :class="[
@@ -259,24 +246,24 @@ async function quickResetCardTypeLimit() {
                   :label="`已复制${item.label}`"
                 />
               </div>
-            </NDescriptionsItem>
-          </NDescriptions>
+            </n-descriptions-item>
+          </n-descriptions>
         </div>
 
         <!-- 原始 JSON 折叠区 -->
         <div v-if="rawJsonText" class="soft-panel">
           <div class="flex-between">
-            <NButton text size="small" type="primary" @click="showRawJson = !showRawJson">
-              <template #icon><NIcon :size="13"><Code2 /></NIcon></template>
+            <n-button text size="small" type="primary" @click="showRawJson = !showRawJson">
+              <template #icon><n-icon :size="13"><Code2 /></n-icon></template>
               {{ showRawJson ? '收起原始详情 JSON' : '查看原始详情 JSON' }}
-            </NButton>
+            </n-button>
             <CopyBtn :text="rawJsonText" button-text="复制 JSON" label="已复制原始 JSON" size="tiny" secondary />
           </div>
-          <NCollapseTransition :show="showRawJson">
+          <n-collapse-transition :show="showRawJson">
             <pre class="code-box code-box-wrap" style="margin: 8px 0 0; font-size: 11.5px; max-height: 220px; overflow: auto;">{{ rawJsonText }}</pre>
-          </NCollapseTransition>
+          </n-collapse-transition>
         </div>
       </div>
-    </NDrawerContent>
-  </NDrawer>
+    </n-drawer-content>
+  </n-drawer>
 </template>

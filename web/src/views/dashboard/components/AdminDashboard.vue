@@ -1,18 +1,6 @@
 <script setup lang="ts">
-import { computed, h, onMounted, ref, watch } from 'vue';
-import { useRouter } from 'vue-router';
-import {
-  NCard,
-  NButton,
-  NIcon,
-  NTag,
-  NDataTable,
-  NEmpty,
-  NSkeleton,
-  NScrollbar,
-  NModal,
-  type DataTableColumns,
-} from 'naive-ui';
+import type { DataTableColumns } from 'naive-ui'
+import { NTag } from 'naive-ui'
 import type { EChartsCoreOption } from 'echarts/core';
 import { Radio, Activity, KeyRound, ShieldCheck, Plus, RefreshCw, ArrowRight, Code2 } from 'lucide-vue-next';
 import { consoleApi } from '@/service';
@@ -361,7 +349,7 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
 </script>
 
 <template>
-  <NScrollbar style="height: 100%;" content-style="height: 100%; min-height: 740px; display: flex; flex-direction: column; gap: 14px;">
+  <n-scrollbar style="height: 100%;" content-style="height: 100%; min-height: 740px; display: flex; flex-direction: column; gap: 14px;">
     <!-- 顶部页头 -->
     <div class="page-head">
       <div>
@@ -374,115 +362,115 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
         </p>
       </div>
       <div class="toolbar-group">
-        <NButton v-if="store.activeApp" secondary @click="sdkModalOpen = true">
-          <template #icon><NIcon :size="14"><Code2 /></NIcon></template>
+        <n-button v-if="store.activeApp" secondary @click="sdkModalOpen = true">
+          <template #icon><n-icon :size="14"><Code2 /></n-icon></template>
           SDK 接入
-        </NButton>
-        <NButton secondary :loading="loading" @click="load">
-          <template #icon><NIcon :size="14"><RefreshCw /></NIcon></template>
+        </n-button>
+        <n-button secondary :loading="loading" @click="load">
+          <template #icon><n-icon :size="14"><RefreshCw /></n-icon></template>
           刷新
-        </NButton>
-        <NButton v-if="authStore.hasPerm('cards:read')" type="primary" @click="router.push('/cards')">
-          <template #icon><NIcon :size="14"><Plus /></NIcon></template>
+        </n-button>
+        <n-button v-if="authStore.hasPerm('cards:read')" type="primary" @click="router.push('/cards')">
+          <template #icon><n-icon :size="14"><Plus /></n-icon></template>
           {{ authStore.hasPerm('cards:generate') ? '管理卡密' : '查看卡密' }}
-        </NButton>
+        </n-button>
       </div>
     </div>
 
     <!-- 0 应用引导态 -->
-    <NCard v-if="store.apps.length === 0 && !loading" bordered style="flex: 1; display: flex; align-items: center; justify-content: center;">
-      <NEmpty description="尚未创建应用，请先创建第一个应用开始发卡与授权管理">
+    <n-card v-if="store.apps.length === 0 && !loading" bordered style="flex: 1; display: flex; align-items: center; justify-content: center;">
+      <n-empty description="尚未创建应用，请先创建第一个应用开始发卡与授权管理">
         <template #extra>
-          <NButton v-if="authStore.hasPerm('apps:write')" type="primary" @click="router.push('/apps')">前往创建第一个应用</NButton>
+          <n-button v-if="authStore.hasPerm('apps:write')" type="primary" @click="router.push('/apps')">前往创建第一个应用</n-button>
         </template>
-      </NEmpty>
-    </NCard>
+      </n-empty>
+    </n-card>
 
     <!-- 首次骨架屏（与正式网格严格同轴） -->
     <template v-else-if="!data">
       <div class="grid-4-col">
-        <NCard v-for="i in 4" :key="i" bordered class="kpi-card">
-          <NSkeleton text style="width: 42%;" />
-          <NSkeleton text style="width: 48%; height: 24px;" />
-          <NSkeleton text style="width: 68%;" />
-        </NCard>
+        <n-card v-for="i in 4" :key="i" bordered class="kpi-card">
+          <n-skeleton text style="width: 42%;" />
+          <n-skeleton text style="width: 48%; height: 24px;" />
+          <n-skeleton text style="width: 68%;" />
+        </n-card>
       </div>
       <div class="grid-2-col dash-chart-row">
-        <NCard bordered class="eq-card"><NSkeleton height="100%" /></NCard>
-        <NCard bordered class="eq-card"><NSkeleton height="100%" /></NCard>
+        <n-card bordered class="eq-card"><n-skeleton height="100%" /></n-card>
+        <n-card bordered class="eq-card"><n-skeleton height="100%" /></n-card>
       </div>
       <div class="grid-2-col dash-bottom-row">
-        <NCard bordered class="eq-card"><NSkeleton height="100%" /></NCard>
-        <NCard bordered class="eq-card"><NSkeleton height="100%" /></NCard>
+        <n-card bordered class="eq-card"><n-skeleton height="100%" /></n-card>
+        <n-card bordered class="eq-card"><n-skeleton height="100%" /></n-card>
       </div>
     </template>
 
     <template v-else>
       <!-- 1. 严格 4 列 102px 洁净 KPI 卡（中缝 50% 与下方两行 0px 贯通对齐） -->
       <div class="grid-4-col">
-        <NCard bordered class="kpi-card">
+        <n-card bordered class="kpi-card">
           <div class="kpi-top">
             <span>当前在线设备</span>
             <span class="kpi-icon-badge is-primary">
-              <NIcon :size="14"><Radio /></NIcon>
+              <n-icon :size="14"><Radio /></n-icon>
             </span>
           </div>
           <div class="kpi-value">{{ data.totals.online }}</div>
           <div class="kpi-sub">
             正式卡 {{ data.totals.online_card }} · 免费试用 {{ data.totals.online_trial }}
           </div>
-        </NCard>
+        </n-card>
 
-        <NCard bordered class="kpi-card">
+        <n-card bordered class="kpi-card">
           <div class="kpi-top">
             <span>今日新增激活</span>
             <span class="kpi-icon-badge">
-              <NIcon :size="14"><Activity /></NIcon>
+              <n-icon :size="14"><Activity /></n-icon>
             </span>
           </div>
           <div class="kpi-value">{{ data.totals.today_activations }}</div>
           <div class="kpi-sub">
             今日登录 {{ data.totals.today_logins }} 次 · 使用中 {{ data.totals.active }} 张
           </div>
-        </NCard>
+        </n-card>
 
-        <NCard bordered class="kpi-card">
+        <n-card bordered class="kpi-card">
           <div class="kpi-top">
             <span>卡密总库存</span>
             <span class="kpi-icon-badge">
-              <NIcon :size="14"><KeyRound /></NIcon>
+              <n-icon :size="14"><KeyRound /></n-icon>
             </span>
           </div>
           <div class="kpi-value">{{ data.totals.cards }}</div>
           <div class="kpi-sub">
             可用 {{ data.totals.unused }} · 使用中 {{ data.totals.active }} · 异常 {{ data.totals.frozen + data.totals.banned }}
           </div>
-        </NCard>
+        </n-card>
 
-        <NCard bordered class="kpi-card">
+        <n-card bordered class="kpi-card">
           <div class="kpi-top">
             <span>今日风控拦截</span>
             <span class="kpi-icon-badge" :class="data.totals.risk_today > 0 ? 'is-danger' : ''">
-              <NIcon :size="14"><ShieldCheck /></NIcon>
+              <n-icon :size="14"><ShieldCheck /></n-icon>
             </span>
           </div>
           <div class="kpi-value" :class="data.totals.risk_today > 0 ? 'text-danger' : ''">{{ data.totals.risk_today }}</div>
           <div class="kpi-sub">
             近 7 日累计 {{ data.totals.risk_7d }} 次 · 完整性校验：{{ integrityMeta.text }}
           </div>
-        </NCard>
+        </n-card>
       </div>
 
       <!-- 2. 严格 2:2（50% 中轴）影青 ECharts 图表双栏 -->
       <div class="grid-2-col dash-chart-row">
-        <NCard title="近 7 日活跃趋势" bordered class="eq-card">
+        <n-card title="近 7 日活跃趋势" bordered class="eq-card">
           <template #header-extra>
             <span class="muted" style="font-size: 12px;">按日统计登录与激活</span>
           </template>
           <EChartBox :option="trendOption" height="168px" />
-        </NCard>
+        </n-card>
 
-        <NCard title="卡密状态分布" bordered class="eq-card">
+        <n-card title="卡密状态分布" bordered class="eq-card">
           <template #header-extra>
             <span class="mono muted" style="font-size: 12px;">总计 {{ data.totals.cards }} 张</span>
           </template>
@@ -507,19 +495,19 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
               </div>
             </div>
           </div>
-        </NCard>
+        </n-card>
       </div>
 
       <!-- 3. 严格 2:2（50% 中轴）底部双表等高卡片（左：最近操作记录｜右：各卡种库存与消耗） -->
       <div class="grid-2-col dash-bottom-row">
-        <NCard title="最近操作记录" bordered class="eq-card eq-card-flush">
+        <n-card title="最近操作记录" bordered class="eq-card eq-card-flush">
           <template #header-extra>
-            <NButton text size="small" type="primary" @click="router.push('/security')">
+            <n-button text size="small" type="primary" @click="router.push('/security')">
               全部日志
-              <template #icon><NIcon :size="13"><ArrowRight /></NIcon></template>
-            </NButton>
+              <template #icon><n-icon :size="13"><ArrowRight /></n-icon></template>
+            </n-button>
           </template>
-          <NDataTable
+          <n-data-table
             :columns="logColumns"
             :data="data.recent_logs"
             :row-key="(r: AuditRow) => r.id"
@@ -537,16 +525,16 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
               </span>
             </div>
           </template>
-        </NCard>
+        </n-card>
 
-        <NCard title="各卡种库存与消耗" bordered class="eq-card eq-card-flush">
+        <n-card title="各卡种库存与消耗" bordered class="eq-card eq-card-flush">
           <template #header-extra>
-            <NButton text size="small" type="primary" @click="router.push('/card-types')">
+            <n-button text size="small" type="primary" @click="router.push('/card-types')">
               管理卡种
-              <template #icon><NIcon :size="13"><ArrowRight /></NIcon></template>
-            </NButton>
+              <template #icon><n-icon :size="13"><ArrowRight /></n-icon></template>
+            </n-button>
           </template>
-          <NDataTable
+          <n-data-table
             v-if="data.card_type_stats.length > 0"
             :columns="cardTypeColumns"
             :data="data.card_type_stats"
@@ -557,11 +545,11 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
             style="flex: 1; min-height: 0;"
           />
           <div v-else class="empty-table-wrap">
-            <NEmpty size="small" description="暂未配置卡种规则">
+            <n-empty size="small" description="暂未配置卡种规则">
               <template #extra>
-                <NButton v-if="authStore.hasPerm('card_types:write')" size="small" secondary @click="router.push('/card-types')">前往创建卡种</NButton>
+                <n-button v-if="authStore.hasPerm('card_types:write')" size="small" secondary @click="router.push('/card-types')">前往创建卡种</n-button>
               </template>
-            </NEmpty>
+            </n-empty>
           </div>
           <template #footer>
             <div class="flex-between" style="font-size: 12px;">
@@ -569,12 +557,12 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
               <span class="mono muted">剩余可用 {{ data.totals.unused }} 张</span>
             </div>
           </template>
-        </NCard>
+        </n-card>
       </div>
     </template>
 
     <!-- 按需弹出的 C++ SDK 快速接入弹窗（不占用日常概览首页空间） -->
-    <NModal
+    <n-modal
       v-model:show="sdkModalOpen"
       preset="card"
       title="C++ SDK 快速接入"
@@ -623,16 +611,16 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
             size="small"
             secondary
           />
-          <NButton text size="small" type="primary" @click="sdkModalOpen = false; router.push('/cloud')">
+          <n-button text size="small" type="primary" @click="sdkModalOpen = false; router.push('/cloud')">
             前往云端配置
-            <template #icon><NIcon :size="13"><ArrowRight /></NIcon></template>
-          </NButton>
+            <template #icon><n-icon :size="13"><ArrowRight /></n-icon></template>
+          </n-button>
         </div>
       </template>
-    </NModal>
+    </n-modal>
 
     <AuditDetailDrawer v-model:show="detailOpen" :row="detailRow" />
-  </NScrollbar>
+  </n-scrollbar>
 </template>
 
 <style scoped>

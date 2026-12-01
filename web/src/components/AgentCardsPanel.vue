@@ -1,24 +1,6 @@
 <script setup lang="ts">
 import type { DataTableColumns } from 'naive-ui'
-import { RotateCcw, Search } from 'lucide-vue-next'
-import {
-  NButton,
-  NDataTable,
-  NDatePicker,
-  NForm,
-  NFormItem,
-  NIcon,
-  NInput,
-  NInputNumber,
-  NModal,
-  NPagination,
-  NPopconfirm,
-  NRadioButton,
-  NRadioGroup,
-  NSelect,
-  NSwitch,
-  NTag,
-} from 'naive-ui'
+import { NButton, NPopconfirm, NTag } from 'naive-ui'
 import CopyBtn from '@/components/CopyBtn.vue'
 import { fmtDuration, fmtTime, fmtYuan } from '@/lib/format'
 import { consoleApi } from '@/service'
@@ -636,29 +618,29 @@ defineExpose({
     <!-- 统一紧凑流式筛选条：宽屏单行一气呵成，窄屏按「时间组 / 属性检索组」自然换行左对齐 -->
     <div class="acp-toolbar">
       <div class="acp-toolbar-group">
-        <NRadioGroup
+        <n-radio-group
           v-if="showScopeToggle && !hideScopeToggle"
           :value="scope"
           size="small"
           @update:value="(v: 'mine' | 'subtree') => { scope = v; emit('update:scope', v); reloadFromFirstPage(); }"
         >
-          <NRadioButton value="mine">仅本人</NRadioButton>
-          <NRadioButton value="subtree">含下级</NRadioButton>
-        </NRadioGroup>
+          <n-radio-button value="mine">仅本人</n-radio-button>
+          <n-radio-button value="subtree">含下级</n-radio-button>
+        </n-radio-group>
 
-        <NRadioGroup
+        <n-radio-group
           :value="timePreset === 'custom' ? '' : timePreset"
           size="small"
           @update:value="(v: TimePreset) => selectPreset(v)"
         >
-          <NRadioButton value="all">全部</NRadioButton>
-          <NRadioButton value="today">今日</NRadioButton>
-          <NRadioButton value="7d">近 7 天</NRadioButton>
-          <NRadioButton value="30d">近 30 天</NRadioButton>
-          <NRadioButton value="month">本月</NRadioButton>
-        </NRadioGroup>
+          <n-radio-button value="all">全部</n-radio-button>
+          <n-radio-button value="today">今日</n-radio-button>
+          <n-radio-button value="7d">近 7 天</n-radio-button>
+          <n-radio-button value="30d">近 30 天</n-radio-button>
+          <n-radio-button value="month">本月</n-radio-button>
+        </n-radio-group>
 
-        <NDatePicker
+        <n-date-picker
           :value="customRange"
           type="datetimerange"
           size="small"
@@ -674,7 +656,7 @@ defineExpose({
       <span class="toolbar-sep acp-sep" />
 
       <div class="acp-toolbar-group">
-        <NSelect
+        <n-select
           v-if="showAppCol"
           :value="selectedAppId"
           :options="appOptions"
@@ -682,14 +664,14 @@ defineExpose({
           style="width: 118px;"
           @update:value="(v: string) => { selectedAppId = v; selectedCardType = ''; reloadFromFirstPage(); }"
         />
-        <NSelect
+        <n-select
           :value="activationState"
           :options="activationStateOptions"
           size="small"
           style="width: 102px;"
           @update:value="(v: ActivationState) => { activationState = v; reloadFromFirstPage(); }"
         />
-        <NSelect
+        <n-select
           :value="selectedCardType"
           :options="cardTypeOptions"
           size="small"
@@ -697,7 +679,7 @@ defineExpose({
           style="width: 132px;"
           @update:value="(v: string) => { selectedCardType = v; reloadFromFirstPage(); }"
         />
-        <NInput
+        <n-input
           v-model:value="query"
           size="small"
           clearable
@@ -707,14 +689,14 @@ defineExpose({
           @clear="reloadFromFirstPage"
         >
           <template #prefix>
-            <NIcon :size="13" class="muted"><Search /></NIcon>
+            <n-icon :size="13" class="muted"><Search /></n-icon>
           </template>
-        </NInput>
-        <NButton size="small" secondary @click="reloadFromFirstPage">查询</NButton>
-        <NButton v-if="hasActiveFilters" size="small" quaternary @click="resetFilters">
-          <template #icon><NIcon :size="13"><RotateCcw /></NIcon></template>
+        </n-input>
+        <n-button size="small" secondary @click="reloadFromFirstPage">查询</n-button>
+        <n-button v-if="hasActiveFilters" size="small" quaternary @click="resetFilters">
+          <template #icon><n-icon :size="13"><RotateCcw /></n-icon></template>
           重置
-        </NButton>
+        </n-button>
       </div>
     </div>
 
@@ -787,7 +769,7 @@ defineExpose({
     </div>
 
     <!-- 卡密明细表格 -->
-    <NDataTable
+    <n-data-table
       class="acp-table"
       :columns="columns"
       :data="cards"
@@ -804,7 +786,7 @@ defineExpose({
       <span class="muted" style="font-size: 12px;">
         共 {{ total }} 张卡密{{ scopeFooterHint }}
       </span>
-      <NPagination
+      <n-pagination
         :page="page"
         :page-size="20"
         :item-count="total"
@@ -814,44 +796,44 @@ defineExpose({
     </div>
 
     <!-- 封禁弹窗 -->
-    <NModal v-model:show="banModal" preset="card" :title="`封禁卡密 · ${banTarget?.card_key || ''}`" style="width: 420px; max-width: 92vw;">
-      <NForm label-placement="top" size="small">
-        <NFormItem label="封禁时长（小时，填 0 为永久封禁）">
-          <NInputNumber v-model:value="banForm.hours" :min="0" :max="87600" style="width: 100%;" />
-        </NFormItem>
-        <NFormItem label="封禁原因（可选，将返回给客户端）">
-          <NInput v-model:value="banForm.reason" placeholder="如：违规共享卡密" :maxlength="200" />
-        </NFormItem>
+    <n-modal v-model:show="banModal" preset="card" :title="`封禁卡密 · ${banTarget?.card_key || ''}`" style="width: 420px; max-width: 92vw;">
+      <n-form label-placement="top" size="small">
+        <n-form-item label="封禁时长（小时，填 0 为永久封禁）">
+          <n-input-number v-model:value="banForm.hours" :min="0" :max="87600" style="width: 100%;" />
+        </n-form-item>
+        <n-form-item label="封禁原因（可选，将返回给客户端）">
+          <n-input v-model:value="banForm.reason" placeholder="如：违规共享卡密" :maxlength="200" />
+        </n-form-item>
         <div v-if="allowFreeze" class="soft-panel flex-between">
           <div>
             <div style="font-size: 13px; font-weight: 500;">封禁期间暂停倒计时</div>
             <div class="muted" style="font-size: 12px;">解封时自动补回封禁期间消耗的时长</div>
           </div>
-          <NSwitch v-model:value="banForm.freeze" />
+          <n-switch v-model:value="banForm.freeze" />
         </div>
-      </NForm>
+      </n-form>
       <template #footer>
         <div style="display: flex; justify-content: flex-end; gap: 8px;">
-          <NButton secondary @click="banModal = false">取消</NButton>
-          <NButton type="error" :loading="banSaving" @click="submitBan">确认封禁</NButton>
+          <n-button secondary @click="banModal = false">取消</n-button>
+          <n-button type="error" :loading="banSaving" @click="submitBan">确认封禁</n-button>
         </div>
       </template>
-    </NModal>
+    </n-modal>
 
     <!-- 修改备注弹窗 -->
-    <NModal v-model:show="noteModal" preset="card" :title="`修改备注 · ${noteTarget?.card_key || ''}`" style="width: 400px; max-width: 92vw;">
-      <NForm label-placement="top" size="small">
-        <NFormItem label="卡密备注" :show-feedback="false">
-          <NInput v-model:value="noteValue" placeholder="填写客户昵称、订单号或售后备注" :maxlength="200" @keyup.enter="submitNote" />
-        </NFormItem>
-      </NForm>
+    <n-modal v-model:show="noteModal" preset="card" :title="`修改备注 · ${noteTarget?.card_key || ''}`" style="width: 400px; max-width: 92vw;">
+      <n-form label-placement="top" size="small">
+        <n-form-item label="卡密备注" :show-feedback="false">
+          <n-input v-model:value="noteValue" placeholder="填写客户昵称、订单号或售后备注" :maxlength="200" @keyup.enter="submitNote" />
+        </n-form-item>
+      </n-form>
       <template #footer>
         <div style="display: flex; justify-content: flex-end; gap: 8px;">
-          <NButton secondary @click="noteModal = false">取消</NButton>
-          <NButton type="primary" :loading="noteSaving" @click="submitNote">保存备注</NButton>
+          <n-button secondary @click="noteModal = false">取消</n-button>
+          <n-button type="primary" :loading="noteSaving" @click="submitNote">保存备注</n-button>
         </div>
       </template>
-    </NModal>
+    </n-modal>
   </div>
 </template>
 

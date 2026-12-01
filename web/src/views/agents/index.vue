@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { DataTableColumns, TabsInst, TreeOption } from 'naive-ui'
+import type { DataTableColumns, FormInst, FormRules, TabsInst, TreeOption } from 'naive-ui'
 import {
   ChevronDown,
   ChevronsUpDown,
@@ -426,6 +426,7 @@ onMounted(async () => {
 const agentModal = ref(false)
 const agentEditingId = ref<number | null>(null)
 const agentSaving = ref(false)
+const agentFormRef = ref<FormInst | null>(null)
 const agentForm = reactive({
   username: '',
   password: '',
@@ -439,6 +440,25 @@ const agentForm = reactive({
   caps: ['ban', 'unbind', 'freeze'] as string[],
   perms: {} as Record<number, { enabled: boolean, price_yuan: number }>,
 })
+const agentFormRules = computed<FormRules>(() => ({
+  username: agentEditingId.value
+    ? []
+    : [
+        { required: true, message: '请输入登录账号', trigger: ['blur', 'input'] },
+        { pattern: /^[\w.-]{3,32}$/, message: '账号需为 3~32 位字母、数字或 _ . -', trigger: ['blur', 'input'] },
+      ],
+  password: agentEditingId.value
+    ? [
+        {
+          validator: (_rule, val: string) => (!val || val.length >= 6 ? true : new Error('重置密码至少需要 6 位')),
+          trigger: ['blur', 'input'],
+        },
+      ]
+    : [
+        { required: true, message: '请输入初始密码', trigger: ['blur', 'input'] },
+        { min: 6, message: '初始密码至少需要 6 位', trigger: ['blur', 'input'] },
+      ],
+}))
 
 const editingTargetLevel = computed(() => {
   if (agentEditingId.value) {
@@ -541,6 +561,7 @@ function openCreateAgent(parentId: number | null = null) {
     agentForm.perms[ct.id] = { enabled: true, price_yuan: floor / 100 }
   }
   agentModal.value = true
+  nextTick(() => agentFormRef.value?.restoreValidation())
 }
 
 function openEditAgent(ag: AgentItem) {
@@ -565,6 +586,7 @@ function openEditAgent(ag: AgentItem) {
     }
   }
   agentModal.value = true
+  nextTick(() => agentFormRef.value?.restoreValidation())
 }
 
 watch(() => agentForm.parent_id, () => {
@@ -586,6 +608,12 @@ watch(() => agentForm.parent_id, () => {
 })
 
 async function saveAgent() {
+  try {
+    await agentFormRef.value?.validate()
+  }
+  catch {
+    return
+  }
   agentSaving.value = true
   try {
     const allowedCapVals = new Set(availableCaps.value.map(c => c.value))
@@ -612,10 +640,6 @@ async function saveAgent() {
       notify.success('代理资料与拿货价已更新')
     }
     else {
-      if (!agentForm.username.trim() || agentForm.password.length < 6) {
-        agentSaving.value = false
-        return notify.error('请填写用户名及至少 6 位初始密码')
-      }
       const created = await consoleApi.post<{ id: number }>('/agents', {
         username: agentForm.username.trim(),
         password: agentForm.password,
@@ -671,7 +695,23 @@ async function removeAgent(ag: AgentItem) {
 const fundModal = ref(false)
 const fundMode = ref<'adjust' | 'transfer'>('adjust')
 const fundTarget = ref<AgentItem | null>(null)
+const fundFormRef = ref<FormInst | null>(null)
 const fundForm = reactive({ amount_yuan: 100, note: '' })
+const fundFormRules = computed<FormRules>(() => ({
+  amount_yuan: [
+    {
+      required: true,
+      type: 'number',
+      validator: (_rule, val: number | null) => {
+        const fen = Math.round((val || 0) * 100)
+        if (fundMode.value === 'transfer')
+          return fen > 0 ? true : new Error('划转金额必须大于 0')
+        return fen !== 0 ? true : new Error('调整金额不能为 0')
+      },
+      trigger: ['blur', 'change'],
+    },
+  ],
+}))
 const fundBusy = ref(false)
 
 function openFundModal(ag: AgentItem, mode: 'adjust' | 'transfer') {
@@ -680,27 +720,26 @@ function openFundModal(ag: AgentItem, mode: 'adjust' | 'transfer') {
   fundForm.amount_yuan = 100
   fundForm.note = ''
   fundModal.value = true
+  nextTick(() => fundFormRef.value?.restoreValidation())
 }
 
 async function submitFund() {
   if (!fundTarget.value)
     return
+  try {
+    await fundFormRef.value?.validate()
+  }
+  catch {
+    return
+  }
   fundBusy.value = true
   try {
     const fen = Math.round((fundForm.amount_yuan || 0) * 100)
     if (fundMode.value === 'adjust') {
-      if (fen === 0) {
-        fundBusy.value = false
-        return notify.error('调整金额不能为 0')
-      }
       await consoleApi.post(`/agents/${fundTarget.value.id}/balance`, { delta: fen, note: fundForm.note })
       notify.success('余额调整已入账')
     }
     else {
-      if (fen <= 0) {
-        fundBusy.value = false
-        return notify.error('划转金额必须大于 0')
-      }
       const res = await consoleApi.post<{ balance: number, child_balance: number }>(`/agents/${fundTarget.value.id}/transfer`, {
         amount: fen,
         note: fundForm.note,
@@ -1094,12 +1133,12 @@ function exportCurrentCards(format: 'csv' | 'txt') {
 
     <!-- 新增 / 编辑代理与卡种调价弹窗 -->
     <n-modal v-model:show="agentModal" preset="card" :title="agentEditingId ? `编辑代理 · ${agentForm.username}` : '新增代理'" style="width: 680px; max-width: 94vw;">
-      <n-form label-placement="top" size="small">
+      <n-form ref="agentFormRef" :model="agentForm" :rules="agentFormRules" label-placement="top" size="small">
         <div class="grid-2-col">
-          <n-form-item label="登录账号">
+          <n-form-item label="登录账号" path="username">
             <n-input v-model:value="agentForm.username" :disabled="Boolean(agentEditingId)" placeholder="3-32位字母/数字/_.-" />
           </n-form-item>
-          <n-form-item :label="agentEditingId ? '重置密码（留空不修改）' : '初始密码（至少6位）'">
+          <n-form-item :label="agentEditingId ? '重置密码（留空不修改）' : '初始密码（至少6位）'" path="password">
             <n-input v-model:value="agentForm.password" type="password" show-password-on="click" placeholder="输入密码" />
           </n-form-item>
           <n-form-item label="显示昵称">
@@ -1182,14 +1221,14 @@ function exportCurrentCards(format: 'csv' | 'txt') {
       :title="fundMode === 'adjust' ? `余额加扣款 · ${fundTarget?.username}` : `划转余额给 · ${fundTarget?.username}`"
       style="width: 420px; max-width: 92vw;"
     >
-      <n-form label-placement="top" size="small">
+      <n-form ref="fundFormRef" :model="fundForm" :rules="fundFormRules" label-placement="top" size="small">
         <div class="soft-panel" style="margin-bottom: 14px; font-size: 12.5px;">
           <div>目标当前余额：<strong class="mono text-primary">{{ fmtYuan(fundTarget?.balance) }}</strong></div>
           <div v-if="fundMode === 'transfer'" style="margin-top: 4px;">
             本人可用余额：<strong class="mono">{{ fmtYuan(selfNode?.balance) }}</strong>
           </div>
         </div>
-        <n-form-item :label="fundMode === 'adjust' ? '变动金额（元，正数充值 / 负数扣款）' : '划转金额（元）'">
+        <n-form-item :label="fundMode === 'adjust' ? '变动金额（元，正数充值 / 负数扣款）' : '划转金额（元）'" path="amount_yuan">
           <n-input-number
             v-model:value="fundForm.amount_yuan"
             :min="fundMode === 'transfer' ? 0.01 : -10000000"

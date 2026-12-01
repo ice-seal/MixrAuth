@@ -1,21 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue';
-import { useRouter } from 'vue-router';
-import {
-  NCard,
-  NButton,
-  NIcon,
-  NTag,
-  NSelect,
-  NInput,
-  NInputNumber,
-  NForm,
-  NFormItem,
-  NSkeleton,
-  NScrollbar,
-  NEmpty,
-  NAlert,
-} from 'naive-ui';
+import type { FormInst, FormRules } from 'naive-ui';
 import { Wallet, PlusCircle, KeyRound, Users, Sparkles, ArrowRight } from 'lucide-vue-next';
 import { consoleApi } from '@/service';
 import { fmtDuration, fmtTime, fmtYuan } from '@/lib/format';
@@ -28,7 +12,12 @@ const authStore = useAuthStore();
 const data = ref<any>(null);
 const cardTypes = ref<any[]>([]);
 const recentLogs = ref<any[]>([]);
+const quickFormRef = ref<FormInst | null>(null);
 const quickForm = reactive({ card_type_id: null as number | null, count: 10, note: '' });
+const quickFormRules: FormRules = {
+  card_type_id: [{ required: true, type: 'number', message: '请选择授权卡种', trigger: ['blur', 'change'] }],
+  count: [{ required: true, type: 'number', min: 1, max: 200, message: '制卡数量需在 1 ~ 200 之间', trigger: ['blur', 'change'] }],
+};
 const making = ref(false);
 const generated = ref<string[]>([]);
 
@@ -88,9 +77,13 @@ const totalCost = computed(() => (selectedCt.value?.effective_price ?? 0) * Math
 const balanceAfter = computed(() => (data.value?.balance ?? 0) - totalCost.value);
 
 async function quickMake() {
+  try {
+    await quickFormRef.value?.validate();
+  } catch {
+    return;
+  }
   if (!selectedCt.value) return;
   const cnt = Math.floor(quickForm.count || 0);
-  if (cnt < 1 || cnt > 200) return notify.error('制卡数量需在 1 ~ 200 之间');
   if (balanceAfter.value < 0) return notify.error('当前可用余额不足');
   making.value = true;
   try {
@@ -121,66 +114,66 @@ async function quickMake() {
         </p>
       </div>
       <div class="toolbar-group">
-        <NButton secondary @click="router.push('/balance-logs')">余额流水</NButton>
-        <NButton type="primary" @click="router.push('/make-cards')">
-          <template #icon><NIcon :size="15"><PlusCircle /></NIcon></template>
+        <n-button secondary @click="router.push('/balance-logs')">余额流水</n-button>
+        <n-button type="primary" @click="router.push('/make-cards')">
+          <template #icon><n-icon :size="15"><PlusCircle /></n-icon></template>
           前往制卡中心
-        </NButton>
+        </n-button>
       </div>
     </div>
 
     <!-- 骨架屏 -->
     <template v-if="!data">
       <div class="grid-4-col">
-        <NCard v-for="i in 4" :key="i" bordered class="kpi-card">
-          <NSkeleton text style="width: 40%;" />
-          <NSkeleton text style="width: 55%; height: 24px;" />
-          <NSkeleton text style="width: 70%;" />
-        </NCard>
+        <n-card v-for="i in 4" :key="i" bordered class="kpi-card">
+          <n-skeleton text style="width: 40%;" />
+          <n-skeleton text style="width: 55%; height: 24px;" />
+          <n-skeleton text style="width: 70%;" />
+        </n-card>
       </div>
     </template>
 
     <template v-else>
       <!-- 严格 4 列 102px 指标卡（中缝 50% 与下方 2:2 双栏 0px 贯通对齐） -->
       <div class="grid-4-col">
-        <NCard bordered class="kpi-card">
+        <n-card bordered class="kpi-card">
           <div class="kpi-top">
             <span>当前可用余额</span>
             <span class="kpi-icon-badge is-primary">
-              <NIcon :size="14"><Wallet /></NIcon>
+              <n-icon :size="14"><Wallet /></n-icon>
             </span>
           </div>
           <div class="kpi-value text-success">{{ fmtYuan(data.balance) }}</div>
           <div class="kpi-sub">{{ data.max_sub_agents > 0 ? '支持即时制卡与下级 1:1 划转' : '支持即时自助制卡' }}</div>
-        </NCard>
+        </n-card>
 
-        <NCard bordered class="kpi-card" style="cursor: pointer;" @click="router.push('/agents')">
+        <n-card bordered class="kpi-card" style="cursor: pointer;" @click="router.push('/agents')">
           <div class="kpi-top">
             <span>今日制卡</span>
             <span class="kpi-icon-badge">
-              <NIcon :size="14"><PlusCircle /></NIcon>
+              <n-icon :size="14"><PlusCircle /></n-icon>
             </span>
           </div>
           <div class="kpi-value">{{ data.today_cards }}</div>
           <div class="kpi-sub">今日已激活 {{ data.today_activated ?? 0 }} 张</div>
-        </NCard>
+        </n-card>
 
-        <NCard bordered class="kpi-card" style="cursor: pointer;" @click="router.push('/agents')">
+        <n-card bordered class="kpi-card" style="cursor: pointer;" @click="router.push('/agents')">
           <div class="kpi-top">
             <span>累计制卡</span>
             <span class="kpi-icon-badge">
-              <NIcon :size="14"><KeyRound /></NIcon>
+              <n-icon :size="14"><KeyRound /></n-icon>
             </span>
           </div>
           <div class="kpi-value">{{ data.total_cards }}</div>
           <div class="kpi-sub">已激活 {{ data.active_cards }} · 未激活 {{ data.unused_cards }}</div>
-        </NCard>
+        </n-card>
 
-        <NCard bordered class="kpi-card">
+        <n-card bordered class="kpi-card">
           <div class="kpi-top">
             <span>直属下级代理</span>
             <span class="kpi-icon-badge">
-              <NIcon :size="14"><Users /></NIcon>
+              <n-icon :size="14"><Users /></n-icon>
             </span>
           </div>
           <div class="kpi-value">
@@ -188,33 +181,33 @@ async function quickMake() {
             <span class="muted" style="font-size: 14px; font-weight: 400;">/ {{ data.max_sub_agents }}</span>
           </div>
           <div class="kpi-sub">{{ data.max_sub_agents > 0 ? '支持独立定价与防倒挂校验' : '未开通发展下级代理名额' }}</div>
-        </NCard>
+        </n-card>
       </div>
 
       <!-- 严格 2:2（50% 中轴对齐）左右等高双栏 -->
       <div class="grid-2-col agent-split">
         <!-- 左 50%：快捷制卡核算台 -->
-        <NCard title="快捷制卡核算台" bordered class="eq-card">
+        <n-card title="快捷制卡核算台" bordered class="eq-card">
           <template #header-extra>
-            <NTag size="small" :bordered="false" type="info">实时扣款</NTag>
+            <n-tag size="small" :bordered="false" type="info">实时扣款</n-tag>
           </template>
 
-          <NScrollbar style="flex: 1; min-height: 0;">
-            <NEmpty
+          <n-scrollbar style="flex: 1; min-height: 0;">
+            <n-empty
               v-if="cardTypes.length === 0"
               description="暂未分配可制作卡种，请联系管理员或上级代理开通授权"
               style="padding: 48px 0;"
             />
-            <NForm v-else label-placement="top" style="padding-right: 4px;">
-              <NFormItem label="选择授权卡种">
-                <NSelect v-model:value="quickForm.card_type_id" :options="cardTypeOptions" filterable />
-              </NFormItem>
+            <n-form v-else ref="quickFormRef" :model="quickForm" :rules="quickFormRules" label-placement="top" style="padding-right: 4px;">
+              <n-form-item label="选择授权卡种" path="card_type_id">
+                <n-select v-model:value="quickForm.card_type_id" :options="cardTypeOptions" filterable />
+              </n-form-item>
 
-              <NFormItem label="制卡数量（1~200）">
+              <n-form-item label="制卡数量（1~200）" path="count">
                 <div class="qty-preset-row">
-                  <NInputNumber v-model:value="quickForm.count" :min="1" :max="200" style="width: 116px; flex-shrink: 0;" />
+                  <n-input-number v-model:value="quickForm.count" :min="1" :max="200" style="width: 116px; flex-shrink: 0;" />
                   <div class="qty-preset-btns">
-                    <NButton
+                    <n-button
                       v-for="q in [5, 10, 20, 50]"
                       :key="q"
                       size="medium"
@@ -224,14 +217,14 @@ async function quickMake() {
                       @click="quickForm.count = q"
                     >
                       {{ q }}
-                    </NButton>
+                    </n-button>
                   </div>
                 </div>
-              </NFormItem>
+              </n-form-item>
 
-              <NFormItem label="批次备注（可选）">
-                <NInput v-model:value="quickForm.note" placeholder="如：客户订单备注" />
-              </NFormItem>
+              <n-form-item label="批次备注（可选）">
+                <n-input v-model:value="quickForm.note" placeholder="如：客户订单备注" />
+              </n-form-item>
 
               <!-- 实时成本核算框 -->
               <div class="soft-panel" style="margin-bottom: 14px;">
@@ -247,60 +240,60 @@ async function quickMake() {
                   style="margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--yq-divider); font-size: 12.5px;"
                 >
                   <span class="mono muted">当前 {{ fmtYuan(data.balance) }} → 预计结余 {{ fmtYuan(balanceAfter) }}</span>
-                  <NTag size="small" :bordered="false" :type="balanceAfter >= 0 ? 'success' : 'error'">
+                  <n-tag size="small" :bordered="false" :type="balanceAfter >= 0 ? 'success' : 'error'">
                     {{ balanceAfter >= 0 ? '余额充足' : '余额不足' }}
-                  </NTag>
+                  </n-tag>
                 </div>
               </div>
 
-              <NAlert v-if="generated.length > 0" type="success" :show-icon="false">
+              <n-alert v-if="generated.length > 0" type="success" :show-icon="false">
                 <div class="flex-between" style="margin-bottom: 8px;">
                   <strong>本次出卡成功（{{ generated.length }} 张）</strong>
                   <CopyBtn :text="generated.join('\n')" button-text="复制全部" label="已复制全部卡密" size="small" secondary />
                 </div>
-                <NInput type="textarea" readonly :rows="4" :value="generated.join('\n')" class="mono" />
-              </NAlert>
-            </NForm>
-          </NScrollbar>
+                <n-input type="textarea" readonly :rows="4" :value="generated.join('\n')" class="mono" />
+              </n-alert>
+            </n-form>
+          </n-scrollbar>
 
           <template #footer>
             <div class="flex-between">
-              <NButton text size="small" type="primary" @click="router.push('/make-cards')">
+              <n-button text size="small" type="primary" @click="router.push('/make-cards')">
                 前往完整制卡页
-                <template #icon><NIcon :size="13"><ArrowRight /></NIcon></template>
-              </NButton>
-              <NButton
+                <template #icon><n-icon :size="13"><ArrowRight /></n-icon></template>
+              </n-button>
+              <n-button
                 v-if="cardTypes.length > 0"
                 type="primary"
                 :loading="making"
                 :disabled="balanceAfter < 0"
                 @click="quickMake"
               >
-                <template #icon><NIcon :size="14"><Sparkles /></NIcon></template>
+                <template #icon><n-icon :size="14"><Sparkles /></n-icon></template>
                 立即生成卡密
-              </NButton>
+              </n-button>
             </div>
           </template>
-        </NCard>
+        </n-card>
 
         <!-- 右 10 列：平台公告 + 最近余额变动（严格等高堆叠，内部独立滚动） -->
         <div class="agent-right-col">
-          <NCard title="平台代理公告" bordered class="eq-card" style="flex: 1; min-height: 0;">
+          <n-card title="平台代理公告" bordered class="eq-card" style="flex: 1; min-height: 0;">
             <template #header-extra>
               <span class="mono muted" style="font-size: 12px;">{{ data.notices?.length || 0 }} 条</span>
             </template>
-            <NScrollbar style="flex: 1; min-height: 0;">
+            <n-scrollbar style="flex: 1; min-height: 0;">
               <div v-if="data.notices?.length" class="flex-col" style="gap: 10px;">
                 <div v-for="n in data.notices" :key="n.id" class="soft-panel" style="padding: 10px 12px;">
                   <div class="flex-between" style="gap: 8px;">
                     <div class="flex-row" style="gap: 6px; min-width: 0;">
-                      <NTag
+                      <n-tag
                         size="tiny"
                         :bordered="false"
                         :type="n.type === 'popup' ? 'error' : n.type === 'warning' ? 'warning' : 'info'"
                       >
                         {{ n.type === 'popup' ? '强弹窗' : n.type === 'warning' ? '警告' : '通知' }}
-                      </NTag>
+                      </n-tag>
                       <strong class="truncate" style="font-size: 13px;">{{ n.title }}</strong>
                     </div>
                     <span class="mono muted" style="font-size: 11.5px; flex-shrink: 0;">{{ fmtTime(n.created_at) }}</span>
@@ -308,15 +301,15 @@ async function quickMake() {
                   <p class="text-secondary" style="margin: 5px 0 0; font-size: 12.5px; white-space: pre-line;">{{ n.content }}</p>
                 </div>
               </div>
-              <NEmpty v-else size="small" description="暂无平台公告" style="padding: 24px 0;" />
-            </NScrollbar>
-          </NCard>
+              <n-empty v-else size="small" description="暂无平台公告" style="padding: 24px 0;" />
+            </n-scrollbar>
+          </n-card>
 
-          <NCard title="最近余额变动" bordered class="eq-card" style="flex: 1; min-height: 0;">
+          <n-card title="最近余额变动" bordered class="eq-card" style="flex: 1; min-height: 0;">
             <template #header-extra>
-              <NButton text size="small" type="primary" @click="router.push('/balance-logs')">全部流水 →</NButton>
+              <n-button text size="small" type="primary" @click="router.push('/balance-logs')">全部流水 →</n-button>
             </template>
-            <NScrollbar style="flex: 1; min-height: 0;">
+            <n-scrollbar style="flex: 1; min-height: 0;">
               <div v-if="recentLogs.length > 0" class="flex-col" style="gap: 8px;">
                 <div v-for="l in recentLogs" :key="l.id" class="ledger-row">
                   <div style="min-width: 0; flex: 1;">
@@ -334,9 +327,9 @@ async function quickMake() {
                   </span>
                 </div>
               </div>
-              <NEmpty v-else size="small" description="暂无流水记录" style="padding: 24px 0;" />
-            </NScrollbar>
-          </NCard>
+              <n-empty v-else size="small" description="暂无流水记录" style="padding: 24px 0;" />
+            </n-scrollbar>
+          </n-card>
         </div>
       </div>
     </template>

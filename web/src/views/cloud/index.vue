@@ -1,23 +1,6 @@
 ﻿<script setup lang="ts">
-import { computed, h, onMounted, reactive, ref, watch } from 'vue';
-import {
-  NCard,
-  NTabs,
-  NTab,
-  NButton,
-  NIcon,
-  NDataTable,
-  NDatePicker,
-  NTag,
-  NModal,
-  NForm,
-  NFormItem,
-  NInput,
-  NSwitch,
-  NPopconfirm,
-  NTooltip,
-  type DataTableColumns,
-} from 'naive-ui';
+import type { DataTableColumns, FormInst, FormRules, UploadFileInfo } from 'naive-ui'
+import { NButton, NTag, NPopconfirm, NTooltip } from 'naive-ui'
 import { Plus, Upload, Search, FileUp } from 'lucide-vue-next';
 import { consoleApi } from '@/service';
 import { fmtBytes, fmtTime } from '@/lib/format';
@@ -42,7 +25,11 @@ watch(tab, () => {
 const vars = ref<any[]>([]);
 const varModal = ref(false);
 const varEditing = ref(false);
+const varFormRef = ref<FormInst | null>(null);
 const varForm = reactive({ key: '', value: '', remark: '', trial_visible: false, start_at: null as number | null });
+const varFormRules: FormRules = {
+  key: [{ required: true, message: '请输入变量键名', trigger: ['blur', 'input'] }],
+};
 
 async function loadVars() {
   if (!store.activeAppId) {
@@ -71,11 +58,16 @@ function openVar(v?: any) {
       : { key: '', value: '', remark: '', trial_visible: false, start_at: null },
   );
   varModal.value = true;
+  nextTick(() => varFormRef.value?.restoreValidation());
 }
 
 async function saveVar() {
   if (!store.activeAppId) return notify.error('请先选择应用');
-  if (!varForm.key.trim()) return notify.error('请填写变量键名');
+  try {
+    await varFormRef.value?.validate();
+  } catch {
+    return;
+  }
   try {
     await consoleApi.post(`/apps/${encodeURIComponent(store.activeAppId)}/variables`, {
       key: varForm.key.trim(),
@@ -139,8 +131,12 @@ async function delFn(f: any) {
 // 3. 资源文件
 const resources = ref<any[]>([]);
 const resModal = ref(false);
-const resFileInput = ref<HTMLInputElement | null>(null);
+const resFormRef = ref<FormInst | null>(null);
 const resForm = reactive({ name: '', filename: '', content_type: '', data_base64: '', remark: '', enabled: true, trial_visible: false });
+const resFormRules: FormRules = {
+  data_base64: [{ required: true, message: '请先选择要上传的本地文件', trigger: 'change' }],
+  name: [{ required: true, message: '请输入资源标识', trigger: ['blur', 'input'] }],
+};
 const resUploading = ref(false);
 const resEditModal = ref(false);
 const resEditId = ref<number | null>(null);
@@ -192,12 +188,12 @@ async function loadResources() {
 function openResModal() {
   Object.assign(resForm, { name: '', filename: '', content_type: '', data_base64: '', remark: '', enabled: true, trial_visible: false });
   resFileSize.value = 0;
-  if (resFileInput.value) resFileInput.value.value = '';
   resModal.value = true;
+  nextTick(() => resFormRef.value?.restoreValidation());
 }
 
-function onPickFile(e: Event) {
-  const file = (e.target as HTMLInputElement).files?.[0];
+function onUploadFileChange(options: { file: UploadFileInfo }) {
+  const file = options.file.file;
   if (!file) return;
   resForm.filename = file.name;
   resFileSize.value = file.size;
@@ -207,20 +203,25 @@ function onPickFile(e: Event) {
   reader.onload = () => {
     const str = String(reader.result || '');
     resForm.data_base64 = str.includes(',') ? str.split(',')[1]! : str;
+    nextTick(() => resFormRef.value?.restoreValidation());
   };
   reader.readAsDataURL(file);
 }
 
 async function uploadResource() {
   if (!store.activeAppId) return notify.error('请先选择应用');
-  if (!resForm.name.trim() || !resForm.data_base64) return notify.error('请选择文件并填写资源名');
+  try {
+    await resFormRef.value?.validate();
+  } catch {
+    return;
+  }
   resUploading.value = true;
   try {
     await consoleApi.post(`/apps/${encodeURIComponent(store.activeAppId)}/resources`, resForm);
     notify.success('资源文件已上传');
     resModal.value = false;
     Object.assign(resForm, { name: '', filename: '', content_type: '', data_base64: '', remark: '', enabled: true, trial_visible: false });
-    if (resFileInput.value) resFileInput.value.value = '';
+    resFileSize.value = 0;
     await loadResources();
   } catch (e: any) {
     notify.error(e.message);
@@ -499,55 +500,55 @@ const resColumns = computed<DataTableColumns<any>>(() => [
         <p class="page-head-sub">管理远程变量热更新、隔离沙箱云函数与云端静态资源</p>
       </div>
       <div>
-        <NTooltip v-if="tab === 'vars'" :disabled="canWriteCloud">
+        <n-tooltip v-if="tab === 'vars'" :disabled="canWriteCloud">
           <template #trigger>
-            <NButton type="primary" :disabled="!canWriteCloud" @click="openVar()">
-              <template #icon><NIcon :size="15"><Plus /></NIcon></template>
+            <n-button type="primary" :disabled="!canWriteCloud" @click="openVar()">
+              <template #icon><n-icon :size="15"><Plus /></n-icon></template>
               新增变量
-            </NButton>
+            </n-button>
           </template>
           当前角色无云端配置写权限
-        </NTooltip>
-        <NTooltip v-else-if="tab === 'functions'" :disabled="canWriteFunctions">
+        </n-tooltip>
+        <n-tooltip v-else-if="tab === 'functions'" :disabled="canWriteFunctions">
           <template #trigger>
-            <NButton type="primary" :disabled="!canWriteFunctions" @click="openFn()">
-              <template #icon><NIcon :size="15"><Plus /></NIcon></template>
+            <n-button type="primary" :disabled="!canWriteFunctions" @click="openFn()">
+              <template #icon><n-icon :size="15"><Plus /></n-icon></template>
               新建云函数
-            </NButton>
+            </n-button>
           </template>
           仅超级管理员可读写沙箱云函数
-        </NTooltip>
-        <NTooltip v-else :disabled="canWriteCloud">
+        </n-tooltip>
+        <n-tooltip v-else :disabled="canWriteCloud">
           <template #trigger>
-            <NButton type="primary" :disabled="!canWriteCloud" @click="openResModal">
-              <template #icon><NIcon :size="15"><Upload /></NIcon></template>
+            <n-button type="primary" :disabled="!canWriteCloud" @click="openResModal">
+              <template #icon><n-icon :size="15"><Upload /></n-icon></template>
               上传资源
-            </NButton>
+            </n-button>
           </template>
           当前角色无云端资源写权限
-        </NTooltip>
+        </n-tooltip>
       </div>
     </div>
 
-    <NCard bordered class="table-card-fill">
+    <n-card bordered class="table-card-fill">
       <div class="table-toolbar has-tabs">
-        <NTabs v-model:value="tab" type="line" size="small" class="table-toolbar-tabs">
-          <NTab name="vars">
+        <n-tabs v-model:value="tab" type="line" size="small" class="table-toolbar-tabs">
+          <n-tab name="vars">
             远程变量
             <span class="mono muted" style="font-size: 12px; margin-left: 6px;">{{ vars.length }}</span>
-          </NTab>
-          <NTab name="functions">
+          </n-tab>
+          <n-tab name="functions">
             云函数
             <span class="mono muted" style="font-size: 12px; margin-left: 6px;">{{ funcs.length }}</span>
-          </NTab>
-          <NTab name="resources">
+          </n-tab>
+          <n-tab name="resources">
             资源文件
             <span class="mono muted" style="font-size: 12px; margin-left: 6px;">{{ resources.length }}</span>
-          </NTab>
-        </NTabs>
+          </n-tab>
+        </n-tabs>
 
         <div class="table-toolbar-right">
-          <NInput
+          <n-input
             v-model:value="keyword"
             size="small"
             clearable
@@ -555,53 +556,53 @@ const resColumns = computed<DataTableColumns<any>>(() => [
             style="width: 224px;"
           >
             <template #prefix>
-              <NIcon :size="13" class="muted"><Search /></NIcon>
+              <n-icon :size="13" class="muted"><Search /></n-icon>
             </template>
-          </NInput>
+          </n-input>
         </div>
       </div>
 
-      <NDataTable v-if="tab === 'vars'" :columns="varColumns" :data="filteredVars" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="960" flex-height />
-      <NDataTable v-else-if="tab === 'functions'" :columns="fnColumns" :data="filteredFuncs" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="980" flex-height />
-      <NDataTable v-else :columns="resColumns" :data="filteredResources" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="1120" flex-height />
-    </NCard>
+      <n-data-table v-if="tab === 'vars'" :columns="varColumns" :data="filteredVars" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="960" flex-height />
+      <n-data-table v-else-if="tab === 'functions'" :columns="fnColumns" :data="filteredFuncs" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="980" flex-height />
+      <n-data-table v-else :columns="resColumns" :data="filteredResources" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="1120" flex-height />
+    </n-card>
 
     <!-- 变量 Modal（520px） -->
-    <NModal v-model:show="varModal" preset="card" :title="varEditing ? '编辑远程变量' : '新增远程变量'" style="width: 520px;">
-      <NForm label-placement="top">
-        <NFormItem label="变量键名">
-          <NInput v-model:value="varForm.key" :disabled="varEditing" placeholder="如 api_url" class="mono" />
-        </NFormItem>
-        <NFormItem label="变量值（支持纯文本或 JSON）">
-          <NInput v-model:value="varForm.value" type="textarea" :rows="4" class="mono" />
-        </NFormItem>
-        <NFormItem label="定时生效时间（可选，留空立即下发）">
-          <NDatePicker
+    <n-modal v-model:show="varModal" preset="card" :title="varEditing ? '编辑远程变量' : '新增远程变量'" style="width: 520px;">
+      <n-form ref="varFormRef" :model="varForm" :rules="varFormRules" label-placement="top">
+        <n-form-item label="变量键名" path="key">
+          <n-input v-model:value="varForm.key" :disabled="varEditing" placeholder="如 api_url" class="mono" />
+        </n-form-item>
+        <n-form-item label="变量值（支持纯文本或 JSON）">
+          <n-input v-model:value="varForm.value" type="textarea" :rows="4" class="mono" />
+        </n-form-item>
+        <n-form-item label="定时生效时间（可选，留空立即下发）">
+          <n-date-picker
             v-model:value="varForm.start_at"
             type="datetime"
             clearable
             placeholder="留空则保存后立即生效"
             style="width: 100%;"
           />
-        </NFormItem>
-        <NFormItem label="备注">
-          <NInput v-model:value="varForm.remark" placeholder="可选" />
-        </NFormItem>
+        </n-form-item>
+        <n-form-item label="备注">
+          <n-input v-model:value="varForm.remark" placeholder="可选" />
+        </n-form-item>
         <div class="soft-panel flex-between">
           <div>
             <div style="font-size: 13px; font-weight: 500;">允许免费试用会话读取</div>
             <div class="muted" style="font-size: 12px;">核心业务参数建议保持关闭</div>
           </div>
-          <NSwitch v-model:value="varForm.trial_visible" />
+          <n-switch v-model:value="varForm.trial_visible" />
         </div>
-      </NForm>
+      </n-form>
       <template #footer>
         <div class="flex-row" style="justify-content: flex-end;">
-          <NButton secondary @click="varModal = false">取消</NButton>
-          <NButton type="primary" @click="saveVar">保存变量</NButton>
+          <n-button secondary @click="varModal = false">取消</n-button>
+          <n-button type="primary" @click="saveVar">保存变量</n-button>
         </div>
       </template>
-    </NModal>
+    </n-modal>
 
     <!-- 宽屏分栏云函数工作台（左编辑+模拟 ctx/console 调试｜右交互式 params/ctx 字典+点击插入+C++ SDK 示例） -->
     <CloudFunctionWorkbench
@@ -614,13 +615,12 @@ const resColumns = computed<DataTableColumns<any>>(() => [
     />
 
     <!-- 上传资源 Modal（520px） -->
-    <NModal v-model:show="resModal" preset="card" title="上传资源文件" style="width: 520px;">
-      <NForm label-placement="top">
-        <NFormItem label="选择本地文件">
-          <input ref="resFileInput" type="file" style="display: none;" @change="onPickFile" />
+    <n-modal v-model:show="resModal" preset="card" title="上传资源文件" style="width: 520px;">
+      <n-form ref="resFormRef" :model="resForm" :rules="resFormRules" label-placement="top">
+        <n-form-item label="选择本地文件" path="data_base64">
           <div class="soft-panel flex-between" style="width: 100%; padding: 10px 12px;">
             <div class="flex-row" style="min-width: 0; gap: 8px;">
-              <NIcon :size="16" class="text-primary"><FileUp /></NIcon>
+              <n-icon :size="16" class="text-primary"><FileUp /></n-icon>
               <div style="min-width: 0;">
                 <div class="truncate" style="font-size: 13px; font-weight: 500;">
                   {{ resForm.filename || '未选择文件' }}
@@ -630,65 +630,73 @@ const resColumns = computed<DataTableColumns<any>>(() => [
                 </div>
               </div>
             </div>
-            <NButton size="small" secondary @click="resFileInput?.click()">
-              {{ resForm.filename ? '重新选择' : '选择文件' }}
-            </NButton>
+            <n-upload
+              :default-upload="false"
+              :show-file-list="false"
+              :file-list="[]"
+              style="width: auto; flex-shrink: 0;"
+              @change="onUploadFileChange"
+            >
+              <n-button size="small" secondary>
+                {{ resForm.filename ? '重新选择' : '选择文件' }}
+              </n-button>
+            </n-upload>
           </div>
-        </NFormItem>
-        <NFormItem label="资源标识（SDK 按此名下载）">
-          <NInput v-model:value="resForm.name" :maxlength="64" placeholder="如 plugin.dll" class="mono" />
-        </NFormItem>
-        <NFormItem label="备注">
-          <NInput v-model:value="resForm.remark" placeholder="可选" />
-        </NFormItem>
+        </n-form-item>
+        <n-form-item label="资源标识（SDK 按此名下载）" path="name">
+          <n-input v-model:value="resForm.name" :maxlength="64" placeholder="如 plugin.dll" class="mono" />
+        </n-form-item>
+        <n-form-item label="备注">
+          <n-input v-model:value="resForm.remark" placeholder="可选" />
+        </n-form-item>
         <div class="soft-panel flex-between">
           <div>
             <div style="font-size: 13px; font-weight: 500;">允许免费试用会话下载</div>
             <div class="muted" style="font-size: 12px;">付费核心资源建议保持关闭（默认仅正式卡可下）</div>
           </div>
-          <NSwitch v-model:value="resForm.trial_visible" />
+          <n-switch v-model:value="resForm.trial_visible" />
         </div>
-      </NForm>
+      </n-form>
       <template #footer>
         <div class="flex-row" style="justify-content: flex-end;">
-          <NButton secondary @click="resModal = false">取消</NButton>
-          <NButton type="primary" :loading="resUploading" @click="uploadResource">上传资源</NButton>
+          <n-button secondary @click="resModal = false">取消</n-button>
+          <n-button type="primary" :loading="resUploading" @click="uploadResource">上传资源</n-button>
         </div>
       </template>
-    </NModal>
+    </n-modal>
 
     <!-- 编辑资源属性 Modal（460px） -->
-    <NModal v-model:show="resEditModal" preset="card" :title="`编辑资源属性 · ${resEditForm.name}`" style="width: 460px;">
-      <NForm label-placement="top">
-        <NFormItem label="下载文件名">
-          <NInput v-model:value="resEditForm.filename" placeholder="客户端保存时建议使用的文件名" />
-        </NFormItem>
-        <NFormItem label="备注">
-          <NInput v-model:value="resEditForm.remark" placeholder="资源用途或版本说明" />
-        </NFormItem>
+    <n-modal v-model:show="resEditModal" preset="card" :title="`编辑资源属性 · ${resEditForm.name}`" style="width: 460px;">
+      <n-form label-placement="top">
+        <n-form-item label="下载文件名">
+          <n-input v-model:value="resEditForm.filename" placeholder="客户端保存时建议使用的文件名" />
+        </n-form-item>
+        <n-form-item label="备注">
+          <n-input v-model:value="resEditForm.remark" placeholder="资源用途或版本说明" />
+        </n-form-item>
         <div class="flex-col" style="gap: 8px;">
           <div class="soft-panel flex-between">
             <div>
               <div style="font-size: 13px; font-weight: 500;">开放客户端下载</div>
               <div class="muted" style="font-size: 12px;">停用后客户端请求该资源将返回不可用</div>
             </div>
-            <NSwitch v-model:value="resEditForm.enabled" />
+            <n-switch v-model:value="resEditForm.enabled" />
           </div>
           <div class="soft-panel flex-between">
             <div>
               <div style="font-size: 13px; font-weight: 500;">允许免费试用会话下载</div>
               <div class="muted" style="font-size: 12px;">付费核心资源建议保持关闭</div>
             </div>
-            <NSwitch v-model:value="resEditForm.trial_visible" />
+            <n-switch v-model:value="resEditForm.trial_visible" />
           </div>
         </div>
-      </NForm>
+      </n-form>
       <template #footer>
         <div class="flex-row" style="justify-content: flex-end;">
-          <NButton secondary @click="resEditModal = false">取消</NButton>
-          <NButton type="primary" :loading="resEditSaving" @click="saveResEdit">保存修改</NButton>
+          <n-button secondary @click="resEditModal = false">取消</n-button>
+          <n-button type="primary" :loading="resEditSaving" @click="saveResEdit">保存修改</n-button>
         </div>
       </template>
-    </NModal>
+    </n-modal>
   </div>
 </template>

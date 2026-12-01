@@ -1,24 +1,6 @@
 ﻿<script setup lang="ts">
-import { computed, h, onMounted, reactive, ref, watch } from 'vue';
-import {
-  NCard,
-  NButton,
-  NIcon,
-  NDataTable,
-  NTag,
-  NModal,
-  NDrawer,
-  NDrawerContent,
-  NPagination,
-  NForm,
-  NFormItem,
-  NInput,
-  NInputNumber,
-  NSwitch,
-  NPopconfirm,
-  NTooltip,
-  type DataTableColumns,
-} from 'naive-ui';
+import type { DataTableColumns, FormInst, FormRules } from 'naive-ui'
+import { NButton, NTag, NPopconfirm } from 'naive-ui'
 import { Plus, Search, RotateCcw } from 'lucide-vue-next';
 import { consoleApi } from '@/service';
 import { fmtDuration, fmtTime, fmtYuan } from '@/lib/format';
@@ -34,6 +16,7 @@ const loading = ref(false);
 const modalOpen = ref(false);
 const saving = ref(false);
 const editingId = ref<number | null>(null);
+const formRef = ref<FormInst | null>(null);
 
 const form = reactive({
   name: '',
@@ -51,6 +34,12 @@ const form = reactive({
   enabled: true,
   sort: 10,
 });
+const formRules = computed<FormRules>(() => ({
+  name: [{ required: true, message: '请输入卡种名称', trigger: ['blur', 'input'] }],
+  duration_hours: form.is_permanent
+    ? []
+    : [{ required: true, type: 'number', min: 0.1, message: '请输入大于 0 的有效时长', trigger: ['blur', 'change'] }],
+}));
 
 async function load() {
   if (!store.activeAppId) {
@@ -89,6 +78,7 @@ function openCreate() {
     sort: 10,
   });
   modalOpen.value = true;
+  nextTick(() => formRef.value?.restoreValidation());
 }
 
 function openEdit(ct: any) {
@@ -110,11 +100,16 @@ function openEdit(ct: any) {
     sort: ct.sort,
   });
   modalOpen.value = true;
+  nextTick(() => formRef.value?.restoreValidation());
 }
 
 async function save() {
   if (!editingId.value && !store.activeAppId) return notify.error('请先选择应用');
-  if (!form.name.trim()) return notify.error('请输入卡种名称');
+  try {
+    await formRef.value?.validate();
+  } catch {
+    return;
+  }
   saving.value = true;
   const payload = {
     name: form.name.trim(),
@@ -475,19 +470,19 @@ const columns = computed<DataTableColumns<any>>(() => [
         <h1 class="page-head-title">卡种规则</h1>
         <p class="page-head-sub">定义卡密时长、点卡点数、设备上限、周期免费解绑、单机周期限用与代理拿货基准价</p>
       </div>
-      <NTooltip :disabled="canWriteCardTypes">
+      <n-tooltip :disabled="canWriteCardTypes">
         <template #trigger>
-          <NButton type="primary" :disabled="!canWriteCardTypes" @click="openCreate">
-            <template #icon><NIcon :size="15"><Plus /></NIcon></template>
+          <n-button type="primary" :disabled="!canWriteCardTypes" @click="openCreate">
+            <template #icon><n-icon :size="15"><Plus /></n-icon></template>
             新建卡种
-          </NButton>
+          </n-button>
         </template>
         当前角色无卡种写权限
-      </NTooltip>
+      </n-tooltip>
     </div>
 
-    <NCard bordered class="table-card-fill">
-      <NDataTable
+    <n-card bordered class="table-card-fill">
+      <n-data-table
         class="card-types-table"
         :columns="columns"
         :data="list"
@@ -498,95 +493,95 @@ const columns = computed<DataTableColumns<any>>(() => [
         :scroll-x="1200"
         flex-height
       />
-    </NCard>
+    </n-card>
 
-    <NModal v-model:show="modalOpen" preset="card" :title="editingId ? '编辑卡种' : '新建卡种'" style="width: 540px;">
-      <NForm label-placement="top">
-        <NFormItem label="卡种名称">
-          <NInput v-model:value="form.name" placeholder="如：月卡 / 100点卡" />
-        </NFormItem>
+    <n-modal v-model:show="modalOpen" preset="card" :title="editingId ? '编辑卡种' : '新建卡种'" style="width: 540px;">
+      <n-form ref="formRef" :model="form" :rules="formRules" label-placement="top">
+        <n-form-item label="卡种名称" path="name">
+          <n-input v-model:value="form.name" placeholder="如：月卡 / 100点卡" />
+        </n-form-item>
 
         <div class="soft-panel flex-between" style="margin-bottom: 16px;">
           <div>
             <div style="font-size: 13px; font-weight: 500;">永久卡 / 纯点卡</div>
             <div class="muted" style="font-size: 12px;">不按时长到期，适合永久授权或纯按次点卡</div>
           </div>
-          <NSwitch v-model:value="form.is_permanent" />
+          <n-switch v-model:value="form.is_permanent" />
         </div>
 
         <div class="form-grid-2">
-          <NFormItem :label="form.is_permanent ? '有效时长（永久卡不计时）' : '有效时长（小时，720=30天）'">
-            <NInput v-if="form.is_permanent" value="永久有效" disabled />
-            <NInputNumber v-else v-model:value="form.duration_hours" :min="0.1" style="width: 100%;" />
-          </NFormItem>
-          <NFormItem label="附带点数（0 表示非点卡）">
-            <NInputNumber v-model:value="form.points" :min="0" style="width: 100%;" />
-          </NFormItem>
-          <NFormItem label="代理拿货基准价（元）">
-            <NInputNumber v-model:value="form.price_yuan" :min="0" :precision="2" style="width: 100%;" />
-          </NFormItem>
-          <NFormItem label="最大同时绑定设备数">
-            <NInputNumber v-model:value="form.max_devices" :min="1" :max="100" style="width: 100%;" />
-          </NFormItem>
-          <NFormItem label="周期免费解绑次数">
-            <NInputNumber v-model:value="form.free_unbinds" :min="0" style="width: 100%;" />
-          </NFormItem>
-          <NFormItem label="免费解绑周期（天）">
-            <NInputNumber v-model:value="form.free_unbind_period_days" :min="0" style="width: 100%;" />
-          </NFormItem>
-          <NFormItem label="单机周期限用次数（0 不限）">
-            <NInputNumber v-model:value="form.hwid_use_limit" :min="0" :max="10000" style="width: 100%;" />
-          </NFormItem>
-          <NFormItem label="限用周期（天，0 为终身累计）">
-            <NInputNumber
+          <n-form-item :label="form.is_permanent ? '有效时长（永久卡不计时）' : '有效时长（小时，720=30天）'" path="duration_hours">
+            <n-input v-if="form.is_permanent" value="永久有效" disabled />
+            <n-input-number v-else v-model:value="form.duration_hours" :min="0.1" style="width: 100%;" />
+          </n-form-item>
+          <n-form-item label="附带点数（0 表示非点卡）">
+            <n-input-number v-model:value="form.points" :min="0" style="width: 100%;" />
+          </n-form-item>
+          <n-form-item label="代理拿货基准价（元）">
+            <n-input-number v-model:value="form.price_yuan" :min="0" :precision="2" style="width: 100%;" />
+          </n-form-item>
+          <n-form-item label="最大同时绑定设备数">
+            <n-input-number v-model:value="form.max_devices" :min="1" :max="100" style="width: 100%;" />
+          </n-form-item>
+          <n-form-item label="周期免费解绑次数">
+            <n-input-number v-model:value="form.free_unbinds" :min="0" style="width: 100%;" />
+          </n-form-item>
+          <n-form-item label="免费解绑周期（天）">
+            <n-input-number v-model:value="form.free_unbind_period_days" :min="0" style="width: 100%;" />
+          </n-form-item>
+          <n-form-item label="单机周期限用次数（0 不限）">
+            <n-input-number v-model:value="form.hwid_use_limit" :min="0" :max="10000" style="width: 100%;" />
+          </n-form-item>
+          <n-form-item label="限用周期（天，0 为终身累计）">
+            <n-input-number
               v-model:value="form.hwid_use_period_days"
               :min="0"
               :max="3650"
               :disabled="form.hwid_use_limit <= 0"
               style="width: 100%;"
             />
-          </NFormItem>
-          <NFormItem label="卡密前缀（可选）">
-            <NInput v-model:value="form.prefix" placeholder="如 VIP" class="mono" />
-          </NFormItem>
-          <NFormItem label="排序值（小靠前）">
-            <NInputNumber v-model:value="form.sort" style="width: 100%;" />
-          </NFormItem>
+          </n-form-item>
+          <n-form-item label="卡密前缀（可选）">
+            <n-input v-model:value="form.prefix" placeholder="如 VIP" class="mono" />
+          </n-form-item>
+          <n-form-item label="排序值（小靠前）">
+            <n-input-number v-model:value="form.sort" style="width: 100%;" />
+          </n-form-item>
         </div>
 
         <div class="flex-row" style="gap: 24px;">
           <div class="flex-row">
-            <NSwitch v-model:value="form.enabled" size="small" />
+            <n-switch v-model:value="form.enabled" size="small" />
             <span style="font-size: 13px;">启用此卡种</span>
           </div>
           <div class="flex-row">
-            <NSwitch v-model:value="form.agent_allowed" size="small" />
+            <n-switch v-model:value="form.agent_allowed" size="small" />
             <span style="font-size: 13px;">允许代理商制卡</span>
           </div>
         </div>
-      </NForm>
+      </n-form>
       <template #footer>
         <div class="flex-row" style="justify-content: flex-end;">
-          <NButton secondary @click="modalOpen = false">取消</NButton>
-          <NButton type="primary" :loading="saving" @click="save">保存规则</NButton>
+          <n-button secondary @click="modalOpen = false">取消</n-button>
+          <n-button type="primary" :loading="saving" @click="save">保存规则</n-button>
         </div>
       </template>
-    </NModal>
+    </n-modal>
 
-    <NDrawer v-model:show="usesOpen" :width="920" style="max-width: 96vw;">
-      <NDrawerContent v-if="usesCt" closable body-content-style="display:flex;flex-direction:column;gap:12px;height:100%;">
+    <n-drawer v-model:show="usesOpen" :width="920" style="max-width: 96vw;">
+      <n-drawer-content v-if="usesCt" closable body-content-style="display:flex;flex-direction:column;gap:12px;height:100%;">
         <template #header>
           <div class="flex-row" style="gap: 8px; flex-wrap: wrap;">
             <span>单机限用记录 · {{ usesCt.name }}</span>
-            <NTag size="small" :bordered="false" :type="usesCt.hwid_use_limit > 0 ? 'warning' : 'default'">
+            <n-tag size="small" :bordered="false" :type="usesCt.hwid_use_limit > 0 ? 'warning' : 'default'">
               {{ usesRuleText }}
-            </NTag>
+            </n-tag>
           </div>
         </template>
 
         <div class="flex-between" style="gap: 10px; flex-wrap: wrap;">
           <div class="toolbar-group" style="flex: 1; min-width: 240px;">
-            <NInput
+            <n-input
               v-model:value="usesQuery"
               size="small"
               placeholder="搜索机器码 HWID 或卡密"
@@ -595,23 +590,23 @@ const columns = computed<DataTableColumns<any>>(() => [
               @keyup.enter="() => { usesPage = 1; loadHwidUses(); }"
               @clear="() => { usesPage = 1; loadHwidUses(); }"
             >
-              <template #prefix><NIcon :size="13" class="muted"><Search /></NIcon></template>
-            </NInput>
-            <NButton size="small" secondary @click="() => { usesPage = 1; loadHwidUses(); }">查询</NButton>
+              <template #prefix><n-icon :size="13" class="muted"><Search /></n-icon></template>
+            </n-input>
+            <n-button size="small" secondary @click="() => { usesPage = 1; loadHwidUses(); }">查询</n-button>
           </div>
-          <NPopconfirm v-if="canWriteCardTypes && usesTotal > 0" @positive-click="() => resetHwidUse()">
+          <n-popconfirm v-if="canWriteCardTypes && usesTotal > 0" @positive-click="() => resetHwidUse()">
             <template #trigger>
-              <NButton type="warning" secondary size="small" :loading="resettingHwid === '__ALL__'">
-                <template #icon><NIcon :size="13"><RotateCcw /></NIcon></template>
+              <n-button type="warning" secondary size="small" :loading="resettingHwid === '__ALL__'">
+                <template #icon><n-icon :size="13"><RotateCcw /></n-icon></template>
                 重置全部机器
-              </NButton>
+              </n-button>
             </template>
             确认清空「{{ usesCt.name }}」下全部 {{ usesTotal }} 台机器的限用记录？（不影响已激活卡密）
-          </NPopconfirm>
+          </n-popconfirm>
         </div>
 
         <div style="flex: 1; min-height: 0;">
-          <NDataTable
+          <n-data-table
             :columns="usesColumns"
             :data="usesList"
             :loading="usesLoading"
@@ -625,7 +620,7 @@ const columns = computed<DataTableColumns<any>>(() => [
 
         <div v-if="usesTotal > 0" class="flex-between">
           <span class="muted" style="font-size: 12px;">共 {{ usesTotal }} 台机器记录 · 重置不会影响已激活卡密的正常使用</span>
-          <NPagination
+          <n-pagination
             v-if="usesTotal > 20"
             v-model:page="usesPage"
             :page-count="Math.ceil(usesTotal / 20)"
@@ -633,8 +628,8 @@ const columns = computed<DataTableColumns<any>>(() => [
             @update:page="loadHwidUses"
           />
         </div>
-      </NDrawerContent>
-    </NDrawer>
+      </n-drawer-content>
+    </n-drawer>
   </div>
 </template>
 

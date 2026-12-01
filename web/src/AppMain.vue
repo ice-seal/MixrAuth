@@ -47,6 +47,7 @@ const naiveLocale = computed(() => {
     :date-locale="naiveLocale.dateLocale"
     :theme-overrides="appStore.theme"
   >
+    <n-global-style />
     <naive-provider>
       <router-view />
       <Watermark :show-watermark="appStore.showWatermark" />

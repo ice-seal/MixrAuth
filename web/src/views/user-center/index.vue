@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { FormInst, FormRules } from 'naive-ui'
 import { KeyRound } from 'lucide-vue-next'
 import { AGENT_CAP_LABELS, fmtTime, fmtYuan } from '@/lib/format'
 import { consoleApi } from '@/service'
@@ -6,16 +7,31 @@ import { useAuthStore } from '@/store'
 import { notify } from '@/ui/toast'
 
 const authStore = useAuthStore()
+const formRef = ref<FormInst | null>(null)
 const form = reactive({ old_password: '', new_password: '', confirm: '' })
+const formRules: FormRules = {
+  old_password: [{ required: true, message: '请输入当前密码', trigger: ['blur', 'input'] }],
+  new_password: [
+    { required: true, message: '请输入新密码', trigger: ['blur', 'input'] },
+    { min: 8, message: '新密码至少需要 8 位', trigger: ['blur', 'input'] },
+  ],
+  confirm: [
+    { required: true, message: '请再次输入新密码', trigger: ['blur', 'input'] },
+    {
+      validator: (_rule, val: string) => (val === form.new_password ? true : new Error('两次输入的新密码不一致')),
+      trigger: ['blur', 'input'],
+    },
+  ],
+}
 const busy = ref(false)
 
 async function changePass() {
-  if (!form.old_password)
-    return notify.error('请输入当前密码')
-  if (form.new_password.length < 8)
-    return notify.error('新密码至少需要 8 位')
-  if (form.new_password !== form.confirm)
-    return notify.error('两次输入的新密码不一致')
+  try {
+    await formRef.value?.validate()
+  }
+  catch {
+    return
+  }
 
   busy.value = true
   try {
@@ -89,14 +105,14 @@ async function changePass() {
       </n-card>
 
       <n-card title="修改登录密码" bordered class="eq-card">
-        <n-form label-placement="top" @submit.prevent="changePass">
-          <n-form-item label="当前密码">
+        <n-form ref="formRef" :model="form" :rules="formRules" label-placement="top" @submit.prevent="changePass">
+          <n-form-item label="当前密码" path="old_password">
             <n-input v-model:value="form.old_password" type="password" show-password-on="click" placeholder="输入当前登录密码" />
           </n-form-item>
-          <n-form-item label="新密码（至少 8 位）">
+          <n-form-item label="新密码（至少 8 位）" path="new_password">
             <n-input v-model:value="form.new_password" type="password" show-password-on="click" placeholder="设置新的登录密码" />
           </n-form-item>
-          <n-form-item label="确认新密码" :show-feedback="false">
+          <n-form-item label="确认新密码" path="confirm">
             <n-input v-model:value="form.confirm" type="password" show-password-on="click" placeholder="再次输入新密码" @keyup.enter="changePass" />
           </n-form-item>
         </n-form>

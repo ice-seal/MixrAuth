@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { DataTableColumns } from 'naive-ui'
+import type { DataTableColumns, FormInst, FormRules } from 'naive-ui'
 import { Megaphone, Plus, RotateCcw, Search } from 'lucide-vue-next'
 import { NButton, NPopconfirm, NSwitch, NTag } from 'naive-ui'
 import { fmtTime } from '@/lib/format'
@@ -197,6 +197,7 @@ const filteredAgentList = computed(() => {
 
 // ==================== 统一发布 / 编辑弹窗 ====================
 const modalOpen = ref(false)
+const formRef = ref<FormInst | null>(null)
 const form = reactive({
   id: 0,
   scope: 'client' as AnnScope,
@@ -209,6 +210,21 @@ const form = reactive({
   start_at: null as number | null,
   end_at: null as number | null,
 })
+const formRules = computed<FormRules>(() => ({
+  app_id: form.scope === 'client'
+    ? [{ required: true, message: '请选择所属应用', trigger: ['blur', 'change'] }]
+    : [],
+  title: [{ required: true, message: '请输入公告标题', trigger: ['blur', 'input'] }],
+  end_at: [
+    {
+      validator: (_rule, val: number | null) =>
+        form.start_at !== null && val !== null && form.start_at >= val
+          ? new Error('结束时间必须晚于开始时间')
+          : true,
+      trigger: ['blur', 'change'],
+    },
+  ],
+}))
 
 const canCreateAny = computed(() => canWriteClient.value || canWriteAgent.value)
 
@@ -237,6 +253,7 @@ function openCreate(preferScope?: AnnScope) {
     end_at: null,
   })
   modalOpen.value = true
+  nextTick(() => formRef.value?.restoreValidation())
 }
 
 function openEdit(scope: AnnScope, row: ClientAnnouncement | AgentNotice) {
@@ -253,16 +270,16 @@ function openEdit(scope: AnnScope, row: ClientAnnouncement | AgentNotice) {
     end_at: row.end_at ?? null,
   })
   modalOpen.value = true
+  nextTick(() => formRef.value?.restoreValidation())
 }
 
 async function saveForm() {
-  if (!form.title.trim())
-    return notify.error('请输入公告标题')
-  if (form.scope === 'client' && !form.app_id)
-    return notify.error('请选择所属应用')
-
-  if (form.start_at !== null && form.end_at !== null && form.start_at >= form.end_at)
-    return notify.error('结束时间必须晚于开始时间')
+  try {
+    await formRef.value?.validate()
+  }
+  catch {
+    return
+  }
 
   const payload = {
     title: form.title.trim(),
@@ -555,7 +572,7 @@ const agentColumns = computed(() => buildColumns('agent'))
       :title="form.id ? '编辑公告' : '发布公告'"
       style="width: 560px; max-width: 94vw;"
     >
-      <n-form label-placement="top" size="small">
+      <n-form ref="formRef" :model="form" :rules="formRules" label-placement="top" size="small">
         <n-form-item label="发布受众">
           <n-radio-group v-model:value="form.scope" :disabled="Boolean(form.id)">
             <n-radio-button v-if="canWriteClient" value="client">
@@ -567,7 +584,7 @@ const agentColumns = computed(() => buildColumns('agent'))
           </n-radio-group>
         </n-form-item>
 
-        <n-form-item v-if="form.scope === 'client'" label="所属应用">
+        <n-form-item v-if="form.scope === 'client'" label="所属应用" path="app_id">
           <n-select
             v-model:value="form.app_id"
             :options="appFormOptions"
@@ -576,7 +593,7 @@ const agentColumns = computed(() => buildColumns('agent'))
           />
         </n-form-item>
 
-        <n-form-item label="公告标题">
+        <n-form-item label="公告标题" path="title">
           <n-input v-model:value="form.title" :maxlength="120" placeholder="输入简明清晰的公告标题" />
         </n-form-item>
 
@@ -599,7 +616,7 @@ const agentColumns = computed(() => buildColumns('agent'))
               placeholder="立即生效"
             />
           </n-form-item>
-          <n-form-item label="截止失效时间（留空长期有效）">
+          <n-form-item label="截止失效时间（留空长期有效）" path="end_at">
             <n-date-picker
               v-model:value="form.end_at"
               type="datetime"

@@ -1,27 +1,6 @@
 ﻿<script setup lang="ts">
-import { computed, h, onMounted, reactive, ref, watch } from 'vue';
-import { useRouter } from 'vue-router';
-import {
-  NCard,
-  NTabs,
-  NTab,
-  NButton,
-  NIcon,
-  NInput,
-  NSelect,
-  NSwitch,
-  NDatePicker,
-  NDataTable,
-  NTag,
-  NPagination,
-  NPopconfirm,
-  NScrollbar,
-  NEmpty,
-  NModal,
-  NForm,
-  NFormItem,
-  type DataTableColumns,
-} from 'naive-ui';
+import type { DataTableColumns, FormInst, FormRules } from 'naive-ui'
+import { NButton, NTag, NPopconfirm } from 'naive-ui'
 import type { EChartsCoreOption } from 'echarts/core';
 import { Plus, Download, Search, RotateCcw, ShieldAlert, Hash, Ban, Sparkles, Trash2, BookOpen } from 'lucide-vue-next';
 import { consoleApi } from '@/service';
@@ -93,6 +72,7 @@ const blTypeFilter = ref<'all' | 'ip' | 'hwid'>('all');
 const blQuery = ref('');
 const blModalOpen = ref(false);
 const blSaving = ref(false);
+const blFormRef = ref<FormInst | null>(null);
 const blForm = reactive({
   list: 'black' as 'black' | 'white',
   type: 'ip' as 'ip' | 'hwid',
@@ -101,6 +81,16 @@ const blForm = reactive({
   global: true,
   expire_at: null as number | null,
 });
+const blFormRules: FormRules = {
+  value: [{ required: true, message: '请输入目标 IP 或设备码', trigger: ['blur', 'input'] }],
+  expire_at: [
+    {
+      validator: (_rule, val: number | null) =>
+        val === null || val > Date.now() ? true : new Error('过期时间必须晚于当前时间'),
+      trigger: ['blur', 'change'],
+    },
+  ],
+};
 
 const hasBlFilters = computed(
   () => blScope.value !== 'app' || blListFilter.value !== 'all' || blTypeFilter.value !== 'all' || Boolean(blQuery.value.trim()),
@@ -123,6 +113,7 @@ function openBlModal() {
   blForm.global = true;
   blForm.expire_at = null;
   blModalOpen.value = true;
+  nextTick(() => blFormRef.value?.restoreValidation());
 }
 
 // 审计日志（默认「全站含平台事件」，解决平台级操作日志不可见问题）
@@ -252,9 +243,12 @@ async function loadBl() {
 }
 
 async function addBl() {
-  if (!blForm.value.trim()) return notify.error('请输入目标 IP 或设备码');
+  try {
+    await blFormRef.value?.validate();
+  } catch {
+    return;
+  }
   if (!blForm.global && !store.activeAppId) return notify.error('请先选择应用，或开启全局生效');
-  if (blForm.expire_at !== null && blForm.expire_at <= Date.now()) return notify.error('过期时间必须晚于当前时间');
   blSaving.value = true;
   try {
     await consoleApi.post('/blacklist', {
@@ -559,75 +553,75 @@ const integrityLabel = computed(() => {
         <p class="page-head-sub">程序 SHA-256 指纹白名单、反调试/篡改风控上报、免费试用、黑白名单与操作审计</p>
       </div>
       <div class="toolbar-group">
-        <NButton v-if="tab === 'blacklist' && canWriteSecurity" type="primary" @click="openBlModal">
-          <template #icon><NIcon :size="14"><Plus /></NIcon></template>
+        <n-button v-if="tab === 'blacklist' && canWriteSecurity" type="primary" @click="openBlModal">
+          <template #icon><n-icon :size="14"><Plus /></n-icon></template>
           添加规则
-        </NButton>
-        <NButton v-else-if="tab === 'logs'" secondary @click="exportLogs">
-          <template #icon><NIcon :size="14"><Download /></NIcon></template>
+        </n-button>
+        <n-button v-else-if="tab === 'logs'" secondary @click="exportLogs">
+          <template #icon><n-icon :size="14"><Download /></n-icon></template>
           导出日志 CSV
-        </NButton>
+        </n-button>
       </div>
     </div>
 
-    <NTabs v-model:value="tab" type="line" style="flex-shrink: 0;">
-      <NTab name="risk">指纹与风控 ({{ riskTotal }})</NTab>
-      <NTab name="trials">免费试用 ({{ trialTotal }})</NTab>
-      <NTab name="blacklist">黑白名单 ({{ blTotal }})</NTab>
-      <NTab name="logs">审计日志 ({{ logTotal }})</NTab>
-    </NTabs>
+    <n-tabs v-model:value="tab" type="line" style="flex-shrink: 0;">
+      <n-tab name="risk">指纹与风控 ({{ riskTotal }})</n-tab>
+      <n-tab name="trials">免费试用 ({{ trialTotal }})</n-tab>
+      <n-tab name="blacklist">黑白名单 ({{ blTotal }})</n-tab>
+      <n-tab name="logs">审计日志 ({{ logTotal }})</n-tab>
+    </n-tabs>
 
     <!-- 1. 指纹与风控：4 列 KPI + 2:2（50% 严格中轴对齐）等高双栏 -->
     <template v-if="tab === 'risk'">
       <div class="grid-4-col">
-        <NCard bordered class="kpi-card">
+        <n-card bordered class="kpi-card">
           <div class="kpi-top">
             <span>近期风控拦截</span>
             <span class="kpi-icon-badge" :class="riskTotal > 0 ? 'is-danger' : ''">
-              <NIcon :size="14"><ShieldAlert /></NIcon>
+              <n-icon :size="14"><ShieldAlert /></n-icon>
             </span>
           </div>
           <div class="kpi-value" :class="riskTotal > 0 ? 'text-danger' : ''">{{ riskTotal }}</div>
           <div class="kpi-sub">反调试 / 脱机篡改 / 异常签名</div>
-        </NCard>
+        </n-card>
 
-        <NCard bordered class="kpi-card">
+        <n-card bordered class="kpi-card">
           <div class="kpi-top">
             <span>白名单指纹</span>
             <span class="kpi-icon-badge is-primary">
-              <NIcon :size="14"><Hash /></NIcon>
+              <n-icon :size="14"><Hash /></n-icon>
             </span>
           </div>
           <div class="kpi-value">{{ hashes.length }}</div>
           <div class="kpi-sub">当前校验模式：{{ integrityLabel.text }}</div>
-        </NCard>
+        </n-card>
 
-        <NCard bordered class="kpi-card">
+        <n-card bordered class="kpi-card">
           <div class="kpi-top">
             <span>黑白名单规则</span>
             <span class="kpi-icon-badge">
-              <NIcon :size="14"><Ban /></NIcon>
+              <n-icon :size="14"><Ban /></n-icon>
             </span>
           </div>
           <div class="kpi-value">{{ blTotal }}</div>
           <div class="kpi-sub">支持全局或按应用拦截 IP / HWID</div>
-        </NCard>
+        </n-card>
 
-        <NCard bordered class="kpi-card">
+        <n-card bordered class="kpi-card">
           <div class="kpi-top">
             <span>免费试用设备</span>
             <span class="kpi-icon-badge">
-              <NIcon :size="14"><Sparkles /></NIcon>
+              <n-icon :size="14"><Sparkles /></n-icon>
             </span>
           </div>
           <div class="kpi-value">{{ trialTotal }}</div>
           <div class="kpi-sub">按硬件码防刷，支持单机重置</div>
-        </NCard>
+        </n-card>
       </div>
 
       <div class="grid-2-col sec-split">
         <!-- 左 50%：7 日拦截柱图 + 内部滚动表格 -->
-        <NCard title="近期风控拦截事件" bordered class="eq-card sec-left">
+        <n-card title="近期风控拦截事件" bordered class="eq-card sec-left">
           <template #header-extra>
             <span class="mono muted" style="font-size: 12px;">最近 30 条</span>
           </template>
@@ -637,7 +631,7 @@ const integrityLabel = computed(() => {
           </div>
 
           <div style="flex: 1; min-height: 0; margin: 0 -18px -14px; display: flex; flex-direction: column;">
-            <NDataTable
+            <n-data-table
               :columns="riskColumns"
               :data="risks"
               :row-key="(r: any) => r.id"
@@ -652,42 +646,42 @@ const integrityLabel = computed(() => {
           <template #footer>
             <div class="flex-between" style="font-size: 12px;">
               <span class="muted">风控上报由服务端签名保护</span>
-              <NButton text size="small" type="primary" @click="tab = 'logs'">查看完整审计流 →</NButton>
+              <n-button text size="small" type="primary" @click="tab = 'logs'">查看完整审计流 →</n-button>
             </div>
           </template>
-        </NCard>
+        </n-card>
 
         <!-- 右 50%：程序 SHA-256 白名单（列表内部滚动 + 底部登记） -->
-        <NCard title="程序 EXE SHA-256 白名单" bordered class="eq-card sec-right">
+        <n-card title="程序 EXE SHA-256 白名单" bordered class="eq-card sec-right">
           <template #header-extra>
             <div class="flex-row" style="gap: 8px;">
-              <NButton text size="small" type="primary" @click="hashGuideOpen = true">
-                <template #icon><NIcon :size="13"><BookOpen /></NIcon></template>
+              <n-button text size="small" type="primary" @click="hashGuideOpen = true">
+                <template #icon><n-icon :size="13"><BookOpen /></n-icon></template>
                 接入说明
-              </NButton>
-              <NTag size="small" :bordered="false" :type="integrityLabel.type">{{ integrityLabel.text }}</NTag>
+              </n-button>
+              <n-tag size="small" :bordered="false" :type="integrityLabel.type">{{ integrityLabel.text }}</n-tag>
             </div>
           </template>
 
           <div class="card-scroll-body">
-            <NScrollbar style="flex: 1; min-height: 0;">
+            <n-scrollbar style="flex: 1; min-height: 0;">
               <div v-if="hashes.length > 0" class="flex-col" style="gap: 8px; padding-right: 4px;">
                 <div v-for="item in hashes" :key="item.id" class="soft-panel" style="padding: 10px 12px;">
                   <div class="flex-between">
                     <div class="flex-row" style="min-width: 0;">
-                      <NTag v-if="item.version" size="small" :bordered="false" type="success">v{{ item.version }}</NTag>
+                      <n-tag v-if="item.version" size="small" :bordered="false" type="success">v{{ item.version }}</n-tag>
                       <span class="truncate" style="font-size: 12.5px; font-weight: 500;">{{ item.note || '已登记二进制' }}</span>
                     </div>
                     <div class="flex-row" style="gap: 2px; flex-shrink: 0;">
                       <CopyBtn :text="item.sha256" label="已复制 SHA-256" />
-                      <NPopconfirm v-if="canWriteHashes" @positive-click="delHash(item.id)">
+                      <n-popconfirm v-if="canWriteHashes" @positive-click="delHash(item.id)">
                         <template #trigger>
-                          <NButton quaternary size="tiny" type="error">
-                            <template #icon><NIcon :size="13"><Trash2 /></NIcon></template>
-                          </NButton>
+                          <n-button quaternary size="tiny" type="error">
+                            <template #icon><n-icon :size="13"><Trash2 /></n-icon></template>
+                          </n-button>
                         </template>
                         移除此白名单指纹？
-                      </NPopconfirm>
+                      </n-popconfirm>
                     </div>
                   </div>
                   <div class="mono text-secondary truncate" style="font-size: 11.5px; margin-top: 6px;" :title="item.sha256">
@@ -695,18 +689,18 @@ const integrityLabel = computed(() => {
                   </div>
                 </div>
               </div>
-              <NEmpty v-else size="small" description="暂未登记可执行文件指纹" style="padding: 32px 0;" />
-            </NScrollbar>
+              <n-empty v-else size="small" description="暂未登记可执行文件指纹" style="padding: 32px 0;" />
+            </n-scrollbar>
 
             <div v-if="canWriteHashes" class="hash-add-form">
-              <NInput v-model:value="hashForm.sha256" size="small" placeholder="粘贴 64 位 EXE SHA-256 指纹…" class="mono" />
+              <n-input v-model:value="hashForm.sha256" size="small" placeholder="粘贴 64 位 EXE SHA-256 指纹…" class="mono" />
               <div class="flex-row">
-                <NInput v-model:value="hashForm.version" size="small" placeholder="版本" class="mono" style="width: 88px;" />
-                <NInput v-model:value="hashForm.note" size="small" placeholder="备注（如正式发布版）" style="flex: 1;" />
-                <NButton size="small" type="primary" @click="addHash">
-                  <template #icon><NIcon :size="13"><Plus /></NIcon></template>
+                <n-input v-model:value="hashForm.version" size="small" placeholder="版本" class="mono" style="width: 88px;" />
+                <n-input v-model:value="hashForm.note" size="small" placeholder="备注（如正式发布版）" style="flex: 1;" />
+                <n-button size="small" type="primary" @click="addHash">
+                  <template #icon><n-icon :size="13"><Plus /></n-icon></template>
                   登记
-                </NButton>
+                </n-button>
               </div>
             </div>
           </div>
@@ -714,18 +708,18 @@ const integrityLabel = computed(() => {
           <template #footer>
             <div class="flex-between" style="font-size: 12px;">
               <span class="muted">当前已登记 <strong class="mono" style="color: var(--yq-ink);">{{ hashes.length }}</strong> 条指纹</span>
-              <NButton text size="small" type="primary" @click="router.push('/apps')">切换校验模式 →</NButton>
+              <n-button text size="small" type="primary" @click="router.push('/apps')">切换校验模式 →</n-button>
             </div>
           </template>
-        </NCard>
+        </n-card>
       </div>
     </template>
 
     <!-- 2. 免费试用：一体化紧凑顶栏 -->
     <template v-else-if="tab === 'trials'">
-      <NCard bordered class="table-card-fill">
+      <n-card bordered class="table-card-fill">
         <div class="table-toolbar">
-          <NInput
+          <n-input
             v-model:value="trialQuery"
             size="small"
             clearable
@@ -735,29 +729,29 @@ const integrityLabel = computed(() => {
             @clear="trialPage = 1; loadTrials()"
           >
             <template #prefix>
-              <NIcon :size="13" class="muted"><Search /></NIcon>
+              <n-icon :size="13" class="muted"><Search /></n-icon>
             </template>
-          </NInput>
-          <NButton size="small" secondary @click="trialPage = 1; loadTrials()">查询</NButton>
-          <NButton v-if="trialQuery.trim()" size="small" quaternary @click="trialQuery = ''; trialPage = 1; loadTrials()">
-            <template #icon><NIcon :size="13"><RotateCcw /></NIcon></template>
+          </n-input>
+          <n-button size="small" secondary @click="trialPage = 1; loadTrials()">查询</n-button>
+          <n-button v-if="trialQuery.trim()" size="small" quaternary @click="trialQuery = ''; trialPage = 1; loadTrials()">
+            <template #icon><n-icon :size="13"><RotateCcw /></n-icon></template>
             重置
-          </NButton>
+          </n-button>
           <span class="table-toolbar-meta">按硬件码防刷，支持单机重置试用资格</span>
         </div>
-        <NDataTable :columns="trialColumns" :data="trials" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="800" flex-height remote />
+        <n-data-table :columns="trialColumns" :data="trials" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="800" flex-height remote />
         <div class="table-card-footer">
           <span class="muted" style="font-size: 12.5px;">共 {{ trialTotal }} 台试用设备</span>
-          <NPagination :page="trialPage" :page-size="20" :item-count="trialTotal" size="small" @update:page="(p: number) => { trialPage = p; loadTrials(); }" />
+          <n-pagination :page="trialPage" :page-size="20" :item-count="trialTotal" size="small" @update:page="(p: number) => { trialPage = p; loadTrials(); }" />
         </div>
-      </NCard>
+      </n-card>
     </template>
 
     <!-- 3. 黑白名单：紧凑流式顶栏（新增通过页头「添加规则」弹窗） -->
     <template v-else-if="tab === 'blacklist'">
-      <NCard bordered class="table-card-fill">
+      <n-card bordered class="table-card-fill">
         <div class="table-toolbar">
-          <NSelect
+          <n-select
             v-model:value="blScope"
             size="small"
             :options="[
@@ -768,21 +762,21 @@ const integrityLabel = computed(() => {
             style="width: 146px;"
             @update:value="blPage = 1; loadBl()"
           />
-          <NSelect
+          <n-select
             v-model:value="blListFilter"
             size="small"
             :options="[{ label: '全部名单', value: 'all' }, { label: '黑名单', value: 'black' }, { label: '白名单', value: 'white' }]"
             style="width: 106px;"
             @update:value="blPage = 1; loadBl()"
           />
-          <NSelect
+          <n-select
             v-model:value="blTypeFilter"
             size="small"
             :options="[{ label: '全部维度', value: 'all' }, { label: 'IP', value: 'ip' }, { label: 'HWID', value: 'hwid' }]"
             style="width: 106px;"
             @update:value="blPage = 1; loadBl()"
           />
-          <NInput
+          <n-input
             v-model:value="blQuery"
             size="small"
             clearable
@@ -792,28 +786,28 @@ const integrityLabel = computed(() => {
             @clear="blPage = 1; loadBl()"
           >
             <template #prefix>
-              <NIcon :size="13" class="muted"><Search /></NIcon>
+              <n-icon :size="13" class="muted"><Search /></n-icon>
             </template>
-          </NInput>
-          <NButton size="small" secondary @click="blPage = 1; loadBl()">查询</NButton>
-          <NButton v-if="hasBlFilters" size="small" quaternary @click="resetBlFilters">
-            <template #icon><NIcon :size="13"><RotateCcw /></NIcon></template>
+          </n-input>
+          <n-button size="small" secondary @click="blPage = 1; loadBl()">查询</n-button>
+          <n-button v-if="hasBlFilters" size="small" quaternary @click="resetBlFilters">
+            <template #icon><n-icon :size="13"><RotateCcw /></n-icon></template>
             重置
-          </NButton>
+          </n-button>
         </div>
-        <NDataTable :columns="blColumns" :data="bl" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="920" flex-height remote />
+        <n-data-table :columns="blColumns" :data="bl" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="920" flex-height remote />
         <div class="table-card-footer">
           <span class="muted" style="font-size: 12.5px;">共 {{ blTotal }} 条生效规则</span>
-          <NPagination :page="blPage" :page-size="20" :item-count="blTotal" size="small" @update:page="(p: number) => { blPage = p; loadBl(); }" />
+          <n-pagination :page="blPage" :page-size="20" :item-count="blTotal" size="small" @update:page="(p: number) => { blPage = p; loadBl(); }" />
         </div>
-      </NCard>
+      </n-card>
     </template>
 
     <!-- 4. 审计日志：紧凑流式顶栏 -->
     <template v-else>
-      <NCard bordered class="table-card-fill">
+      <n-card bordered class="table-card-fill">
         <div class="table-toolbar">
-          <NSelect
+          <n-select
             v-model:value="logScope"
             size="small"
             :options="[
@@ -824,14 +818,14 @@ const integrityLabel = computed(() => {
             style="width: 204px;"
             @update:value="logPage = 1; loadLogs()"
           />
-          <NSelect
+          <n-select
             v-model:value="logAction"
             size="small"
             :options="logActionOptions"
             style="width: 142px;"
             @update:value="logPage = 1; loadLogs()"
           />
-          <NInput
+          <n-input
             v-model:value="logQuery"
             size="small"
             clearable
@@ -841,16 +835,16 @@ const integrityLabel = computed(() => {
             @clear="logPage = 1; loadLogs()"
           >
             <template #prefix>
-              <NIcon :size="13" class="muted"><Search /></NIcon>
+              <n-icon :size="13" class="muted"><Search /></n-icon>
             </template>
-          </NInput>
-          <NButton size="small" secondary @click="logPage = 1; loadLogs()">查询</NButton>
-          <NButton v-if="hasLogFilters" size="small" quaternary @click="resetLogFilters">
-            <template #icon><NIcon :size="13"><RotateCcw /></NIcon></template>
+          </n-input>
+          <n-button size="small" secondary @click="logPage = 1; loadLogs()">查询</n-button>
+          <n-button v-if="hasLogFilters" size="small" quaternary @click="resetLogFilters">
+            <template #icon><n-icon :size="13"><RotateCcw /></n-icon></template>
             重置
-          </NButton>
+          </n-button>
         </div>
-        <NDataTable
+        <n-data-table
           :columns="logColumns"
           :data="logs"
           :row-key="(r: any) => r.id"
@@ -862,44 +856,44 @@ const integrityLabel = computed(() => {
         />
         <div class="table-card-footer">
           <span class="muted" style="font-size: 12.5px;">共 {{ logTotal }} 条审计记录（点击任意行可查看完整明细）</span>
-          <NPagination :page="logPage" :page-size="25" :item-count="logTotal" size="small" @update:page="(p: number) => { logPage = p; loadLogs(); }" />
+          <n-pagination :page="logPage" :page-size="25" :item-count="logTotal" size="small" @update:page="(p: number) => { logPage = p; loadLogs(); }" />
         </div>
-      </NCard>
+      </n-card>
     </template>
 
     <!-- 新增黑白名单规则弹窗 -->
-    <NModal v-model:show="blModalOpen" preset="card" title="添加黑白名单规则" style="width: 480px; max-width: 94vw;">
-      <NForm label-placement="top" size="small">
+    <n-modal v-model:show="blModalOpen" preset="card" title="添加黑白名单规则" style="width: 480px; max-width: 94vw;">
+      <n-form ref="blFormRef" :model="blForm" :rules="blFormRules" label-placement="top" size="small">
         <div class="form-grid-2">
-          <NFormItem label="名单类型">
-            <NSelect
+          <n-form-item label="名单类型">
+            <n-select
               v-model:value="blForm.list"
               :options="[{ label: '黑名单（拒绝访问）', value: 'black' }, { label: '白名单（优先放行）', value: 'white' }]"
             />
-          </NFormItem>
-          <NFormItem label="匹配维度">
-            <NSelect
+          </n-form-item>
+          <n-form-item label="匹配维度">
+            <n-select
               v-model:value="blForm.type"
               :options="[{ label: 'IP 地址', value: 'ip' }, { label: '设备码 (HWID)', value: 'hwid' }]"
             />
-          </NFormItem>
+          </n-form-item>
         </div>
-        <NFormItem label="目标 IP 或设备码">
-          <NInput v-model:value="blForm.value" placeholder="输入目标 IP 或设备码 HWID" class="mono" />
-        </NFormItem>
+        <n-form-item label="目标 IP 或设备码" path="value">
+          <n-input v-model:value="blForm.value" placeholder="输入目标 IP 或设备码 HWID" class="mono" />
+        </n-form-item>
         <div class="form-grid-2">
-          <NFormItem label="过期时间（留空永久生效）">
-            <NDatePicker
+          <n-form-item label="过期时间（留空永久生效）" path="expire_at">
+            <n-date-picker
               v-model:value="blForm.expire_at"
               type="datetime"
               clearable
               placeholder="永久生效"
               style="width: 100%;"
             />
-          </NFormItem>
-          <NFormItem label="备注（可选）">
-            <NInput v-model:value="blForm.note" placeholder="如：恶意刷接口 IP" />
-          </NFormItem>
+          </n-form-item>
+          <n-form-item label="备注（可选）">
+            <n-input v-model:value="blForm.note" placeholder="如：恶意刷接口 IP" />
+          </n-form-item>
         </div>
         <div class="soft-panel flex-between">
           <div>
@@ -908,22 +902,22 @@ const integrityLabel = computed(() => {
               {{ blForm.global ? '对站内所有应用均生效' : `仅对当前应用 (${store.activeAppId || '未选择'}) 生效` }}
             </div>
           </div>
-          <NSwitch v-model:value="blForm.global" />
+          <n-switch v-model:value="blForm.global" />
         </div>
-      </NForm>
+      </n-form>
       <template #footer>
         <div class="flex-row" style="justify-content: flex-end;">
-          <NButton secondary @click="blModalOpen = false">取消</NButton>
-          <NButton type="primary" :loading="blSaving" @click="addBl">确认添加</NButton>
+          <n-button secondary @click="blModalOpen = false">取消</n-button>
+          <n-button type="primary" :loading="blSaving" @click="addBl">确认添加</n-button>
         </div>
       </template>
-    </NModal>
+    </n-modal>
 
     <!-- 事件 / 审计日志完整详情抽屉 -->
     <AuditDetailDrawer v-model:show="detailOpen" :row="detailRow" @hash-added="loadRisk" />
 
     <!-- 程序指纹校验 SDK 接入说明弹窗 -->
-    <NModal v-model:show="hashGuideOpen" preset="card" title="程序指纹校验（EXE SHA-256）接入说明" style="width: 600px; max-width: 94vw;">
+    <n-modal v-model:show="hashGuideOpen" preset="card" title="程序指纹校验（EXE SHA-256）接入说明" style="width: 600px; max-width: 94vw;">
       <div class="flex-col" style="gap: 14px;">
         <div class="soft-panel">
           <div style="font-size: 13px; font-weight: 600; margin-bottom: 4px;">客户端零配置自动上报</div>
@@ -961,10 +955,10 @@ const integrityLabel = computed(() => {
       <template #footer>
         <div class="flex-between">
           <span class="muted" style="font-size: 12px;">每次发布新版（加壳/签名后）记得先在此登记新指纹</span>
-          <NButton type="primary" size="small" @click="hashGuideOpen = false; router.push('/apps')">前往应用配置切换模式</NButton>
+          <n-button type="primary" size="small" @click="hashGuideOpen = false; router.push('/apps')">前往应用配置切换模式</n-button>
         </div>
       </template>
-    </NModal>
+    </n-modal>
   </div>
 </template>
 

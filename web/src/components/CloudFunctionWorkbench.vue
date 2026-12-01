@@ -1,18 +1,4 @@
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, watch } from 'vue';
-import {
-  NModal,
-  NButton,
-  NIcon,
-  NInput,
-  NInputNumber,
-  NSwitch,
-  NTabs,
-  NTab,
-  NTag,
-  NScrollbar,
-  NCollapseTransition,
-} from 'naive-ui';
 import { Play, Plus, BookOpen, ShieldCheck, Code2, Sparkles, Terminal } from 'lucide-vue-next';
 import { consoleApi, HttpError } from '@/service';
 import { notify } from '@/ui/toast';
@@ -374,7 +360,7 @@ const cppCallSnippet = computed(() => {
 </script>
 
 <template>
-  <NModal
+  <n-modal
     :show="show"
     preset="card"
     :title="form.id ? `编辑云函数 · ${form.name}` : '新建云函数'"
@@ -385,7 +371,7 @@ const cppCallSnippet = computed(() => {
   >
     <template #header-extra>
       <div class="flex-row" style="gap: 8px; margin-right: 12px;">
-        <NSwitch v-model:value="form.enabled" size="small" />
+        <n-switch v-model:value="form.enabled" size="small" />
         <span style="font-size: 12.5px; color: var(--yq-ink-2);">{{ form.enabled ? '已启用' : '已禁用' }}</span>
       </div>
     </template>
@@ -397,19 +383,19 @@ const cppCallSnippet = computed(() => {
         <div class="fn-meta-row">
           <div class="fn-field" style="flex: 1.5;">
             <label class="fn-label">函数名 <span class="muted">(SDK 调用标识)</span></label>
-            <NInput v-model:value="form.name" size="small" placeholder="如 sign_token" class="mono" />
+            <n-input v-model:value="form.name" size="small" placeholder="如 sign_token" class="mono" />
           </div>
           <div class="fn-field" style="flex: 0.9;">
             <label class="fn-label">每次扣点</label>
-            <NInputNumber v-model:value="form.cost" size="small" :min="0" style="width: 100%;" />
+            <n-input-number v-model:value="form.cost" size="small" :min="0" style="width: 100%;" />
           </div>
           <div class="fn-field" style="flex: 1;">
             <label class="fn-label">单卡日限 <span class="muted">(0不限)</span></label>
-            <NInputNumber v-model:value="form.daily_limit" size="small" :min="0" style="width: 100%;" />
+            <n-input-number v-model:value="form.daily_limit" size="small" :min="0" style="width: 100%;" />
           </div>
           <div class="fn-field" style="flex: 0.9;">
             <label class="fn-label">执行限时 (ms)</label>
-            <NInputNumber v-model:value="form.timeout_ms" size="small" :min="50" :max="5000" style="width: 100%;" />
+            <n-input-number v-model:value="form.timeout_ms" size="small" :min="50" :max="5000" style="width: 100%;" />
           </div>
         </div>
 
@@ -421,7 +407,7 @@ const cppCallSnippet = computed(() => {
           </div>
           <div class="flex-row" style="gap: 4px; flex-wrap: wrap;">
             <span class="muted" style="font-size: 11.5px; margin-right: 2px;">模板：</span>
-            <NButton
+            <n-button
               v-for="tpl in TEMPLATES"
               :key="tpl.key"
               size="tiny"
@@ -429,7 +415,7 @@ const cppCallSnippet = computed(() => {
               @click="applyTemplate(tpl)"
             >
               {{ tpl.label }}
-            </NButton>
+            </n-button>
           </div>
         </div>
 
@@ -446,40 +432,40 @@ const cppCallSnippet = computed(() => {
         <!-- 备注输入 -->
         <div class="flex-row" style="gap: 8px; flex-shrink: 0;">
           <span class="muted" style="font-size: 12px; flex-shrink: 0;">用途备注</span>
-          <NInput v-model:value="form.remark" size="small" placeholder="可选：说明函数用途、参数格式或扣点策略" />
+          <n-input v-model:value="form.remark" size="small" placeholder="可选：说明函数用途、参数格式或扣点策略" />
         </div>
 
         <!-- 底部沙箱调试区（参数 / 模拟 ctx / 运行结果与 console 日志） -->
         <div class="fn-debug-panel">
           <div class="fn-debug-head">
-            <NTabs v-model:value="debugTab" type="line" size="small" style="flex: 1; min-width: 0;">
-              <NTab name="params">参数 params</NTab>
-              <NTab name="mock">模拟 ctx</NTab>
-              <NTab name="output">
+            <n-tabs v-model:value="debugTab" type="line" size="small" style="flex: 1; min-width: 0;">
+              <n-tab name="params">参数 params</n-tab>
+              <n-tab name="mock">模拟 ctx</n-tab>
+              <n-tab name="output">
                 运行结果
                 <span v-if="testRun?.logs.length" class="mono text-primary" style="margin-left: 4px; font-size: 11px;">
                   · {{ testRun.logs.length }}
                 </span>
-              </NTab>
-            </NTabs>
+              </n-tab>
+            </n-tabs>
             <div class="flex-row" style="gap: 8px; flex-shrink: 0;">
-              <NTag v-if="testRun?.ok" size="small" :bordered="false" type="success" class="mono">
+              <n-tag v-if="testRun?.ok" size="small" :bordered="false" type="success" class="mono">
                 {{ testRun.ms }} ms
-              </NTag>
-              <NTag v-else-if="testRun && !testRun.ok" size="small" :bordered="false" type="error">
+              </n-tag>
+              <n-tag v-else-if="testRun && !testRun.ok" size="small" :bordered="false" type="error">
                 执行出错
-              </NTag>
-              <NButton size="small" type="primary" secondary :loading="testing" @click="runTest">
-                <template #icon><NIcon :size="13"><Play /></NIcon></template>
+              </n-tag>
+              <n-button size="small" type="primary" secondary :loading="testing" @click="runTest">
+                <template #icon><n-icon :size="13"><Play /></n-icon></template>
                 试运行
-              </NButton>
+              </n-button>
             </div>
           </div>
 
           <div class="fn-debug-body">
             <!-- Tab 1: params JSON -->
             <template v-if="debugTab === 'params'">
-              <NInput
+              <n-input
                 v-model:value="testParams"
                 type="textarea"
                 :rows="5"
@@ -498,35 +484,35 @@ const cppCallSnippet = computed(() => {
                 <div class="fn-field">
                   <label class="fn-label">会话身份</label>
                   <div class="flex-row" style="height: 28px;">
-                    <NSwitch v-model:value="mockCtx.isTrial" size="small" />
+                    <n-switch v-model:value="mockCtx.isTrial" size="small" />
                     <span style="font-size: 12px;">{{ mockCtx.isTrial ? '免费试用 (自动过滤非试用变量)' : '正式卡密会话' }}</span>
                   </div>
                 </div>
                 <div class="fn-field">
                   <label class="fn-label">客户端版本 (ctx.version)</label>
-                  <NInput v-model:value="mockCtx.version" size="small" class="mono" />
+                  <n-input v-model:value="mockCtx.version" size="small" class="mono" />
                 </div>
                 <div class="fn-field">
                   <label class="fn-label">卡种名 (ctx.cardType)</label>
-                  <NInput v-model:value="mockCtx.cardType" size="small" :disabled="mockCtx.isTrial" />
+                  <n-input v-model:value="mockCtx.cardType" size="small" :disabled="mockCtx.isTrial" />
                 </div>
                 <div class="fn-field">
                   <label class="fn-label">模拟剩余点数 (ctx.points)</label>
-                  <NInputNumber v-model:value="mockCtx.points" size="small" :min="0" :disabled="mockCtx.isTrial" style="width: 100%;" />
+                  <n-input-number v-model:value="mockCtx.points" size="small" :min="0" :disabled="mockCtx.isTrial" style="width: 100%;" />
                 </div>
               </div>
             </template>
 
             <!-- Tab 3: 运行结果 + Console 日志 + ctx 快照 -->
             <template v-else>
-              <NScrollbar style="height: 100%;">
+              <n-scrollbar style="height: 100%;">
                 <div v-if="!testRun" class="muted" style="font-size: 12px; padding: 36px 0; text-align: center;">
                   点击右上角「试运行」或按 <span class="mono">Ctrl + Enter</span> 查看沙箱返回值与 <span class="mono">console.log</span> 输出
                 </div>
                 <div v-else class="flex-col" style="gap: 8px; padding-right: 4px;">
                   <div v-if="testRun.logs.length > 0" class="fn-console-box">
                     <div class="fn-console-title">
-                      <NIcon :size="12"><Terminal /></NIcon>
+                      <n-icon :size="12"><Terminal /></n-icon>
                       <span>Console 输出 ({{ testRun.logs.length }})</span>
                     </div>
                     <div v-for="(line, idx) in testRun.logs" :key="idx" class="fn-console-line mono">{{ line }}</div>
@@ -536,15 +522,15 @@ const cppCallSnippet = computed(() => {
                   <div v-else class="fn-err-box mono">{{ testRun.error }}</div>
 
                   <div v-if="testRun.ctx">
-                    <NButton text size="tiny" type="primary" @click="showCtxSnapshot = !showCtxSnapshot">
+                    <n-button text size="tiny" type="primary" @click="showCtxSnapshot = !showCtxSnapshot">
                       {{ showCtxSnapshot ? '收起本次注入的 ctx 快照' : '查看本次注入的 ctx 快照' }}
-                    </NButton>
-                    <NCollapseTransition :show="showCtxSnapshot">
+                    </n-button>
+                    <n-collapse-transition :show="showCtxSnapshot">
                       <pre class="code-box" style="margin: 6px 0 0; padding: 8px 10px; font-size: 11px;">{{ JSON.stringify(testRun.ctx, null, 2) }}</pre>
-                    </NCollapseTransition>
+                    </n-collapse-transition>
                   </div>
                 </div>
-              </NScrollbar>
+              </n-scrollbar>
             </template>
           </div>
         </div>
@@ -553,30 +539,30 @@ const cppCallSnippet = computed(() => {
       <!-- ==================== 右侧：交互式开发者速查手册 ==================== -->
       <div class="fn-wb-right">
         <div class="fn-doc-header">
-          <NTabs v-model:value="docTab" type="line" size="small">
-            <NTab name="ref">
+          <n-tabs v-model:value="docTab" type="line" size="small">
+            <n-tab name="ref">
               <span class="flex-row" style="gap: 5px;">
-                <NIcon :size="13"><BookOpen /></NIcon>
+                <n-icon :size="13"><BookOpen /></n-icon>
                 params / ctx 字典
               </span>
-            </NTab>
-            <NTab name="rules">
+            </n-tab>
+            <n-tab name="rules">
               <span class="flex-row" style="gap: 5px;">
-                <NIcon :size="13"><ShieldCheck /></NIcon>
+                <n-icon :size="13"><ShieldCheck /></n-icon>
                 沙箱规范
               </span>
-            </NTab>
-            <NTab name="sdk">
+            </n-tab>
+            <n-tab name="sdk">
               <span class="flex-row" style="gap: 5px;">
-                <NIcon :size="13"><Code2 /></NIcon>
+                <n-icon :size="13"><Code2 /></n-icon>
                 C++ 调用
               </span>
-            </NTab>
-          </NTabs>
+            </n-tab>
+          </n-tabs>
         </div>
 
         <div class="fn-doc-body">
-          <NScrollbar style="height: 100%;" content-style="padding: 12px 14px;">
+          <n-scrollbar style="height: 100%;" content-style="padding: 12px 14px;">
           <!-- Tab 1: params / ctx 交互式速查字典 -->
           <div v-if="docTab === 'ref'" class="flex-col" style="gap: 14px;">
             <div class="doc-section">
@@ -629,9 +615,9 @@ const cppCallSnippet = computed(() => {
                 >
                   <div class="flex-between">
                     <code class="doc-code">{{ varAccessExpr(v.key) }}</code>
-                    <NTag size="tiny" :bordered="false" :type="v.trial_visible ? 'info' : 'default'">
+                    <n-tag size="tiny" :bordered="false" :type="v.trial_visible ? 'info' : 'default'">
                       {{ v.trial_visible ? '试用可读' : '正式卡专属' }}
-                    </NTag>
+                    </n-tag>
                   </div>
                   <div v-if="v.remark" class="doc-desc">{{ v.remark }}</div>
                 </button>
@@ -656,7 +642,7 @@ const cppCallSnippet = computed(() => {
                   <div class="flex-between">
                     <code class="doc-code">{{ h.label }}</code>
                     <span class="doc-insert-hint">
-                      <NIcon :size="11"><Plus /></NIcon>插入
+                      <n-icon :size="11"><Plus /></n-icon>插入
                     </span>
                   </div>
                   <div class="doc-desc">{{ h.desc }}</div>
@@ -728,7 +714,7 @@ const cppCallSnippet = computed(() => {
               </div>
             </div>
           </div>
-        </NScrollbar>
+        </n-scrollbar>
         </div>
       </div>
     </div>
@@ -736,16 +722,16 @@ const cppCallSnippet = computed(() => {
     <template #footer>
       <div class="flex-between">
         <div class="flex-row muted" style="font-size: 12px; gap: 6px;">
-          <NIcon :size="13"><Sparkles /></NIcon>
+          <n-icon :size="13"><Sparkles /></n-icon>
           <span>支持 <code class="mono">Tab</code> 缩进、<code class="mono">Ctrl+Enter</code> 试运行；点击右侧任意字段可插入光标处</span>
         </div>
         <div class="flex-row">
-          <NButton secondary @click="emit('update:show', false)">取消</NButton>
-          <NButton type="primary" :loading="saving" @click="save">保存函数</NButton>
+          <n-button secondary @click="emit('update:show', false)">取消</n-button>
+          <n-button type="primary" :loading="saving" @click="save">保存函数</n-button>
         </div>
       </div>
     </template>
-  </NModal>
+  </n-modal>
 </template>
 
 <style scoped>

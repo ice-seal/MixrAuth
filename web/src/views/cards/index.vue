@@ -1,34 +1,6 @@
 ﻿<script setup lang="ts">
-import { computed, h, onMounted, reactive, ref, watch } from 'vue';
-import {
-  NCard,
-  NButton,
-  NIcon,
-  NInput,
-  NInputNumber,
-  NSelect,
-  NRadioGroup,
-  NRadioButton,
-  NDataTable,
-  NTag,
-  NPagination,
-  NDrawer,
-  NDrawerContent,
-  NDescriptions,
-  NDescriptionsItem,
-  NModal,
-  NForm,
-  NFormItem,
-  NSwitch,
-  NDropdown,
-  NPopconfirm,
-  NAlert,
-  NTooltip,
-  NEmpty,
-  NDivider,
-  type DataTableColumns,
-  type DataTableRowKey,
-} from 'naive-ui';
+import type { DataTableColumns, DataTableRowKey, FormInst, FormRules } from 'naive-ui'
+import { NButton, NIcon, NTag, NDropdown } from 'naive-ui'
 import { Plus, Upload, Download, Search, MoreHorizontal, Lock, Unlink, Trash2, ChevronDown, RotateCcw } from 'lucide-vue-next';
 import { consoleApi } from '@/service';
 import { fmtDuration, fmtTime } from '@/lib/format';
@@ -141,7 +113,12 @@ function resetFilters() {
 // 批量生成卡密
 const genOpen = ref(false);
 const genBusy = ref(false);
+const genFormRef = ref<FormInst | null>(null);
 const genForm = reactive({ card_type_id: 0 as number | null, count: 10, prefix: '', note: '' });
+const genFormRules: FormRules = {
+  card_type_id: [{ required: true, type: 'number', message: '请选择卡种', trigger: ['blur', 'change'] }],
+  count: [{ required: true, type: 'number', min: 1, max: 500, message: '生成数量需在 1 ~ 500 之间', trigger: ['blur', 'change'] }],
+};
 const generatedKeys = ref<string[]>([]);
 
 function openGenerate() {
@@ -151,12 +128,17 @@ function openGenerate() {
   genForm.prefix = '';
   genForm.note = '';
   genOpen.value = true;
+  nextTick(() => genFormRef.value?.restoreValidation());
 }
 
 async function doGenerate() {
   if (!store.activeAppId) return notify.error('请先选择应用');
+  try {
+    await genFormRef.value?.validate();
+  } catch {
+    return;
+  }
   const cnt = Math.floor(genForm.count || 0);
-  if (cnt < 1 || cnt > 500) return notify.error('生成数量需在 1 ~ 500 之间');
   genBusy.value = true;
   try {
     const res = await consoleApi.post<{ batch_id: string; cards: string[] }>('/cards/generate', {
@@ -179,22 +161,39 @@ async function doGenerate() {
 // 导入卡密
 const impOpen = ref(false);
 const impBusy = ref(false);
+const impFormRef = ref<FormInst | null>(null);
 const impForm = reactive({ card_type_id: 0 as number | null, text: '', note: '' });
+const impFormRules: FormRules = {
+  card_type_id: [{ required: true, type: 'number', message: '请选择归属卡种', trigger: ['blur', 'change'] }],
+  text: [
+    {
+      required: true,
+      validator: (_rule, val: string) =>
+        val && val.split(/\r?\n/).some((s) => s.trim()) ? true : new Error('请输入至少一行卡密'),
+      trigger: ['blur', 'input'],
+    },
+  ],
+};
 
 function openImport() {
   impForm.card_type_id = cardTypes.value[0]?.id ?? null;
   impForm.text = '';
   impForm.note = '';
   impOpen.value = true;
+  nextTick(() => impFormRef.value?.restoreValidation());
 }
 
 async function doImport() {
   if (!store.activeAppId) return notify.error('请先选择应用');
+  try {
+    await impFormRef.value?.validate();
+  } catch {
+    return;
+  }
   const keys = impForm.text
     .split(/\r?\n/)
     .map((s) => s.trim())
     .filter(Boolean);
-  if (keys.length === 0) return notify.error('请输入至少一行卡密');
   impBusy.value = true;
   try {
     const res = await consoleApi.post<{ imported: number; skipped: number }>('/cards/import', {
@@ -350,18 +349,27 @@ async function submitNote() {
 
 // 换绑设备弹窗
 const rebindModalOpen = ref(false);
+const rebindFormRef = ref<FormInst | null>(null);
 const rebindForm = reactive({ old_hwid: '', new_hwid: '' });
+const rebindFormRules: FormRules = {
+  new_hwid: [{ required: true, message: '请填写新设备硬件码', trigger: ['blur', 'input'] }],
+};
 const rebindBusy = ref(false);
 
 function openRebindModal(oldHwid: string) {
   rebindForm.old_hwid = oldHwid;
   rebindForm.new_hwid = '';
   rebindModalOpen.value = true;
+  nextTick(() => rebindFormRef.value?.restoreValidation());
 }
 
 async function submitRebind() {
   if (!detail.value) return;
-  if (!rebindForm.new_hwid.trim()) return notify.error('请填写新设备硬件码');
+  try {
+    await rebindFormRef.value?.validate();
+  } catch {
+    return;
+  }
   rebindBusy.value = true;
   try {
     await consoleApi.post(`/cards/${detail.value.id}/rebind`, {
@@ -638,50 +646,50 @@ const columns = computed<DataTableColumns<any>>(() => [
         <p class="page-head-sub">共 <strong class="mono" style="color: var(--yq-ink);">{{ total }}</strong> 张卡密 · 支持时长卡、永久卡、点卡与多设备绑定</p>
       </div>
       <div class="toolbar-group">
-        <NDropdown trigger="click" :options="exportOptions" @select="(key: 'txt' | 'csv') => exportCards(key)">
-          <NButton secondary>
-            <template #icon><NIcon :size="14"><Download /></NIcon></template>
+        <n-dropdown trigger="click" :options="exportOptions" @select="(key: 'txt' | 'csv') => exportCards(key)">
+          <n-button secondary>
+            <template #icon><n-icon :size="14"><Download /></n-icon></template>
             <span class="flex-row" style="gap: 4px;">
               导出
-              <NIcon :size="13"><ChevronDown /></NIcon>
+              <n-icon :size="13"><ChevronDown /></n-icon>
             </span>
-          </NButton>
-        </NDropdown>
-        <NTooltip :disabled="canGenerate">
+          </n-button>
+        </n-dropdown>
+        <n-tooltip :disabled="canGenerate">
           <template #trigger>
-            <NButton secondary :disabled="!canGenerate" @click="openImport">
-              <template #icon><NIcon :size="14"><Upload /></NIcon></template>
+            <n-button secondary :disabled="!canGenerate" @click="openImport">
+              <template #icon><n-icon :size="14"><Upload /></n-icon></template>
               导入
-            </NButton>
+            </n-button>
           </template>
           当前角色无制卡/导入权限
-        </NTooltip>
-        <NTooltip :disabled="canGenerate">
+        </n-tooltip>
+        <n-tooltip :disabled="canGenerate">
           <template #trigger>
-            <NButton type="primary" :disabled="!canGenerate" @click="openGenerate">
-              <template #icon><NIcon :size="14"><Plus /></NIcon></template>
+            <n-button type="primary" :disabled="!canGenerate" @click="openGenerate">
+              <template #icon><n-icon :size="14"><Plus /></n-icon></template>
               生成卡密
-            </NButton>
+            </n-button>
           </template>
           当前角色无制卡权限
-        </NTooltip>
+        </n-tooltip>
       </div>
     </div>
 
     <!-- 一体化表格工作区：顶部 28px 筛选条 + 内部滚动表格 + 底部分页 -->
-    <NCard bordered class="table-card-fill">
+    <n-card bordered class="table-card-fill">
       <div class="table-toolbar">
-        <NRadioGroup
+        <n-radio-group
           :value="filterStatus"
           size="small"
           @update:value="(v: string) => { filterStatus = v; page = 1; load(); }"
         >
-          <NRadioButton v-for="t in statusTabs" :key="t.v" :value="t.v" :label="t.label" />
-        </NRadioGroup>
+          <n-radio-button v-for="t in statusTabs" :key="t.v" :value="t.v" :label="t.label" />
+        </n-radio-group>
 
         <span class="toolbar-sep" />
 
-        <NSelect
+        <n-select
           :value="filterCardType"
           :options="cardTypeFilterOptions"
           size="small"
@@ -689,7 +697,7 @@ const columns = computed<DataTableColumns<any>>(() => [
           style="width: 140px;"
           @update:value="(v: string) => { filterCardType = v; page = 1; load(); }"
         />
-        <NInput
+        <n-input
           v-model:value="search"
           size="small"
           clearable
@@ -699,17 +707,17 @@ const columns = computed<DataTableColumns<any>>(() => [
           @clear="page = 1; load()"
         >
           <template #prefix>
-            <NIcon :size="13" class="muted"><Search /></NIcon>
+            <n-icon :size="13" class="muted"><Search /></n-icon>
           </template>
-        </NInput>
-        <NButton secondary size="small" @click="page = 1; load()">查询</NButton>
-        <NButton v-if="hasActiveFilters" quaternary size="small" @click="resetFilters">
-          <template #icon><NIcon :size="13"><RotateCcw /></NIcon></template>
+        </n-input>
+        <n-button secondary size="small" @click="page = 1; load()">查询</n-button>
+        <n-button v-if="hasActiveFilters" quaternary size="small" @click="resetFilters">
+          <template #icon><n-icon :size="13"><RotateCcw /></n-icon></template>
           重置
-        </NButton>
+        </n-button>
       </div>
 
-      <NDataTable
+      <n-data-table
         v-model:checked-row-keys="selected"
         class="cards-main-table"
         :columns="columns"
@@ -725,21 +733,21 @@ const columns = computed<DataTableColumns<any>>(() => [
       <div class="table-card-footer">
         <div v-if="selectedIds.length > 0 && hasAnyBatchPerm" class="batch-inline">
           <span>已选 <strong class="mono text-primary">{{ selectedIds.length }}</strong> 项：</span>
-          <NButton v-if="canManageAdvanced" text size="small" type="primary" @click="openAdjust('time', selectedIds)">补时</NButton>
-          <NButton v-if="canManageAdvanced" text size="small" type="primary" @click="openAdjust('points', selectedIds)">加点</NButton>
-          <NButton v-if="canManageAdvanced" text size="small" @click="openAdjust('unbinds', selectedIds, undefined, 1)">额外解绑</NButton>
-          <NButton v-if="canManageAdvanced" text size="small" @click="openNoteModal(selectedIds)">备注</NButton>
-          <NButton v-if="canUnbind" text size="small" @click="execCardAction(selectedIds, 'unbind_all')">解绑设备</NButton>
-          <NButton v-if="canFreeze" text size="small" type="warning" @click="execCardAction(selectedIds, 'freeze')">冻结</NButton>
-          <NButton v-if="canFreeze" text size="small" @click="execCardAction(selectedIds, 'unfreeze')">解冻</NButton>
-          <NButton v-if="canBan" text size="small" type="error" @click="openBanModal(selectedIds)">封禁</NButton>
-          <NButton v-if="canBan" text size="small" type="success" @click="execCardAction(selectedIds, 'unban')">解封</NButton>
-          <NButton v-if="canDelete" text size="small" type="error" @click="execCardAction(selectedIds, 'delete')">删除</NButton>
-          <NButton text size="small" @click="selected = []">取消</NButton>
+          <n-button v-if="canManageAdvanced" text size="small" type="primary" @click="openAdjust('time', selectedIds)">补时</n-button>
+          <n-button v-if="canManageAdvanced" text size="small" type="primary" @click="openAdjust('points', selectedIds)">加点</n-button>
+          <n-button v-if="canManageAdvanced" text size="small" @click="openAdjust('unbinds', selectedIds, undefined, 1)">额外解绑</n-button>
+          <n-button v-if="canManageAdvanced" text size="small" @click="openNoteModal(selectedIds)">备注</n-button>
+          <n-button v-if="canUnbind" text size="small" @click="execCardAction(selectedIds, 'unbind_all')">解绑设备</n-button>
+          <n-button v-if="canFreeze" text size="small" type="warning" @click="execCardAction(selectedIds, 'freeze')">冻结</n-button>
+          <n-button v-if="canFreeze" text size="small" @click="execCardAction(selectedIds, 'unfreeze')">解冻</n-button>
+          <n-button v-if="canBan" text size="small" type="error" @click="openBanModal(selectedIds)">封禁</n-button>
+          <n-button v-if="canBan" text size="small" type="success" @click="execCardAction(selectedIds, 'unban')">解封</n-button>
+          <n-button v-if="canDelete" text size="small" type="error" @click="execCardAction(selectedIds, 'delete')">删除</n-button>
+          <n-button text size="small" @click="selected = []">取消</n-button>
         </div>
         <span v-else class="muted" style="font-size: 12.5px;">共 {{ total }} 条记录</span>
 
-        <NPagination
+        <n-pagination
           :page="page"
           :page-size="pageSize"
           :item-count="total"
@@ -748,21 +756,21 @@ const columns = computed<DataTableColumns<any>>(() => [
           @update:page="(p: number) => { page = p; load(); }"
         />
       </div>
-    </NCard>
+    </n-card>
 
     <!-- 500px 右侧卡密详情抽屉 -->
-    <NDrawer v-model:show="drawerOpen" :width="500" placement="right">
-      <NDrawerContent closable :native-scrollbar="false">
+    <n-drawer v-model:show="drawerOpen" :width="500" placement="right">
+      <n-drawer-content closable :native-scrollbar="false">
         <template #header>
           <div class="flex-row" v-if="detail">
             <span style="font-size: 15px; font-weight: 600;">卡密详情</span>
-            <NTag
+            <n-tag
               size="small"
               :bordered="false"
               :type="(CARD_STATUS_TAG[detail.display_status]?.type ?? 'default')"
             >
               {{ CARD_STATUS_TAG[detail.display_status]?.label ?? detail.display_status }}
-            </NTag>
+            </n-tag>
           </div>
         </template>
 
@@ -775,11 +783,11 @@ const columns = computed<DataTableColumns<any>>(() => [
 
           <!-- 28px 常规调整操作条（危险操作收口至抽屉底栏，避免折行漂移） -->
           <div v-if="canManageAdvanced || (canFreeze && detail.display_status !== 'banned' && detail.frozen_by !== 'app')" class="flex-row" style="flex-wrap: wrap; gap: 8px;">
-            <NButton v-if="canManageAdvanced" size="small" secondary @click="openAdjust('time', [detail.id], detail.id)">补时/扣时</NButton>
-            <NButton v-if="canManageAdvanced" size="small" secondary @click="openAdjust('points', [detail.id], detail.id)">增减点数</NButton>
-            <NButton v-if="canManageAdvanced" size="small" secondary @click="openAdjust('unbinds', [detail.id], detail.id, detail.extra_unbinds ?? 0)">额外解绑</NButton>
-            <NButton v-if="canManageAdvanced" size="small" secondary @click="openNoteModal([detail.id], detail.note || '', detail.id)">修改备注</NButton>
-            <NButton
+            <n-button v-if="canManageAdvanced" size="small" secondary @click="openAdjust('time', [detail.id], detail.id)">补时/扣时</n-button>
+            <n-button v-if="canManageAdvanced" size="small" secondary @click="openAdjust('points', [detail.id], detail.id)">增减点数</n-button>
+            <n-button v-if="canManageAdvanced" size="small" secondary @click="openAdjust('unbinds', [detail.id], detail.id, detail.extra_unbinds ?? 0)">额外解绑</n-button>
+            <n-button v-if="canManageAdvanced" size="small" secondary @click="openNoteModal([detail.id], detail.note || '', detail.id)">修改备注</n-button>
+            <n-button
               v-if="canFreeze && detail.display_status !== 'banned' && detail.frozen_by !== 'app'"
               size="small"
               secondary
@@ -787,58 +795,58 @@ const columns = computed<DataTableColumns<any>>(() => [
               @click="execCardAction([detail.id], detail.frozen_by ? 'unfreeze' : 'freeze', {}, detail.id)"
             >
               {{ detail.frozen_by ? '解冻' : '冻结' }}
-            </NButton>
+            </n-button>
           </div>
 
-          <NAlert v-if="detail.frozen_by === 'app'" type="warning" :show-icon="false">
+          <n-alert v-if="detail.frozen_by === 'app'" type="warning" :show-icon="false">
             该卡密因所属应用处于全局维护冻结状态而暂停计费，需在「应用管理」解冻应用后统一恢复。
-          </NAlert>
+          </n-alert>
 
-          <NAlert v-if="detail.ban_reason" type="error" :show-icon="false">
+          <n-alert v-if="detail.ban_reason" type="error" :show-icon="false">
             封禁原因：{{ detail.ban_reason }}
             <span v-if="detail.ban_until" class="mono">（截止 {{ fmtTime(detail.ban_until) }}）</span>
-          </NAlert>
+          </n-alert>
 
           <!-- 原生 Naive UI 边框描述表 -->
-          <NDescriptions bordered label-placement="top" :column="2" size="small">
-            <NDescriptionsItem label="卡种规格">{{ detail.card_type }}</NDescriptionsItem>
-            <NDescriptionsItem label="制卡时间">
+          <n-descriptions bordered label-placement="top" :column="2" size="small">
+            <n-descriptions-item label="卡种规格">{{ detail.card_type }}</n-descriptions-item>
+            <n-descriptions-item label="制卡时间">
               <span class="mono">{{ fmtTime(detail.created_at) }}</span>
-            </NDescriptionsItem>
-            <NDescriptionsItem label="激活时间">
+            </n-descriptions-item>
+            <n-descriptions-item label="激活时间">
               <span class="mono">{{ detail.activated_at ? fmtTime(detail.activated_at) : '未激活' }}</span>
-            </NDescriptionsItem>
-            <NDescriptionsItem label="到期时间">
+            </n-descriptions-item>
+            <n-descriptions-item label="到期时间">
               <span class="mono">{{ detail.expire_at ? fmtTime(detail.expire_at) : '永久 / 未激活' }}</span>
-            </NDescriptionsItem>
-            <NDescriptionsItem label="点数配额">
+            </n-descriptions-item>
+            <n-descriptions-item label="点数配额">
               <span class="mono">
                 {{ detail.points !== null ? (detail.points_total && detail.points_total > 0 ? `${detail.points} / ${detail.points_total} 点` : `${detail.points} 点`) : '纯时长卡' }}
               </span>
-            </NDescriptionsItem>
-            <NDescriptionsItem label="解绑配额">
+            </n-descriptions-item>
+            <n-descriptions-item label="解绑配额">
               <span class="mono">{{ detail.unbind_count }}/{{ detail.max_unbinds < 0 ? '∞' : detail.max_unbinds + (detail.extra_unbinds || 0) }}</span>
               <span v-if="detail.extra_unbinds > 0" class="mono text-primary" style="margin-left: 4px; font-size: 11.5px;">(+{{ detail.extra_unbinds }})</span>
               <span class="text-success" style="margin-left: 6px; font-size: 12px;">免费余 {{ detail.free_unbinds_left }}</span>
-            </NDescriptionsItem>
-            <NDescriptionsItem label="备注" :span="2">
+            </n-descriptions-item>
+            <n-descriptions-item label="备注" :span="2">
               <span :class="detail.note ? 'text-secondary' : 'muted'">{{ detail.note || '—' }}</span>
-            </NDescriptionsItem>
-          </NDescriptions>
+            </n-descriptions-item>
+          </n-descriptions>
 
           <!-- 已绑定设备 -->
           <div>
             <div class="flex-between" style="margin-bottom: 8px;">
               <strong style="font-size: 13.5px;">已绑定设备 ({{ detail.devices.length }}/{{ detail.max_devices }})</strong>
-              <NPopconfirm v-if="canUnbind && detail.devices.length > 0" @positive-click="unbindDevice()">
+              <n-popconfirm v-if="canUnbind && detail.devices.length > 0" @positive-click="unbindDevice()">
                 <template #trigger>
-                  <NButton size="small" secondary>
-                    <template #icon><NIcon :size="13"><Unlink /></NIcon></template>
+                  <n-button size="small" secondary>
+                    <template #icon><n-icon :size="13"><Unlink /></n-icon></template>
                     全部解绑
-                  </NButton>
+                  </n-button>
                 </template>
                 确认解绑该卡密名下全部设备？
-              </NPopconfirm>
+              </n-popconfirm>
             </div>
 
             <div v-if="detail.devices.length > 0" class="flex-col" style="gap: 8px;">
@@ -850,20 +858,20 @@ const columns = computed<DataTableColumns<any>>(() => [
                   </div>
                 </div>
                 <div class="flex-row" style="gap: 10px; flex-shrink: 0;">
-                  <NButton v-if="canManageAdvanced" text size="small" type="primary" @click="openRebindModal(d.hwid)">换绑</NButton>
-                  <NPopconfirm v-if="canUnbind" @positive-click="unbindDevice(d.hwid)">
+                  <n-button v-if="canManageAdvanced" text size="small" type="primary" @click="openRebindModal(d.hwid)">换绑</n-button>
+                  <n-popconfirm v-if="canUnbind" @positive-click="unbindDevice(d.hwid)">
                     <template #trigger>
-                      <NButton text size="small" type="error">解绑</NButton>
+                      <n-button text size="small" type="error">解绑</n-button>
                     </template>
                     确认解绑此设备？
-                  </NPopconfirm>
+                  </n-popconfirm>
                 </div>
               </div>
             </div>
-            <NEmpty v-else size="small" description="暂未绑定任何设备" style="padding: 16px 0;" />
+            <n-empty v-else size="small" description="暂未绑定任何设备" style="padding: 16px 0;" />
           </div>
 
-          <NDivider style="margin: 2px 0;" />
+          <n-divider style="margin: 2px 0;" />
 
           <!-- 云端 KV 数据 -->
           <div>
@@ -873,38 +881,38 @@ const columns = computed<DataTableColumns<any>>(() => [
                 <div style="min-width: 0; flex: 1;">
                   <div class="flex-row" style="gap: 6px;">
                     <span class="mono text-primary" style="font-size: 12.5px; font-weight: 600;">{{ row.key }}</span>
-                    <NTooltip v-if="row.locked">
+                    <n-tooltip v-if="row.locked">
                       <template #trigger>
-                        <NIcon :size="13" class="text-warning"><Lock /></NIcon>
+                        <n-icon :size="13" class="text-warning"><Lock /></n-icon>
                       </template>
                       已锁定，禁止客户端覆写
-                    </NTooltip>
+                    </n-tooltip>
                   </div>
                   <div class="mono text-secondary" style="font-size: 12px; word-break: break-all; margin-top: 2px;">{{ row.value }}</div>
                 </div>
-                <NPopconfirm v-if="canManageAdvanced" @positive-click="delCardKv(row.key)">
+                <n-popconfirm v-if="canManageAdvanced" @positive-click="delCardKv(row.key)">
                   <template #trigger>
-                    <NButton quaternary size="tiny" type="error">
-                      <template #icon><NIcon :size="13"><Trash2 /></NIcon></template>
-                    </NButton>
+                    <n-button quaternary size="tiny" type="error">
+                      <template #icon><n-icon :size="13"><Trash2 /></n-icon></template>
+                    </n-button>
                   </template>
                   删除键值「{{ row.key }}」？
-                </NPopconfirm>
+                </n-popconfirm>
               </div>
             </div>
-            <NEmpty v-else size="small" description="暂无云端 KV 数据" style="padding: 12px 0;" />
+            <n-empty v-else size="small" description="暂无云端 KV 数据" style="padding: 12px 0;" />
 
             <div v-if="canManageAdvanced" class="soft-panel flex-col" style="gap: 10px; padding: 12px;">
               <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
-                <NInput v-model:value="kvForm.key" size="medium" placeholder="键名 key" class="mono" />
-                <NInput v-model:value="kvForm.value" size="medium" placeholder="键值 value" />
+                <n-input v-model:value="kvForm.key" size="medium" placeholder="键名 key" class="mono" />
+                <n-input v-model:value="kvForm.value" size="medium" placeholder="键值 value" />
               </div>
               <div class="flex-between">
                 <div class="flex-row">
-                  <NSwitch v-model:value="kvForm.locked" size="small" />
+                  <n-switch v-model:value="kvForm.locked" size="small" />
                   <span style="font-size: 12.5px;" class="text-secondary">锁定键（禁止客户端覆写）</span>
                 </div>
-                <NButton type="primary" size="small" @click="saveCardKv">保存键值</NButton>
+                <n-button type="primary" size="small" @click="saveCardKv">保存键值</n-button>
               </div>
             </div>
           </div>
@@ -912,18 +920,18 @@ const columns = computed<DataTableColumns<any>>(() => [
 
         <template v-if="detail && (canBan || canDelete)" #footer>
           <div class="flex-between" style="width: 100%;">
-            <NButton
+            <n-button
               v-if="canDelete"
               size="small"
               quaternary
               type="error"
               @click="execCardAction([detail.id], 'delete', {}, detail.id)"
             >
-              <template #icon><NIcon :size="13"><Trash2 /></NIcon></template>
+              <template #icon><n-icon :size="13"><Trash2 /></n-icon></template>
               删除卡密
-            </NButton>
+            </n-button>
             <span v-else />
-            <NButton
+            <n-button
               v-if="canBan"
               size="small"
               secondary
@@ -931,68 +939,68 @@ const columns = computed<DataTableColumns<any>>(() => [
               @click="detail.status === 'banned' ? execCardAction([detail.id], 'unban', {}, detail.id) : openBanModal([detail.id], detail.id)"
             >
               {{ detail.status === 'banned' ? '解除封禁' : '封禁卡密' }}
-            </NButton>
+            </n-button>
           </div>
         </template>
-      </NDrawerContent>
-    </NDrawer>
+      </n-drawer-content>
+    </n-drawer>
 
     <!-- 生成卡密 Modal（520px） -->
-    <NModal v-model:show="genOpen" preset="card" title="批量生成卡密" style="width: 520px;" :mask-closable="false">
-      <NForm v-if="generatedKeys.length === 0" label-placement="top">
-        <NFormItem label="选择卡种">
-          <NSelect v-model:value="genForm.card_type_id" :options="cardTypeOptions" placeholder="请选择卡种" />
-        </NFormItem>
+    <n-modal v-model:show="genOpen" preset="card" title="批量生成卡密" style="width: 520px;" :mask-closable="false">
+      <n-form v-if="generatedKeys.length === 0" ref="genFormRef" :model="genForm" :rules="genFormRules" label-placement="top">
+        <n-form-item label="选择卡种" path="card_type_id">
+          <n-select v-model:value="genForm.card_type_id" :options="cardTypeOptions" placeholder="请选择卡种" />
+        </n-form-item>
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
-          <NFormItem label="生成数量（1~500）">
-            <NInputNumber v-model:value="genForm.count" :min="1" :max="500" style="width: 100%;" />
-          </NFormItem>
-          <NFormItem label="自定义前缀（可选）">
-            <NInput v-model:value="genForm.prefix" placeholder="留空按卡种前缀" class="mono" />
-          </NFormItem>
+          <n-form-item label="生成数量（1~500）" path="count">
+            <n-input-number v-model:value="genForm.count" :min="1" :max="500" style="width: 100%;" />
+          </n-form-item>
+          <n-form-item label="自定义前缀（可选）">
+            <n-input v-model:value="genForm.prefix" placeholder="留空按卡种前缀" class="mono" />
+          </n-form-item>
         </div>
-        <NFormItem label="批次备注" :show-feedback="false">
-          <NInput v-model:value="genForm.note" placeholder="如：官网渠道发放" />
-        </NFormItem>
-      </NForm>
+        <n-form-item label="批次备注" :show-feedback="false">
+          <n-input v-model:value="genForm.note" placeholder="如：官网渠道发放" />
+        </n-form-item>
+      </n-form>
       <div v-else class="flex-col" style="gap: 12px;">
         <div class="flex-between">
-          <NTag type="success" :bordered="false">已成功生成 {{ generatedKeys.length }} 张卡密</NTag>
+          <n-tag type="success" :bordered="false">已成功生成 {{ generatedKeys.length }} 张卡密</n-tag>
           <CopyBtn :text="generatedKeys.join('\n')" button-text="复制全部" label="已复制全部卡密" size="small" secondary />
         </div>
-        <NInput type="textarea" readonly :rows="10" :value="generatedKeys.join('\n')" class="mono" />
+        <n-input type="textarea" readonly :rows="10" :value="generatedKeys.join('\n')" class="mono" />
       </div>
       <template #footer>
         <div class="flex-row" style="justify-content: flex-end;">
-          <NButton secondary @click="genOpen = false">关闭</NButton>
-          <NButton v-if="generatedKeys.length === 0" type="primary" :loading="genBusy" @click="doGenerate">立即生成</NButton>
+          <n-button secondary @click="genOpen = false">关闭</n-button>
+          <n-button v-if="generatedKeys.length === 0" type="primary" :loading="genBusy" @click="doGenerate">立即生成</n-button>
         </div>
       </template>
-    </NModal>
+    </n-modal>
 
     <!-- 导入卡密 Modal（520px） -->
-    <NModal v-model:show="impOpen" preset="card" title="批量导入卡密" style="width: 520px;" :mask-closable="false">
-      <NForm label-placement="top">
-        <NFormItem label="归属卡种">
-          <NSelect v-model:value="impForm.card_type_id" :options="cardTypeOptions" />
-        </NFormItem>
-        <NFormItem label="卡密列表（每行一条，自动跳过重复/空行）">
-          <NInput v-model:value="impForm.text" type="textarea" :rows="8" placeholder="每行粘贴一个卡密…" class="mono" />
-        </NFormItem>
-        <NFormItem label="备注" :show-feedback="false">
-          <NInput v-model:value="impForm.note" placeholder="可选" />
-        </NFormItem>
-      </NForm>
+    <n-modal v-model:show="impOpen" preset="card" title="批量导入卡密" style="width: 520px;" :mask-closable="false">
+      <n-form ref="impFormRef" :model="impForm" :rules="impFormRules" label-placement="top">
+        <n-form-item label="归属卡种" path="card_type_id">
+          <n-select v-model:value="impForm.card_type_id" :options="cardTypeOptions" />
+        </n-form-item>
+        <n-form-item label="卡密列表（每行一条，自动跳过重复/空行）" path="text">
+          <n-input v-model:value="impForm.text" type="textarea" :rows="8" placeholder="每行粘贴一个卡密…" class="mono" />
+        </n-form-item>
+        <n-form-item label="备注" :show-feedback="false">
+          <n-input v-model:value="impForm.note" placeholder="可选" />
+        </n-form-item>
+      </n-form>
       <template #footer>
         <div class="flex-row" style="justify-content: flex-end;">
-          <NButton secondary @click="impOpen = false">取消</NButton>
-          <NButton type="primary" :loading="impBusy" @click="doImport">导入卡密</NButton>
+          <n-button secondary @click="impOpen = false">取消</n-button>
+          <n-button type="primary" :loading="impBusy" @click="doImport">导入卡密</n-button>
         </div>
       </template>
-    </NModal>
+    </n-modal>
 
     <!-- 补时/加点/额外解绑 Modal（420px） -->
-    <NModal
+    <n-modal
       v-model:show="adjustOpen"
       preset="card"
       :title="
@@ -1004,8 +1012,8 @@ const columns = computed<DataTableColumns<any>>(() => [
       "
       style="width: 420px;"
     >
-      <NForm label-placement="top">
-        <NFormItem
+      <n-form label-placement="top">
+        <n-form-item
           :label="
             adjustMode === 'time'
               ? '变更小时数（正数补时，负数扣时）'
@@ -1015,84 +1023,84 @@ const columns = computed<DataTableColumns<any>>(() => [
           "
           :show-feedback="false"
         >
-          <NInputNumber v-model:value="adjustVal" :min="adjustMode === 'unbinds' ? 0 : undefined" :max="adjustMode === 'unbinds' ? 1000 : undefined" style="width: 100%;" />
-        </NFormItem>
-      </NForm>
+          <n-input-number v-model:value="adjustVal" :min="adjustMode === 'unbinds' ? 0 : undefined" :max="adjustMode === 'unbinds' ? 1000 : undefined" style="width: 100%;" />
+        </n-form-item>
+      </n-form>
       <template #footer>
         <div class="flex-row" style="justify-content: flex-end;">
-          <NButton secondary @click="adjustOpen = false">取消</NButton>
-          <NButton type="primary" @click="submitAdjust">确认应用</NButton>
+          <n-button secondary @click="adjustOpen = false">取消</n-button>
+          <n-button type="primary" @click="submitAdjust">确认应用</n-button>
         </div>
       </template>
-    </NModal>
+    </n-modal>
 
     <!-- 修改备注 Modal（420px） -->
-    <NModal
+    <n-modal
       v-model:show="noteModalOpen"
       preset="card"
       :title="noteTargetIds.length > 1 ? `批量修改 ${noteTargetIds.length} 张卡密备注` : '修改卡密备注'"
       style="width: 420px;"
     >
-      <NForm label-placement="top">
-        <NFormItem label="卡密备注" :show-feedback="false">
-          <NInput v-model:value="noteVal" placeholder="输入客户备注或订单编号，留空清除" :maxlength="200" @keyup.enter="submitNote" />
-        </NFormItem>
-      </NForm>
+      <n-form label-placement="top">
+        <n-form-item label="卡密备注" :show-feedback="false">
+          <n-input v-model:value="noteVal" placeholder="输入客户备注或订单编号，留空清除" :maxlength="200" @keyup.enter="submitNote" />
+        </n-form-item>
+      </n-form>
       <template #footer>
         <div class="flex-row" style="justify-content: flex-end;">
-          <NButton secondary @click="noteModalOpen = false">取消</NButton>
-          <NButton type="primary" @click="submitNote">保存备注</NButton>
+          <n-button secondary @click="noteModalOpen = false">取消</n-button>
+          <n-button type="primary" @click="submitNote">保存备注</n-button>
         </div>
       </template>
-    </NModal>
+    </n-modal>
 
     <!-- 换绑设备 Modal（440px） -->
-    <NModal v-model:show="rebindModalOpen" preset="card" title="换绑设备硬件码" style="width: 440px;">
-      <NForm label-placement="top">
-        <NFormItem label="原设备 HWID">
-          <NInput :value="rebindForm.old_hwid" readonly class="mono" />
-        </NFormItem>
-        <NFormItem label="新设备 HWID" :show-feedback="false">
-          <NInput v-model:value="rebindForm.new_hwid" placeholder="输入目标设备硬件码" class="mono" :maxlength="128" @keyup.enter="submitRebind" />
-        </NFormItem>
-      </NForm>
+    <n-modal v-model:show="rebindModalOpen" preset="card" title="换绑设备硬件码" style="width: 440px;">
+      <n-form ref="rebindFormRef" :model="rebindForm" :rules="rebindFormRules" label-placement="top">
+        <n-form-item label="原设备 HWID">
+          <n-input :value="rebindForm.old_hwid" readonly class="mono" />
+        </n-form-item>
+        <n-form-item label="新设备 HWID" path="new_hwid">
+          <n-input v-model:value="rebindForm.new_hwid" placeholder="输入目标设备硬件码" class="mono" :maxlength="128" @keyup.enter="submitRebind" />
+        </n-form-item>
+      </n-form>
       <template #footer>
         <div class="flex-row" style="justify-content: flex-end;">
-          <NButton secondary @click="rebindModalOpen = false">取消</NButton>
-          <NButton type="primary" :loading="rebindBusy" @click="submitRebind">确认换绑</NButton>
+          <n-button secondary @click="rebindModalOpen = false">取消</n-button>
+          <n-button type="primary" :loading="rebindBusy" @click="submitRebind">确认换绑</n-button>
         </div>
       </template>
-    </NModal>
+    </n-modal>
 
     <!-- 封禁 Modal（420px） -->
-    <NModal
+    <n-modal
       v-model:show="banModalOpen"
       preset="card"
       :title="banTargetIds.length > 1 ? `封禁 ${banTargetIds.length} 张卡密` : '封禁卡密'"
       style="width: 420px;"
     >
-      <NForm label-placement="top">
-        <NFormItem label="封禁时长（小时，填 0 为永久封禁）">
-          <NInputNumber v-model:value="banForm.hours" :min="0" :max="87600" style="width: 100%;" />
-        </NFormItem>
-        <NFormItem label="封禁原因（可选，将返回给客户端）">
-          <NInput v-model:value="banForm.reason" placeholder="如：违规共享卡密" />
-        </NFormItem>
+      <n-form label-placement="top">
+        <n-form-item label="封禁时长（小时，填 0 为永久封禁）">
+          <n-input-number v-model:value="banForm.hours" :min="0" :max="87600" style="width: 100%;" />
+        </n-form-item>
+        <n-form-item label="封禁原因（可选，将返回给客户端）">
+          <n-input v-model:value="banForm.reason" placeholder="如：违规共享卡密" />
+        </n-form-item>
         <div v-if="canFreeze" class="soft-panel flex-between">
           <div>
             <div style="font-size: 13px; font-weight: 500;">封禁期间暂停倒计时</div>
             <div class="muted" style="font-size: 12px;">解封时自动补回封禁期间消耗的时长</div>
           </div>
-          <NSwitch v-model:value="banForm.freeze" />
+          <n-switch v-model:value="banForm.freeze" />
         </div>
-      </NForm>
+      </n-form>
       <template #footer>
         <div class="flex-row" style="justify-content: flex-end;">
-          <NButton secondary @click="banModalOpen = false">取消</NButton>
-          <NButton type="error" @click="submitBan">确认封禁</NButton>
+          <n-button secondary @click="banModalOpen = false">取消</n-button>
+          <n-button type="error" @click="submitBan">确认封禁</n-button>
         </div>
       </template>
-    </NModal>
+    </n-modal>
   </div>
 </template>
 
