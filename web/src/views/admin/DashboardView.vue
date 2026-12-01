@@ -233,28 +233,28 @@ const logColumns: DataTableColumns<AuditRow> = [
   {
     title: '操作人',
     key: 'operator_name',
-    width: 96,
+    width: 72,
     ellipsis: { tooltip: true },
     render: (row) => h('span', { style: 'font-weight:500;' }, row.operator_name || '客户端'),
   },
   {
     title: '操作类型',
     key: 'action',
-    width: 174,
+    width: 158,
     render: (row) => h(NTag, { size: 'small', bordered: false, type: actionTagType(row.action) }, () => row.action),
   },
   {
     title: '目标 / 卡密',
     key: 'card_key',
     ellipsis: { tooltip: true },
-    render: (row) => h('span', { class: 'mono', style: 'font-size:12.5px;' }, row.card_key || row.app_id || '—'),
+    render: (row) => h('span', { class: 'mono', style: 'font-size:12px;' }, row.card_key || row.app_id || '—'),
   },
   {
     title: '时间',
     key: 'created_at',
-    width: 146,
+    width: 144,
     align: 'right',
-    render: (row) => h('span', { class: 'mono muted', style: 'font-size:12px;' }, fmtTime(row.created_at)),
+    render: (row) => h('span', { class: 'mono muted', style: 'font-size:11.5px;white-space:nowrap;' }, fmtTime(row.created_at)),
   },
 ];
 </script>
@@ -298,26 +298,26 @@ const logColumns: DataTableColumns<AuditRow> = [
 
     <!-- 首次骨架屏（与正式网格严格同轴） -->
     <template v-else-if="!data">
-      <div class="dash-kpi-grid">
+      <div class="grid-4-col">
         <NCard v-for="i in 4" :key="i" bordered class="kpi-card">
           <NSkeleton text style="width: 42%;" />
           <NSkeleton text style="width: 48%; height: 24px;" />
           <NSkeleton text style="width: 68%;" />
         </NCard>
       </div>
-      <div class="dash-split-16-8 dash-chart-row">
+      <div class="grid-2-col dash-chart-row">
         <NCard bordered class="eq-card"><NSkeleton height="100%" /></NCard>
         <NCard bordered class="eq-card"><NSkeleton height="100%" /></NCard>
       </div>
-      <div class="dash-split-16-8 dash-bottom-row">
+      <div class="grid-2-col dash-bottom-row">
         <NCard bordered class="eq-card"><NSkeleton height="100%" /></NCard>
         <NCard bordered class="eq-card"><NSkeleton height="100%" /></NCard>
       </div>
     </template>
 
     <template v-else>
-      <!-- 1. 严格 4 等分 102px 洁净 KPI 卡 -->
-      <div class="dash-kpi-grid">
+      <!-- 1. 严格 4 列 102px 洁净 KPI 卡（中缝 50% 与下方两行 0px 贯通对齐） -->
+      <div class="grid-4-col">
         <NCard bordered class="kpi-card">
           <div class="kpi-top">
             <span>当前在线设备</span>
@@ -365,8 +365,8 @@ const logColumns: DataTableColumns<AuditRow> = [
         </NCard>
       </div>
 
-      <!-- 2. 严格 16:8 影青 ECharts 图表双栏（与第 3 行共用同一条 66.7% 垂直中缝） -->
-      <div class="dash-split-16-8 dash-chart-row">
+      <!-- 2. 严格 2:2（50% 中轴）影青 ECharts 图表双栏 -->
+      <div class="grid-2-col dash-chart-row">
         <NCard title="近 7 日活跃趋势" bordered class="eq-card">
           <template #header-extra>
             <span class="muted" style="font-size: 12px;">按日统计登录与激活</span>
@@ -402,8 +402,8 @@ const logColumns: DataTableColumns<AuditRow> = [
         </NCard>
       </div>
 
-      <!-- 3. 严格 16:8 底部等高三段式卡片（同轴贯通 + 等高底栏 + 卡片内部独立滚动） -->
-      <div class="dash-split-16-8 dash-bottom-row">
+      <!-- 3. 严格 2:2（50% 中轴）底部等高三段式卡片（同轴贯通 + 等高底栏 + 卡片内部独立滚动） -->
+      <div class="grid-2-col dash-bottom-row">
         <NCard title="最近操作记录" bordered class="eq-card eq-card-flush">
           <template #header-extra>
             <NButton text size="small" type="primary" @click="router.push('/security')">
@@ -498,20 +498,6 @@ const logColumns: DataTableColumns<AuditRow> = [
 </template>
 
 <style scoped>
-/* 严格三行对齐网格：Row 1 4 等分，Row 2 & Row 3 共用同一条 66.7% 竖向中缝 */
-.dash-kpi-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
-  flex-shrink: 0;
-}
-
-.dash-split-16-8 {
-  display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
-  gap: 14px;
-}
-
 .dash-chart-row {
   height: 242px;
   flex-shrink: 0;
@@ -527,18 +513,18 @@ const logColumns: DataTableColumns<AuditRow> = [
   flex: 1;
   min-height: 0;
   width: 100%;
-  max-width: 400px;
+  max-width: 440px;
   margin: 0 auto;
   display: grid;
-  grid-template-columns: 144px minmax(0, 1fr);
+  grid-template-columns: 152px minmax(0, 1fr);
   align-items: center;
-  gap: 20px;
+  gap: 28px;
 }
 
 .donut-chart-area {
   position: relative;
-  width: 144px;
-  height: 144px;
+  width: 152px;
+  height: 152px;
   justify-self: center;
 }
 
@@ -665,30 +651,18 @@ const logColumns: DataTableColumns<AuditRow> = [
 
 @media (max-width: 1320px) {
   .donut-wrap {
-    grid-template-columns: 132px minmax(0, 1fr);
-    gap: 12px;
+    grid-template-columns: 136px minmax(0, 1fr);
+    gap: 18px;
   }
   .donut-chart-area {
-    width: 132px;
-    height: 132px;
+    width: 136px;
+    height: 136px;
   }
 }
 
 @media (max-width: 1024px) {
-  .dash-kpi-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .dash-split-16-8 {
-    grid-template-columns: 1fr;
-  }
   .dash-chart-row {
     height: auto;
-  }
-}
-
-@media (max-width: 640px) {
-  .dash-kpi-grid {
-    grid-template-columns: 1fr;
   }
 }
 </style>

@@ -76,7 +76,7 @@ async function make() {
       <NEmpty description="暂未分配可制作卡种，请联系管理员或上级代理开通授权" />
     </NCard>
 
-    <div v-else class="make-split">
+    <div v-else class="grid-2-col make-split">
       <NCard title="批量出卡配置" bordered class="eq-card">
         <NForm label-placement="top">
           <NFormItem label="选择授权卡种">
@@ -170,14 +170,10 @@ async function make() {
 .make-split {
   flex: 1;
   min-height: 0;
-  display: grid;
-  grid-template-columns: 14fr 10fr;
-  gap: 14px;
 }
 
 @media (max-width: 1024px) {
   .make-split {
-    grid-template-columns: 1fr;
     overflow-y: auto;
   }
 }

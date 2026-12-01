@@ -3,8 +3,6 @@ import { computed, onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import {
   NCard,
-  NGrid,
-  NGridItem,
   NButton,
   NIcon,
   NTag,
@@ -103,71 +101,69 @@ async function quickMake() {
 
     <!-- 骨架屏 -->
     <template v-if="!data">
-      <NGrid cols="1 s:2 l:4" responsive="screen" :x-gap="14" :y-gap="14" style="flex-shrink: 0;">
-        <NGridItem v-for="i in 4" :key="i">
-          <NCard bordered class="kpi-card">
-            <NSkeleton text style="width: 40%;" />
-            <NSkeleton text style="width: 55%; height: 26px;" />
-            <NSkeleton text style="width: 70%;" />
-          </NCard>
-        </NGridItem>
-      </NGrid>
+      <div class="grid-4-col">
+        <NCard v-for="i in 4" :key="i" bordered class="kpi-card">
+          <NSkeleton text style="width: 40%;" />
+          <NSkeleton text style="width: 55%; height: 24px;" />
+          <NSkeleton text style="width: 70%;" />
+        </NCard>
+      </div>
     </template>
 
     <template v-else>
-      <!-- 严格 6+6+6+6 112px 指标卡 -->
-      <NGrid cols="1 s:2 l:4" responsive="screen" :x-gap="14" :y-gap="14" style="flex-shrink: 0;">
-        <NGridItem>
-          <NCard bordered class="kpi-card">
-            <div class="kpi-top">
-              <span>当前可用余额</span>
-              <NIcon :size="16" class="text-primary"><Wallet /></NIcon>
-            </div>
-            <div class="kpi-value text-success">{{ fmtYuan(data.balance) }}</div>
-            <div class="kpi-sub">支持即时制卡与下级 1:1 划转</div>
-          </NCard>
-        </NGridItem>
+      <!-- 严格 4 列 102px 指标卡（中缝 50% 与下方 2:2 双栏 0px 贯通对齐） -->
+      <div class="grid-4-col">
+        <NCard bordered class="kpi-card">
+          <div class="kpi-top">
+            <span>当前可用余额</span>
+            <span class="kpi-icon-badge is-primary">
+              <NIcon :size="14"><Wallet /></NIcon>
+            </span>
+          </div>
+          <div class="kpi-value text-success">{{ fmtYuan(data.balance) }}</div>
+          <div class="kpi-sub">支持即时制卡与下级 1:1 划转</div>
+        </NCard>
 
-        <NGridItem>
-          <NCard bordered class="kpi-card">
-            <div class="kpi-top">
-              <span>今日出卡数</span>
-              <NIcon :size="16" class="muted"><PlusCircle /></NIcon>
-            </div>
-            <div class="kpi-value">{{ data.today_cards }}</div>
-            <div class="kpi-sub">当日已生成卡密张数</div>
-          </NCard>
-        </NGridItem>
+        <NCard bordered class="kpi-card">
+          <div class="kpi-top">
+            <span>今日出卡数</span>
+            <span class="kpi-icon-badge">
+              <NIcon :size="14"><PlusCircle /></NIcon>
+            </span>
+          </div>
+          <div class="kpi-value">{{ data.today_cards }}</div>
+          <div class="kpi-sub">当日已生成卡密张数</div>
+        </NCard>
 
-        <NGridItem>
-          <NCard bordered class="kpi-card">
-            <div class="kpi-top">
-              <span>名下总卡密</span>
-              <NIcon :size="16" class="muted"><KeyRound /></NIcon>
-            </div>
-            <div class="kpi-value">{{ data.total_cards }}</div>
-            <div class="kpi-sub">未用 {{ data.unused_cards }} · 激活 {{ data.active_cards }}</div>
-          </NCard>
-        </NGridItem>
+        <NCard bordered class="kpi-card">
+          <div class="kpi-top">
+            <span>名下总卡密</span>
+            <span class="kpi-icon-badge">
+              <NIcon :size="14"><KeyRound /></NIcon>
+            </span>
+          </div>
+          <div class="kpi-value">{{ data.total_cards }}</div>
+          <div class="kpi-sub">未用 {{ data.unused_cards }} · 激活 {{ data.active_cards }}</div>
+        </NCard>
 
-        <NGridItem>
-          <NCard bordered class="kpi-card">
-            <div class="kpi-top">
-              <span>直属下级代理</span>
-              <NIcon :size="16" class="muted"><Users /></NIcon>
-            </div>
-            <div class="kpi-value">
-              {{ data.sub_agent_count }}
-              <span class="muted" style="font-size: 14px; font-weight: 400;">/ {{ data.max_sub_agents }}</span>
-            </div>
-            <div class="kpi-sub">支持独立定价与防倒挂校验</div>
-          </NCard>
-        </NGridItem>
-      </NGrid>
+        <NCard bordered class="kpi-card">
+          <div class="kpi-top">
+            <span>直属下级代理</span>
+            <span class="kpi-icon-badge">
+              <NIcon :size="14"><Users /></NIcon>
+            </span>
+          </div>
+          <div class="kpi-value">
+            {{ data.sub_agent_count }}
+            <span class="muted" style="font-size: 14px; font-weight: 400;">/ {{ data.max_sub_agents }}</span>
+          </div>
+          <div class="kpi-sub">支持独立定价与防倒挂校验</div>
+        </NCard>
+      </div>
 
-      <!-- 严格 14:10 左右等高双栏（撑满剩余一屏，卡片内部独立滚动） -->
-      <div class="agent-split">
-        <!-- 左 14 列：快捷制卡核算台 -->
+      <!-- 严格 2:2（50% 中轴对齐）左右等高双栏 -->
+      <div class="grid-2-col agent-split">
+        <!-- 左 50%：快捷制卡核算台 -->
         <NCard title="快捷制卡核算台" bordered class="eq-card">
           <template #header-extra>
             <NTag size="small" :bordered="false" type="info">实时扣款</NTag>
@@ -184,28 +180,26 @@ async function quickMake() {
                 <NSelect v-model:value="quickForm.card_type_id" :options="cardTypeOptions" filterable />
               </NFormItem>
 
-              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px;">
-                <NFormItem label="制卡数量（1~200）">
-                  <div class="toolbar-group" style="width: 100%;">
-                    <NInputNumber v-model:value="quickForm.count" :min="1" :max="200" style="width: 108px;" />
-                    <NButton
-                      v-for="q in [5, 10, 20, 50]"
-                      :key="q"
-                      size="medium"
-                      :type="quickForm.count === q ? 'primary' : 'default'"
-                      :secondary="quickForm.count !== q"
-                      class="mono"
-                      @click="quickForm.count = q"
-                    >
-                      {{ q }}
-                    </NButton>
-                  </div>
-                </NFormItem>
+              <NFormItem label="制卡数量（1~200）">
+                <div class="toolbar-group" style="width: 100%;">
+                  <NInputNumber v-model:value="quickForm.count" :min="1" :max="200" style="width: 112px;" />
+                  <NButton
+                    v-for="q in [5, 10, 20, 50]"
+                    :key="q"
+                    size="medium"
+                    :type="quickForm.count === q ? 'primary' : 'default'"
+                    :secondary="quickForm.count !== q"
+                    class="mono"
+                    @click="quickForm.count = q"
+                  >
+                    {{ q }}
+                  </NButton>
+                </div>
+              </NFormItem>
 
-                <NFormItem label="批次备注（可选）">
-                  <NInput v-model:value="quickForm.note" placeholder="如：客户订单备注" />
-                </NFormItem>
-              </div>
+              <NFormItem label="批次备注（可选）">
+                <NInput v-model:value="quickForm.note" placeholder="如：客户订单备注" />
+              </NFormItem>
 
               <!-- 实时成本核算框 -->
               <div class="soft-panel" style="margin-bottom: 14px;">
@@ -312,9 +306,6 @@ async function quickMake() {
 .agent-split {
   flex: 1;
   min-height: 0;
-  display: grid;
-  grid-template-columns: 14fr 10fr;
-  gap: 14px;
 }
 
 .agent-right-col {
@@ -339,7 +330,6 @@ async function quickMake() {
 
 @media (max-width: 1024px) {
   .agent-split {
-    grid-template-columns: 1fr;
     overflow-y: auto;
   }
 }

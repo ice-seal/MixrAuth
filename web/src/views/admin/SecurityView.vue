@@ -3,8 +3,6 @@ import { computed, h, onMounted, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import {
   NCard,
-  NGrid,
-  NGridItem,
   NTabs,
   NTab,
   NButton,
@@ -227,10 +225,10 @@ const riskColumns: DataTableColumns<any> = [
     width: 140,
     render: (r) => h(NTag, { size: 'small', bordered: false, type: 'error' }, () => r.action),
   },
-  { title: '卡密', key: 'card_key', width: 170, ellipsis: { tooltip: true }, render: (r) => h('span', { class: 'mono', style: 'font-size:12px;' }, r.card_key || '—') },
-  { title: '来源 IP', key: 'ip', width: 125, render: (r) => h('span', { class: 'mono text-secondary', style: 'font-size:12px;' }, r.ip || '—') },
+  { title: '卡密', key: 'card_key', width: 138, ellipsis: { tooltip: true }, render: (r) => h('span', { class: 'mono', style: 'font-size:12px;' }, r.card_key || '—') },
+  { title: '来源 IP', key: 'ip', width: 112, ellipsis: { tooltip: true }, render: (r) => h('span', { class: 'mono text-secondary', style: 'font-size:12px;' }, r.ip || '—') },
   { title: '详情', key: 'detail', ellipsis: { tooltip: true }, render: (r) => h('span', { class: 'mono text-secondary', style: 'font-size:12px;' }, r.detail || '—') },
-  { title: '时间', key: 'created_at', width: 138, align: 'right', render: (r) => h('span', { class: 'mono muted', style: 'font-size:12px;' }, fmtTime(r.created_at)) },
+  { title: '时间', key: 'created_at', width: 144, align: 'right', render: (r) => h('span', { class: 'mono muted', style: 'font-size:11.5px;white-space:nowrap;' }, fmtTime(r.created_at)) },
 ];
 
 const trialColumns = computed<DataTableColumns<any>>(() => [
@@ -325,53 +323,56 @@ const integrityLabel = computed(() => {
       <NTab name="logs">审计日志 ({{ logTotal }})</NTab>
     </NTabs>
 
-    <!-- 1. 指纹与风控：6+6+6+6 KPI + 14:10 严格并列等高双栏（卡片内部独立滚动） -->
+    <!-- 1. 指纹与风控：4 列 KPI + 2:2（50% 严格中轴对齐）等高双栏 -->
     <template v-if="tab === 'risk'">
-      <NGrid cols="1 s:2 l:4" responsive="screen" :x-gap="14" :y-gap="14" style="flex-shrink: 0;">
-        <NGridItem>
-          <NCard bordered class="kpi-card">
-            <div class="kpi-top">
-              <span>近期风控拦截</span>
-              <NIcon :size="16" :class="riskTotal > 0 ? 'text-danger' : 'muted'"><ShieldAlert /></NIcon>
-            </div>
-            <div class="kpi-value" :class="riskTotal > 0 ? 'text-danger' : ''">{{ riskTotal }}</div>
-            <div class="kpi-sub">反调试 / 脱机篡改 / 异常签名</div>
-          </NCard>
-        </NGridItem>
-        <NGridItem>
-          <NCard bordered class="kpi-card">
-            <div class="kpi-top">
-              <span>白名单指纹</span>
-              <NIcon :size="16" class="text-primary"><Hash /></NIcon>
-            </div>
-            <div class="kpi-value">{{ hashes.length }}</div>
-            <div class="kpi-sub">当前校验模式：{{ integrityLabel.text }}</div>
-          </NCard>
-        </NGridItem>
-        <NGridItem>
-          <NCard bordered class="kpi-card">
-            <div class="kpi-top">
-              <span>黑白名单规则</span>
-              <NIcon :size="16" class="muted"><Ban /></NIcon>
-            </div>
-            <div class="kpi-value">{{ blTotal }}</div>
-            <div class="kpi-sub">支持全局或按应用拦截 IP / HWID</div>
-          </NCard>
-        </NGridItem>
-        <NGridItem>
-          <NCard bordered class="kpi-card">
-            <div class="kpi-top">
-              <span>免费试用设备</span>
-              <NIcon :size="16" class="muted"><Sparkles /></NIcon>
-            </div>
-            <div class="kpi-value">{{ trialTotal }}</div>
-            <div class="kpi-sub">按硬件码防刷，支持单机重置</div>
-          </NCard>
-        </NGridItem>
-      </NGrid>
+      <div class="grid-4-col">
+        <NCard bordered class="kpi-card">
+          <div class="kpi-top">
+            <span>近期风控拦截</span>
+            <span class="kpi-icon-badge" :class="riskTotal > 0 ? 'is-danger' : ''">
+              <NIcon :size="14"><ShieldAlert /></NIcon>
+            </span>
+          </div>
+          <div class="kpi-value" :class="riskTotal > 0 ? 'text-danger' : ''">{{ riskTotal }}</div>
+          <div class="kpi-sub">反调试 / 脱机篡改 / 异常签名</div>
+        </NCard>
 
-      <div class="sec-split">
-        <!-- 左 14 列：7 日拦截柱图 + 内部滚动表格 -->
+        <NCard bordered class="kpi-card">
+          <div class="kpi-top">
+            <span>白名单指纹</span>
+            <span class="kpi-icon-badge is-primary">
+              <NIcon :size="14"><Hash /></NIcon>
+            </span>
+          </div>
+          <div class="kpi-value">{{ hashes.length }}</div>
+          <div class="kpi-sub">当前校验模式：{{ integrityLabel.text }}</div>
+        </NCard>
+
+        <NCard bordered class="kpi-card">
+          <div class="kpi-top">
+            <span>黑白名单规则</span>
+            <span class="kpi-icon-badge">
+              <NIcon :size="14"><Ban /></NIcon>
+            </span>
+          </div>
+          <div class="kpi-value">{{ blTotal }}</div>
+          <div class="kpi-sub">支持全局或按应用拦截 IP / HWID</div>
+        </NCard>
+
+        <NCard bordered class="kpi-card">
+          <div class="kpi-top">
+            <span>免费试用设备</span>
+            <span class="kpi-icon-badge">
+              <NIcon :size="14"><Sparkles /></NIcon>
+            </span>
+          </div>
+          <div class="kpi-value">{{ trialTotal }}</div>
+          <div class="kpi-sub">按硬件码防刷，支持单机重置</div>
+        </NCard>
+      </div>
+
+      <div class="grid-2-col sec-split">
+        <!-- 左 50%：7 日拦截柱图 + 内部滚动表格 -->
         <NCard title="近期风控拦截事件" bordered class="eq-card sec-left">
           <template #header-extra>
             <span class="mono muted" style="font-size: 12px;">最近 30 条</span>
@@ -381,7 +382,7 @@ const integrityLabel = computed(() => {
             <EChartBox :option="riskBarOption" height="118px" />
           </div>
 
-          <div style="flex: 1; min-height: 0; margin: 0 -18px -16px; display: flex; flex-direction: column;">
+          <div style="flex: 1; min-height: 0; margin: 0 -18px -14px; display: flex; flex-direction: column;">
             <NDataTable
               :columns="riskColumns"
               :data="risks"
@@ -542,9 +543,6 @@ const integrityLabel = computed(() => {
 .sec-split {
   flex: 1;
   min-height: 0;
-  display: grid;
-  grid-template-columns: 14fr 10fr;
-  gap: 14px;
 }
 
 .sec-left,
@@ -564,7 +562,6 @@ const integrityLabel = computed(() => {
 
 @media (max-width: 1024px) {
   .sec-split {
-    grid-template-columns: 1fr;
     overflow-y: auto;
   }
 }

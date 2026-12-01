@@ -2,8 +2,6 @@
 import { computed, h, onMounted, ref, watch } from 'vue';
 import {
   NCard,
-  NGrid,
-  NGridItem,
   NButton,
   NIcon,
   NInput,
@@ -173,52 +171,52 @@ const columns = computed<DataTableColumns<any>>(() => [
       </div>
     </div>
 
-    <!-- 严格 6+6+6+6 112px 遥测指标卡 -->
-    <NGrid cols="1 s:2 l:4" responsive="screen" :x-gap="14" :y-gap="14" style="flex-shrink: 0;">
-      <NGridItem>
-        <NCard bordered class="kpi-card">
-          <div class="kpi-top">
-            <span>当前在线会话</span>
-            <NIcon :size="16" class="text-primary"><Radio /></NIcon>
-          </div>
-          <div class="kpi-value">{{ total }}</div>
-          <div class="kpi-sub">当前应用活跃设备总数</div>
-        </NCard>
-      </NGridItem>
+    <!-- 严格 4 列 102px 遥测指标卡 -->
+    <div class="grid-4-col">
+      <NCard bordered class="kpi-card">
+        <div class="kpi-top">
+          <span>当前在线会话</span>
+          <span class="kpi-icon-badge is-primary">
+            <NIcon :size="14"><Radio /></NIcon>
+          </span>
+        </div>
+        <div class="kpi-value">{{ total }}</div>
+        <div class="kpi-sub">当前应用活跃设备总数</div>
+      </NCard>
 
-      <NGridItem>
-        <NCard bordered class="kpi-card">
-          <div class="kpi-top">
-            <span>正式卡密会话</span>
-            <NIcon :size="16" class="muted"><KeyRound /></NIcon>
-          </div>
-          <div class="kpi-value">{{ pageCardCount }}</div>
-          <div class="kpi-sub">当前页已授权正式卡</div>
-        </NCard>
-      </NGridItem>
+      <NCard bordered class="kpi-card">
+        <div class="kpi-top">
+          <span>正式卡密会话</span>
+          <span class="kpi-icon-badge">
+            <NIcon :size="14"><KeyRound /></NIcon>
+          </span>
+        </div>
+        <div class="kpi-value">{{ pageCardCount }}</div>
+        <div class="kpi-sub">当前页已授权正式卡</div>
+      </NCard>
 
-      <NGridItem>
-        <NCard bordered class="kpi-card">
-          <div class="kpi-top">
-            <span>免费试用会话</span>
-            <NIcon :size="16" class="muted"><Sparkles /></NIcon>
-          </div>
-          <div class="kpi-value">{{ pageTrialCount }}</div>
-          <div class="kpi-sub">当前页免费试用设备</div>
-        </NCard>
-      </NGridItem>
+      <NCard bordered class="kpi-card">
+        <div class="kpi-top">
+          <span>免费试用会话</span>
+          <span class="kpi-icon-badge">
+            <NIcon :size="14"><Sparkles /></NIcon>
+          </span>
+        </div>
+        <div class="kpi-value">{{ pageTrialCount }}</div>
+        <div class="kpi-sub">当前页免费试用设备</div>
+      </NCard>
 
-      <NGridItem>
-        <NCard bordered class="kpi-card">
-          <div class="kpi-top">
-            <span>应用心跳周期</span>
-            <NIcon :size="16" class="muted"><Clock /></NIcon>
-          </div>
-          <div class="kpi-value">{{ store.activeApp?.heartbeat_interval ?? 30 }}s</div>
-          <div class="kpi-sub">客户端支持热切换心跳间隔</div>
-        </NCard>
-      </NGridItem>
-    </NGrid>
+      <NCard bordered class="kpi-card">
+        <div class="kpi-top">
+          <span>应用心跳周期</span>
+          <span class="kpi-icon-badge">
+            <NIcon :size="14"><Clock /></NIcon>
+          </span>
+        </div>
+        <div class="kpi-value">{{ store.activeApp?.heartbeat_interval ?? 30 }}s</div>
+        <div class="kpi-sub">客户端支持热切换心跳间隔</div>
+      </NCard>
+    </div>
 
     <!-- 一屏锁定表格卡片 -->
     <NCard bordered class="table-card-fill">

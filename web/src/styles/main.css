@@ -180,6 +180,35 @@ pre,
   flex-shrink: 0;
 }
 
+/* 全站统一 4 列主栅格与 50% 中轴双栏（保证上下所有卡片竖缝 0px 精准对齐） */
+.grid-4-col {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  flex-shrink: 0;
+}
+
+.grid-2-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+@media (max-width: 1024px) {
+  .grid-4-col {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .grid-2-col {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .grid-4-col {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* ==================== 规范化卡片（102px KPI / 三段式等高卡） ==================== */
 
 .kpi-card {
