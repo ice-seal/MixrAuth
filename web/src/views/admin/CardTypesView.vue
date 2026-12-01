@@ -324,83 +324,133 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '卡种名称',
     key: 'name',
-    width: 170,
+    width: 152,
     ellipsis: { tooltip: true },
     render: (ct) => h('span', { style: 'font-weight:500;' }, ct.name),
   },
   {
-    title: '有效时长 / 点数',
-    key: 'duration',
-    width: 165,
+    title: '有效时长',
+    key: 'duration_seconds',
+    width: 84,
+    render: (ct) => h('span', { class: 'mono', style: 'font-size:12.5px;' }, fmtDuration(ct.duration_seconds)),
+  },
+  {
+    title: '附带点数',
+    key: 'points',
+    width: 84,
     render: (ct) =>
-      h('span', { class: 'mono', style: 'font-size:12.5px;' }, [
-        fmtDuration(ct.duration_seconds),
-        ct.points > 0 ? h('span', { class: 'text-primary', style: 'margin-left:6px;' }, `+ ${ct.points}点`) : null,
-      ]),
+      ct.points > 0
+        ? h('span', { class: 'mono text-primary', style: 'font-size:12.5px;' }, `${ct.points} 点`)
+        : h('span', { class: 'mono muted' }, '—'),
   },
   {
     title: '代理基准价',
     key: 'price',
-    width: 115,
-    align: 'right',
+    width: 98,
     render: (ct) => h('span', { class: 'mono', style: 'font-size:13px;' }, fmtYuan(ct.price)),
   },
   {
     title: '设备上限',
     key: 'max_devices',
-    width: 96,
+    width: 84,
+    align: 'center',
     render: (ct) => h('span', { class: 'mono text-secondary' }, `${ct.max_devices} 台`),
   },
   {
-    title: '周期免费解绑',
-    key: 'free_unbinds',
-    width: 135,
-    render: (ct) =>
-      h(
-        'span',
-        { class: 'mono text-secondary', style: 'font-size:12.5px;' },
-        ct.free_unbinds > 0 ? `${ct.free_unbinds}次 / ${ct.free_unbind_period_days}天` : '无',
-      ),
+    title: '免费解绑',
+    key: 'free_unbind_group',
+    align: 'center',
+    children: [
+      {
+        title: '次数',
+        key: 'free_unbinds',
+        width: 62,
+        align: 'center',
+        render: (ct) =>
+          ct.free_unbinds > 0
+            ? h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, `${ct.free_unbinds} 次`)
+            : h('span', { class: 'mono muted' }, '—'),
+      },
+      {
+        title: '周期',
+        key: 'free_unbind_period_days',
+        width: 64,
+        align: 'center',
+        render: (ct) =>
+          ct.free_unbinds > 0
+            ? h(
+                'span',
+                { class: 'mono text-secondary', style: 'font-size:12.5px;' },
+                ct.free_unbind_period_days > 0 ? `${ct.free_unbind_period_days} 天` : '总计',
+              )
+            : h('span', { class: 'mono muted' }, '—'),
+      },
+    ],
   },
   {
-    title: '单机周期限用',
-    key: 'hwid_use_limit',
-    width: 135,
-    render: (ct) =>
-      h(
-        'span',
-        { class: 'mono text-secondary', style: 'font-size:12.5px;' },
-        ct.hwid_use_limit > 0
-          ? ct.hwid_use_period_days > 0
-            ? `${ct.hwid_use_limit}次 / ${ct.hwid_use_period_days}天`
-            : `终身 ${ct.hwid_use_limit}次`
-          : '不限',
-      ),
+    title: '单机限用',
+    key: 'hwid_use_group',
+    align: 'center',
+    children: [
+      {
+        title: '次数',
+        key: 'hwid_use_limit',
+        width: 62,
+        align: 'center',
+        render: (ct) =>
+          ct.hwid_use_limit > 0
+            ? h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, `${ct.hwid_use_limit} 次`)
+            : h('span', { class: 'mono muted', style: 'font-size:12.5px;' }, '不限'),
+      },
+      {
+        title: '周期',
+        key: 'hwid_use_period_days',
+        width: 64,
+        align: 'center',
+        render: (ct) =>
+          ct.hwid_use_limit > 0
+            ? h(
+                'span',
+                { class: 'mono text-secondary', style: 'font-size:12.5px;' },
+                ct.hwid_use_period_days > 0 ? `${ct.hwid_use_period_days} 天` : '终身',
+              )
+            : h('span', { class: 'mono muted' }, '—'),
+      },
+    ],
   },
   {
     title: '前缀',
     key: 'prefix',
-    width: 88,
+    width: 68,
+    align: 'center',
     render: (ct) => h('span', { class: 'mono muted' }, ct.prefix || '—'),
   },
   {
     title: '状态',
     key: 'enabled',
-    width: 150,
+    width: 64,
+    align: 'center',
     render: (ct) =>
-      h('div', { style: 'display:inline-flex;gap:6px;' }, [
-        h(NTag, { size: 'small', bordered: false, type: ct.enabled ? 'success' : 'default' }, () => (ct.enabled ? '启用' : '停用')),
-        ct.agent_allowed ? h(NTag, { size: 'small', bordered: false, type: 'info' }, () => '代理可制') : null,
-      ]),
+      h(NTag, { size: 'small', bordered: false, type: ct.enabled ? 'success' : 'default' }, () => (ct.enabled ? '启用' : '停用')),
+  },
+  {
+    title: '代理制卡',
+    key: 'agent_allowed',
+    width: 84,
+    align: 'center',
+    render: (ct) =>
+      h(NTag, { size: 'small', bordered: false, type: ct.agent_allowed ? 'info' : 'default' }, () =>
+        ct.agent_allowed ? '允许' : '禁止',
+      ),
   },
   {
     title: '操作',
     key: 'actions',
-    width: 184,
+    width: 164,
     fixed: 'right',
     align: 'right',
     render: (ct) =>
-      h('div', { style: 'display:inline-flex;gap:12px;' }, [
+      h('div', { style: 'display:inline-flex;gap:10px;' }, [
         h(NButton, { text: true, size: 'small', type: 'primary', onClick: () => openHwidUses(ct) }, () => '限用记录'),
         ...(store.canWrite
           ? [
@@ -440,12 +490,14 @@ const columns = computed<DataTableColumns<any>>(() => [
 
     <NCard bordered class="table-card-fill">
       <NDataTable
+        class="card-types-table"
         :columns="columns"
         :data="list"
         :loading="loading"
         :row-key="(r: any) => r.id"
         :bordered="false"
-        :scroll-x="1160"
+        :single-line="false"
+        :scroll-x="1134"
         flex-height
       />
     </NCard>
@@ -585,3 +637,13 @@ const columns = computed<DataTableColumns<any>>(() => [
     </NDrawer>
   </div>
 </template>
+
+<style scoped>
+.card-types-table :deep(.n-data-table-th) {
+  padding: 8px 10px;
+  white-space: nowrap;
+}
+.card-types-table :deep(.n-data-table-td) {
+  padding: 10px 10px;
+}
+</style>
