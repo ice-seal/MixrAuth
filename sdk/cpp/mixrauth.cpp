@@ -1576,13 +1576,6 @@ int mixrauth_set_backup_pub(const char* sign_pub_backup) {
   return set_last(MIXRAUTH_OK, "ok");
 }
 
-void mixrauth_set_timeout(int timeout_ms) {
-  SdkState* st = state_get();
-  EnterCriticalSection(&st->mu);
-  st->timeout_ms = timeout_ms > 0 ? timeout_ms : 15000;
-  LeaveCriticalSection(&st->mu);
-}
-
 int mixrauth_init(
     const char*  server_url,
     const char*  app_id,

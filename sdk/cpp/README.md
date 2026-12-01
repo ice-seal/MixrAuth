@@ -61,7 +61,7 @@ mixrauth_start_heartbeat(on_invalid, 0, on_beat, NULL);
 | 程序指纹（SHA-256）自算 | `mixrauth_self_sha256(hex)` / `mixrauth_file_sha256(path, hex)` |
 | 本地时间/剩余时长格式化 | `mixrauth_format_duration(sec, buf, sz)` / `mixrauth_format_time(ms, buf, sz)` |
 | 最近一次结果提示与状态码 | `mixrauth_last_msg()` / `mixrauth_last_code()` |
-| 密钥无停机轮换 / 自定义超时 | 在 `mixrauth_init` 前（或任意时刻）调用 `mixrauth_set_backup_pub(backup_pub)` / `mixrauth_set_timeout(ms)` |
+| 密钥无停机轮换 | 在 `mixrauth_init` 前（或任意时刻）调用 `mixrauth_set_backup_pub(backup_pub)` |
 
 ## 程序指纹校验（EXE SHA-256 白名单）
 

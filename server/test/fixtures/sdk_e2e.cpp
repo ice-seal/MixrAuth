@@ -144,7 +144,6 @@ int main(int argc, char** argv) {
   }
 
   /* 1. init（唯一入口，默认自动计算并上报当前 EXE 的 SHA-256，无需额外参数） */
-  mixrauth_set_timeout(15000);
   rc = mixrauth_init(server_url, app_id, sign_pub, version, hwid, &app_info);
   if (rc != MIXRAUTH_OK || strcmp(app_info.app_id, app_id) != 0 || app_info.heartbeat_interval <= 0) {
     return fail("init", rc, mixrauth_last_msg());

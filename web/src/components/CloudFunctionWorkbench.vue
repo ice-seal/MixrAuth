@@ -398,7 +398,7 @@ const cppCallSnippet = computed(() => {
             <NInputNumber v-model:value="form.daily_limit" size="small" :min="0" style="width: 100%;" />
           </div>
           <div class="fn-field" style="flex: 0.9;">
-            <label class="fn-label">超时 (ms)</label>
+            <label class="fn-label">执行限时 (ms)</label>
             <NInputNumber v-model:value="form.timeout_ms" size="small" :min="50" :max="5000" style="width: 100%;" />
           </div>
         </div>

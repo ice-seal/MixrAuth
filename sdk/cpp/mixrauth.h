@@ -233,12 +233,6 @@ int mixrauth_init(
 int mixrauth_set_backup_pub(const char* sign_pub_backup);
 
 /**
- * [可选] 设置 HTTP 请求超时时间（毫秒）；<= 0 时恢复默认 15000 ms。
- * 可在 mixrauth_init 之前或之后调用。
- */
-void mixrauth_set_timeout(int timeout_ms);
-
-/**
  * 清理 SDK 内部所有运行时资源（停止并回收后台心跳线程、关闭复用的 WinHTTP 会话、释放远程变量缓存并重置状态）。
  * 适用于程序退出前或 DLL 卸载前（请勿在 DllMain 加载器锁内或心跳回调线程内部调用）。
  * 清理后如需再次使用，重新调用 mixrauth_init(...) 即可。
