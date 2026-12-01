@@ -437,12 +437,28 @@ describe('MixrAuth 全链路集成测试', () => {
     assert.equal(actBefore.statusCode, 200);
     assert.equal(actBefore.json().data.total, 0);
 
+    const unactBefore = await app.inject({
+      method: 'GET',
+      url: `/admin/api/cards?owner_agent_id=${ag1Id}&include_sub=1&status=unactivated&with_stats=1`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(unactBefore.statusCode, 200);
+    assert.equal(unactBefore.json().data.total, 1);
+
     const actLogin = await v2Call('/api/v1/login', 'demo', demoPub, {
       card_key: agentCardKey,
       hwid: 'HWID-AGENT-SALE-1',
       version: '1.0.0',
     });
     assert.equal(actLogin.code, E.OK);
+
+    const unactAfter = await app.inject({
+      method: 'GET',
+      url: `/admin/api/cards?owner_agent_id=${ag1Id}&include_sub=1&status=unactivated&with_stats=1`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(unactAfter.statusCode, 200);
+    assert.equal(unactAfter.json().data.total, 0);
 
     const todayCreated = await app.inject({
       method: 'GET',

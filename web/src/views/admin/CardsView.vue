@@ -45,6 +45,7 @@ const total = ref(0);
 const page = ref(1);
 const pageSize = ref(20);
 const filterStatus = ref('');
+const filterCardType = ref('');
 const search = ref('');
 const selected = ref<DataTableRowKey[]>([]);
 const cardTypes = ref<any[]>([]);
@@ -65,6 +66,7 @@ async function load() {
     });
     if (store.activeAppId) qs.set('app_id', store.activeAppId);
     if (filterStatus.value) qs.set('status', filterStatus.value);
+    if (filterCardType.value) qs.set('card_type', filterCardType.value);
     if (search.value.trim()) qs.set('q', search.value.trim());
     const res = await adminApi.get<{ total: number; items: any[] }>(`/cards?${qs}`);
     total.value = res.total;
@@ -79,6 +81,7 @@ watch(
   () => store.activeAppId,
   () => {
     page.value = 1;
+    filterCardType.value = '';
     loadCardTypes();
     load();
   },
@@ -94,6 +97,11 @@ const cardTypeOptions = computed(() =>
     value: ct.id,
   })),
 );
+
+const cardTypeFilterOptions = computed(() => [
+  { label: '全部卡类型', value: '' },
+  ...cardTypes.value.map((ct) => ({ label: ct.name, value: ct.name })),
+]);
 
 // 批量生成卡密
 const genOpen = ref(false);
@@ -318,6 +326,7 @@ async function exportCards(format: 'csv' | 'txt') {
   const qs = new URLSearchParams({ format });
   if (store.activeAppId) qs.set('app_id', store.activeAppId);
   if (filterStatus.value) qs.set('status', filterStatus.value);
+  if (filterCardType.value) qs.set('card_type', filterCardType.value);
   if (search.value.trim()) qs.set('q', search.value.trim());
   try {
     await adminApi.download('GET', `/cards/export?${qs}`, `cards.${format}`);
@@ -340,15 +349,15 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '卡密凭证',
     key: 'card_key',
-    width: 248,
+    width: 210,
     render: (c) =>
       h('div', { style: 'display:flex;flex-direction:column;gap:2px;' }, [
-        h('div', { style: 'display:flex;align-items:center;gap:4px;' }, [
+        h('div', { style: 'display:flex;align-items:center;gap:4px;white-space:nowrap;' }, [
           h(
             'span',
             {
               class: 'mono',
-              style: `font-size:13px;font-weight:500;${c.status === 'banned' ? 'text-decoration:line-through;opacity:0.55;' : ''}`,
+              style: `font-size:12.5px;font-weight:500;${c.status === 'banned' ? 'text-decoration:line-through;opacity:0.55;' : ''}`,
             },
             c.card_key,
           ),
@@ -360,61 +369,74 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '卡种',
     key: 'card_type',
-    width: 130,
+    width: 106,
     ellipsis: { tooltip: true },
   },
   {
     title: '状态',
     key: 'display_status',
-    width: 96,
+    width: 74,
     render: (c) => {
       const m = CARD_STATUS_TAG[c.display_status] ?? { label: c.display_status, type: 'default' as const };
       return h(NTag, { size: 'small', bordered: false, type: m.type }, () => m.label);
     },
   },
   {
+    title: '激活时间',
+    key: 'activated_at',
+    width: 132,
+    render: (c) =>
+      c.activated_at
+        ? h('span', { class: 'mono text-secondary', style: 'font-size:12px;white-space:nowrap;' }, fmtTime(c.activated_at))
+        : h('span', { class: 'mono muted' }, '—'),
+  },
+  {
     title: '剩余时长',
     key: 'remaining',
-    width: 108,
+    width: 92,
     render: (c) =>
-      h('span', { class: 'mono', style: 'font-size:12.5px;' }, c.status === 'unused' ? fmtDuration(c.duration_seconds) : fmtDuration(c.remaining_seconds)),
+      h(
+        'span',
+        { class: 'mono', style: 'font-size:12px;white-space:nowrap;' },
+        c.status === 'unused' ? fmtDuration(c.duration_seconds) : fmtDuration(c.remaining_seconds),
+      ),
   },
   {
     title: '剩余点数',
     key: 'points',
-    width: 108,
+    width: 88,
     render: (c) =>
       c.points !== null
-        ? h('span', { class: 'mono text-primary', style: 'font-size:12.5px;' }, `${c.points} / ${c.points_total} 点`)
+        ? h('span', { class: 'mono text-primary', style: 'font-size:12px;white-space:nowrap;' }, `${c.points} / ${c.points_total} 点`)
         : h('span', { class: 'mono muted' }, '—'),
   },
   {
     title: '已绑设备',
     key: 'bound_devices',
-    width: 90,
-    render: (c) => h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, `${c.bound_devices} / ${c.max_devices}`),
+    width: 76,
+    render: (c) => h('span', { class: 'mono text-secondary', style: 'font-size:12px;white-space:nowrap;' }, `${c.bound_devices} / ${c.max_devices}`),
   },
   {
     title: '归属代理',
     key: 'owner_name',
-    width: 104,
+    width: 88,
     ellipsis: { tooltip: true },
     render: (c) =>
       c.owner_name
         ? h(NTag, { size: 'small', bordered: false }, () => c.owner_name)
-        : h('span', { class: 'muted', style: 'font-size:12.5px;' }, '直属'),
+        : h('span', { class: 'muted', style: 'font-size:12px;' }, '直属'),
   },
   {
     title: '备注',
     key: 'note',
-    minWidth: 130,
+    minWidth: 94,
     ellipsis: { tooltip: true },
-    render: (c) => h('span', { style: 'font-size:12.5px;', class: c.note ? 'text-secondary' : 'muted' }, c.note || '—'),
+    render: (c) => h('span', { style: 'font-size:12px;', class: c.note ? 'text-secondary' : 'muted' }, c.note || '—'),
   },
   {
     title: '操作',
     key: 'actions',
-    width: 186,
+    width: 162,
     fixed: 'right',
     render: (c) => {
       const moreOptions = [
@@ -529,12 +551,20 @@ const columns = computed<DataTableColumns<any>>(() => [
         </NRadioGroup>
 
         <div class="toolbar-group">
+          <NSelect
+            :value="filterCardType"
+            :options="cardTypeFilterOptions"
+            size="medium"
+            filterable
+            style="width: 148px;"
+            @update:value="(v: string) => { filterCardType = v; page = 1; load(); }"
+          />
           <NInput
             v-model:value="search"
             size="medium"
             clearable
             placeholder="搜索卡密 / 硬件码 / 备注"
-            style="width: 248px;"
+            style="width: 224px;"
             @keyup.enter="page = 1; load()"
             @clear="page = 1; load()"
           >
@@ -551,12 +581,13 @@ const columns = computed<DataTableColumns<any>>(() => [
     <NCard bordered class="table-card-fill">
       <NDataTable
         v-model:checked-row-keys="selected"
+        class="cards-main-table"
         :columns="columns"
         :data="items"
         :loading="loading"
         :row-key="(r: any) => r.id"
         :bordered="false"
-        :scroll-x="1160"
+        :scroll-x="1164"
         flex-height
         remote
       />
@@ -644,6 +675,12 @@ const columns = computed<DataTableColumns<any>>(() => [
           <!-- 原生 Naive UI 边框描述表 -->
           <NDescriptions bordered label-placement="top" :column="2" size="small">
             <NDescriptionsItem label="卡种规格">{{ detail.card_type }}</NDescriptionsItem>
+            <NDescriptionsItem label="制卡时间">
+              <span class="mono">{{ fmtTime(detail.created_at) }}</span>
+            </NDescriptionsItem>
+            <NDescriptionsItem label="激活时间">
+              <span class="mono">{{ detail.activated_at ? fmtTime(detail.activated_at) : '未激活' }}</span>
+            </NDescriptionsItem>
             <NDescriptionsItem label="到期时间">
               <span class="mono">{{ detail.expire_at ? fmtTime(detail.expire_at) : '永久 / 未激活' }}</span>
             </NDescriptionsItem>
@@ -847,3 +884,11 @@ const columns = computed<DataTableColumns<any>>(() => [
     </NModal>
   </div>
 </template>
+
+<style scoped>
+.cards-main-table :deep(.n-data-table-th),
+.cards-main-table :deep(.n-data-table-td) {
+  padding-left: 8px;
+  padding-right: 8px;
+}
+</style>

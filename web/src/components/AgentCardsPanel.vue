@@ -42,12 +42,13 @@ interface CardSalesStats {
 }
 
 type TimePreset = 'all' | 'today' | '7d' | '30d' | 'month' | 'custom';
-type TimeField = 'created' | 'activated';
+type ActivationState = 'all' | 'activated' | 'unactivated';
 
 const props = defineProps<{
   agentId?: number;
   agentName?: string;
   hasSub?: boolean;
+  cardTypes?: Array<{ id: number; app_id: string; name: string }>;
 }>();
 
 const emit = defineEmits<{
@@ -72,41 +73,45 @@ const stats = ref<CardSalesStats>({
 });
 
 const scope = ref<'mine' | 'subtree'>('mine');
-const timeField = ref<TimeField>('created');
 const timePreset = ref<TimePreset>('all');
 const customRange = ref<[number, number] | null>(null);
+const activationState = ref<ActivationState>('all');
 const selectedAppId = ref('');
 const selectedCardType = ref('');
-const status = ref('');
 const query = ref('');
 
-const statusOptions = computed(() =>
-  timeField.value === 'activated'
-    ? [
-        { label: '全部状态', value: '' },
-        { label: '使用中', value: 'active' },
-        { label: '已冻结', value: 'frozen' },
-        { label: '已封禁', value: 'banned' },
-        { label: '已到期', value: 'expired' },
-      ]
-    : [
-        { label: '全部状态', value: '' },
-        { label: '使用中', value: 'active' },
-        { label: '未使用', value: 'unused' },
-        { label: '已冻结', value: 'frozen' },
-        { label: '已封禁', value: 'banned' },
-        { label: '已到期', value: 'expired' },
-      ],
-);
+const activationStateOptions = [
+  { label: '全部状态', value: 'all' },
+  { label: '已激活', value: 'activated' },
+  { label: '未激活', value: 'unactivated' },
+];
 
 const appOptions = computed(() => [
   { label: '全部应用', value: '' },
   ...store.apps.map((a) => ({ label: a.name || a.app_id, value: a.app_id })),
 ]);
 
+const cardTypeOptions = computed(() => {
+  const names = new Set<string>();
+  for (const ct of props.cardTypes ?? []) {
+    if (!selectedAppId.value || ct.app_id === selectedAppId.value) {
+      names.add(ct.name);
+    }
+  }
+  for (const item of stats.value.by_card_type) {
+    if (!selectedAppId.value || item.app_id === selectedAppId.value) {
+      names.add(item.card_type);
+    }
+  }
+  return [
+    { label: '全部卡类型', value: '' },
+    ...[...names].map((name) => ({ label: name, value: name })),
+  ];
+});
+
 const showAppCol = computed(() => store.apps.length > 1);
 const showOwnerCol = computed(() => !props.agentId || (scope.value === 'subtree' && Boolean(props.hasSub)));
-const tableScrollX = computed(() => 672 + (showAppCol.value ? 78 : 0) + (showOwnerCol.value ? 86 : 0));
+const tableScrollX = computed(() => 750 + (showAppCol.value ? 72 : 0) + (showOwnerCol.value ? 78 : 0));
 
 const multiAppInChips = computed(() => {
   const set = new Set(stats.value.by_card_type.map((x) => x.app_id));
@@ -119,11 +124,10 @@ const allTypesTotalCards = computed(() =>
 
 const hasActiveFilters = computed(
   () =>
-    timeField.value !== 'created' ||
     timePreset.value !== 'all' ||
+    activationState.value !== 'all' ||
     Boolean(selectedAppId.value) ||
     Boolean(selectedCardType.value) ||
-    Boolean(status.value) ||
     Boolean(query.value.trim()),
 );
 
@@ -137,22 +141,22 @@ function endOfDay(ts: number): number {
   return startOfDay(ts) + 86400_000 - 1;
 }
 
-function resolveTimeBounds(): { start_at?: number; end_at?: number } {
+function computePresetRange(preset: Exclude<TimePreset, 'all' | 'custom'>): [number, number] {
   const now = Date.now();
   const today0 = startOfDay(now);
-  if (timePreset.value === 'today') return { start_at: today0, end_at: endOfDay(now) };
-  if (timePreset.value === '7d') return { start_at: today0 - 6 * 86400_000, end_at: endOfDay(now) };
-  if (timePreset.value === '30d') return { start_at: today0 - 29 * 86400_000, end_at: endOfDay(now) };
-  if (timePreset.value === 'month') {
-    const d = new Date(today0);
-    d.setDate(1);
-    return { start_at: d.getTime(), end_at: endOfDay(now) };
-  }
-  if (timePreset.value === 'custom' && customRange.value) {
-    const [s, e] = customRange.value;
-    return { start_at: startOfDay(Math.min(s, e)), end_at: endOfDay(Math.max(s, e)) };
-  }
-  return {};
+  const todayEnd = endOfDay(now);
+  if (preset === 'today') return [today0, todayEnd];
+  if (preset === '7d') return [today0 - 6 * 86400_000, todayEnd];
+  if (preset === '30d') return [today0 - 29 * 86400_000, todayEnd];
+  const d = new Date(today0);
+  d.setDate(1);
+  return [d.getTime(), todayEnd];
+}
+
+function resolveTimeBounds(): { start_at?: number; end_at?: number } {
+  if (timePreset.value === 'all' || !customRange.value) return {};
+  const [s, e] = customRange.value;
+  return { start_at: Math.min(s, e), end_at: Math.max(s, e) };
 }
 
 function buildQueryParams(forExport = false): URLSearchParams {
@@ -163,13 +167,22 @@ function buildQueryParams(forExport = false): URLSearchParams {
   } else {
     qs.set('agents_only', '1');
   }
+
+  // 「已激活」按激活时间筛（含已到期卡）；「全部 / 未激活」按制卡时间筛
+  if (activationState.value === 'activated') {
+    qs.set('time_field', 'activated');
+  } else {
+    qs.set('time_field', 'created');
+    if (activationState.value === 'unactivated') {
+      qs.set('status', 'unactivated');
+    }
+  }
+
   const { start_at, end_at } = resolveTimeBounds();
-  qs.set('time_field', timeField.value);
   if (start_at !== undefined) qs.set('start_at', String(start_at));
   if (end_at !== undefined) qs.set('end_at', String(end_at));
   if (selectedAppId.value) qs.set('app_id', selectedAppId.value);
   if (selectedCardType.value) qs.set('card_type', selectedCardType.value);
-  if (status.value) qs.set('status', status.value);
   if (query.value.trim()) qs.set('q', query.value.trim());
   if (!forExport) {
     qs.set('page', String(page.value));
@@ -202,17 +215,13 @@ function reloadFromFirstPage() {
   loadCards();
 }
 
-function setTimeField(val: TimeField) {
-  timeField.value = val;
-  if (val === 'activated' && status.value === 'unused') {
-    status.value = '';
-  }
-  reloadFromFirstPage();
-}
-
 function selectPreset(val: TimePreset) {
   timePreset.value = val;
-  if (val !== 'custom') customRange.value = null;
+  if (val === 'all') {
+    customRange.value = null;
+  } else if (val !== 'custom') {
+    customRange.value = computePresetRange(val);
+  }
   reloadFromFirstPage();
 }
 
@@ -235,12 +244,11 @@ function toggleCardTypeChip(cardType: string, appId?: string) {
 }
 
 function resetFilters() {
-  timeField.value = 'created';
   timePreset.value = 'all';
   customRange.value = null;
+  activationState.value = 'all';
   selectedAppId.value = '';
   selectedCardType.value = '';
-  status.value = '';
   query.value = '';
   reloadFromFirstPage();
 }
@@ -271,7 +279,7 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '卡密凭证',
     key: 'card_key',
-    minWidth: 196,
+    minWidth: 186,
     render: (c) =>
       h('div', { style: 'display:flex;flex-direction:column;gap:2px;' }, [
         h('div', { style: 'display:flex;align-items:center;gap:4px;white-space:nowrap;' }, [
@@ -285,13 +293,7 @@ const columns = computed<DataTableColumns<any>>(() => [
           ),
           h(CopyBtn, { text: c.card_key, label: '已复制卡密', tooltip: '复制卡密' }),
         ]),
-        h(
-          'span',
-          { class: 'mono muted', style: 'font-size:11px;' },
-          timeField.value === 'activated'
-            ? `激活 ${fmtTime(c.activated_at)}`
-            : `制卡 ${fmtTime(c.created_at)}`,
-        ),
+        h('span', { class: 'mono muted', style: 'font-size:11px;' }, fmtTime(c.created_at)),
       ]),
   },
   ...(showAppCol.value
@@ -299,7 +301,7 @@ const columns = computed<DataTableColumns<any>>(() => [
         {
           title: '所属应用',
           key: 'app_id',
-          width: 78,
+          width: 72,
           render: (c: any) => h(NTag, { size: 'small', bordered: false, class: 'mono' }, () => c.app_id),
         },
       ]
@@ -307,22 +309,31 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '卡种',
     key: 'card_type',
-    minWidth: 76,
+    width: 72,
     ellipsis: { tooltip: true },
   },
   {
     title: '状态',
     key: 'display_status',
-    width: 74,
+    width: 68,
     render: (c) => {
       const m = CARD_STATUS_TAG[c.display_status] ?? { label: c.display_status, type: 'default' as const };
       return h(NTag, { size: 'small', bordered: false, type: m.type }, () => m.label);
     },
   },
   {
+    title: '激活时间',
+    key: 'activated_at',
+    width: 126,
+    render: (c) =>
+      c.activated_at
+        ? h('span', { class: 'mono text-secondary', style: 'font-size:11.5px;white-space:nowrap;' }, fmtTime(c.activated_at))
+        : h('span', { class: 'mono muted' }, '—'),
+  },
+  {
     title: '剩余时长',
     key: 'remaining',
-    width: 98,
+    width: 88,
     render: (c) =>
       h(
         'span',
@@ -333,7 +344,7 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '拿货成本',
     key: 'cost',
-    width: 80,
+    width: 74,
     render: (c) => h('span', { class: 'mono text-secondary', style: 'font-size:12px;white-space:nowrap;' }, fmtYuan(c.cost)),
   },
   ...(showOwnerCol.value
@@ -341,7 +352,7 @@ const columns = computed<DataTableColumns<any>>(() => [
         {
           title: '归属代理',
           key: 'owner_name',
-          width: 86,
+          width: 78,
           ellipsis: { tooltip: true },
           render: (c: any) =>
             c.owner_agent_id && c.owner_name
@@ -363,11 +374,11 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '操作',
     key: 'actions',
-    width: 148,
+    width: 136,
     fixed: 'right',
     render: (c) =>
       store.canWrite
-        ? h('div', { style: 'display:inline-flex;align-items:center;gap:8px;white-space:nowrap;' }, [
+        ? h('div', { style: 'display:inline-flex;align-items:center;gap:6px;white-space:nowrap;' }, [
             c.display_status !== 'banned'
               ? h(
                   NButton,
@@ -438,7 +449,7 @@ defineExpose({
 
 <template>
   <div class="acp-wrap">
-    <!-- 筛选条：时间范围 + 代理范围 + 状态/关键词 -->
+    <!-- 筛选条：时间范围 + 激活状态 + 卡类型 + 搜索 -->
     <div class="acp-toolbar">
       <div class="acp-toolbar-row">
         <NRadioGroup
@@ -449,15 +460,6 @@ defineExpose({
         >
           <NRadioButton value="mine">仅本人</NRadioButton>
           <NRadioButton value="subtree">含下级</NRadioButton>
-        </NRadioGroup>
-
-        <NRadioGroup
-          :value="timeField"
-          size="small"
-          @update:value="(v: TimeField) => setTimeField(v)"
-        >
-          <NRadioButton value="created">按制卡</NRadioButton>
-          <NRadioButton value="activated">按激活</NRadioButton>
         </NRadioGroup>
 
         <NRadioGroup
@@ -474,10 +476,13 @@ defineExpose({
 
         <NDatePicker
           :value="customRange"
-          type="daterange"
+          type="datetimerange"
           size="small"
           clearable
-          style="width: 214px;"
+          format="yyyy/MM/dd HH:mm:ss"
+          start-placeholder="开始时间"
+          end-placeholder="结束时间"
+          style="width: 368px; max-width: 100%;"
           @update:value="onCustomRangeChange"
         />
       </div>
@@ -489,14 +494,22 @@ defineExpose({
           :options="appOptions"
           size="small"
           style="width: 112px;"
-          @update:value="(v: string) => { selectedAppId = v; reloadFromFirstPage(); }"
+          @update:value="(v: string) => { selectedAppId = v; selectedCardType = ''; reloadFromFirstPage(); }"
         />
         <NSelect
-          :value="status"
-          :options="statusOptions"
+          :value="activationState"
+          :options="activationStateOptions"
           size="small"
-          style="width: 102px;"
-          @update:value="(v: string) => { status = v; reloadFromFirstPage(); }"
+          style="width: 108px;"
+          @update:value="(v: ActivationState) => { activationState = v; reloadFromFirstPage(); }"
+        />
+        <NSelect
+          :value="selectedCardType"
+          :options="cardTypeOptions"
+          size="small"
+          filterable
+          style="width: 136px;"
+          @update:value="(v: string) => { selectedCardType = v; reloadFromFirstPage(); }"
         />
         <NInput
           v-model:value="query"
@@ -521,7 +534,7 @@ defineExpose({
 
     <!-- 同条件实时销量汇总条 + 可点击卡种筛选标签 -->
     <div class="acp-stats-strip">
-      <div v-if="timeField === 'created'" class="acp-stats-metrics">
+      <div v-if="activationState === 'all'" class="acp-stats-metrics">
         <div class="acp-stat-item">
           <span class="acp-stat-label">制卡数</span>
           <span class="acp-stat-val mono">{{ stats.total_cards }} 张</span>
@@ -541,14 +554,14 @@ defineExpose({
         </div>
         <span class="acp-stat-sep" />
         <div class="acp-stat-item">
-          <span class="acp-stat-label">未使用</span>
+          <span class="acp-stat-label">未激活</span>
           <span class="acp-stat-val mono text-secondary">{{ stats.unused_cards }} 张</span>
         </div>
       </div>
 
-      <div v-else class="acp-stats-metrics">
+      <div v-else-if="activationState === 'activated'" class="acp-stats-metrics">
         <div class="acp-stat-item">
-          <span class="acp-stat-label">激活销量</span>
+          <span class="acp-stat-label">已激活销量</span>
           <span class="acp-stat-val mono">{{ stats.total_cards }} 张</span>
         </div>
         <span class="acp-stat-sep" />
@@ -565,6 +578,18 @@ defineExpose({
         <div class="acp-stat-item">
           <span class="acp-stat-label">已失效/停用</span>
           <span class="acp-stat-val mono text-secondary">{{ Math.max(0, stats.total_cards - stats.valid_cards) }} 张</span>
+        </div>
+      </div>
+
+      <div v-else class="acp-stats-metrics">
+        <div class="acp-stat-item">
+          <span class="acp-stat-label">未激活库存</span>
+          <span class="acp-stat-val mono">{{ stats.total_cards }} 张</span>
+        </div>
+        <span class="acp-stat-sep" />
+        <div class="acp-stat-item">
+          <span class="acp-stat-label">对应拿货额</span>
+          <span class="acp-stat-val mono text-primary">{{ fmtYuan(stats.total_amount) }}</span>
         </div>
       </div>
 
@@ -610,7 +635,7 @@ defineExpose({
       remote
     />
 
-    <!-- 底部分页条（仅超出一页时展示，避免重复占据空间） -->
+    <!-- 底部分页条（仅超出一页时展示） -->
     <div v-if="total > 20" class="table-card-footer" style="min-height: 40px; padding: 6px 14px;">
       <span class="muted" style="font-size: 12px;">
         共 {{ total }} 张卡密{{ scopeFooterHint }}
@@ -737,7 +762,7 @@ defineExpose({
 
 .acp-table :deep(.n-data-table-th),
 .acp-table :deep(.n-data-table-td) {
-  padding-left: 10px;
-  padding-right: 10px;
+  padding-left: 8px;
+  padding-right: 8px;
 }
 </style>

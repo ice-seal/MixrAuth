@@ -853,6 +853,7 @@ const ledgerColumns = computed<DataTableColumns<any>>(() => [
             :agent-id="selectedAgent.id"
             :agent-name="selectedAgent.username"
             :has-sub="selectedAgent.sub_agent_count > 0"
+            :card-types="allCardTypes"
             @select-agent="selectNode"
             @cards-changed="loadAgents(selectedAgent.id)"
           />
@@ -904,6 +905,7 @@ const ledgerColumns = computed<DataTableColumns<any>>(() => [
         <AgentCardsPanel
           v-if="rootTab === 'cards'"
           ref="rootCardsPanelRef"
+          :card-types="allCardTypes"
           @select-agent="selectNode"
           @cards-changed="loadAgents()"
         />

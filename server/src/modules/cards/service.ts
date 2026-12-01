@@ -576,7 +576,11 @@ export function listCards(f: ListCardsFilter): {
     );
   }
   if (f.status) {
-    if (f.status === 'banned') {
+    if (f.status === 'activated') {
+      pushCond('c.activated_at IS NOT NULL');
+    } else if (f.status === 'unactivated') {
+      pushCond('c.activated_at IS NULL');
+    } else if (f.status === 'banned') {
       pushCond("c.status = 'banned'");
     } else if (f.status === 'frozen') {
       pushCond("c.status != 'banned' AND (c.frozen_by IS NOT NULL OR a.frozen_at IS NOT NULL)");
@@ -625,7 +629,7 @@ export function listCards(f: ListCardsFilter): {
          COUNT(*) AS total_cards,
          COALESCE(SUM(CASE WHEN c.activated_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS active_cards,
          COALESCE(SUM(CASE WHEN c.status = 'active' AND c.frozen_by IS NULL AND a.frozen_at IS NULL AND (c.expire_at IS NULL OR c.expire_at > ?) AND (c.points IS NULL OR c.points > 0) THEN 1 ELSE 0 END), 0) AS valid_cards,
-         COALESCE(SUM(CASE WHEN c.status = 'unused' THEN 1 ELSE 0 END), 0) AS unused_cards,
+         COALESCE(SUM(CASE WHEN c.activated_at IS NULL THEN 1 ELSE 0 END), 0) AS unused_cards,
          COALESCE(SUM(c.cost), 0) AS total_amount
        FROM cards c
        JOIN apps a ON a.app_id = c.app_id
