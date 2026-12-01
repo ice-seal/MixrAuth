@@ -201,6 +201,7 @@ export interface ResourceRow {
   md5: string;
   content_type: string;
   enabled: number;
+  trial_visible: number;
   remark: string;
   blob_sha256: string;
   created_at: number;

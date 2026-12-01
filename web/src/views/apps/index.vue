@@ -20,7 +20,7 @@ import {
 } from 'naive-ui';
 import { Plus, RefreshCw } from 'lucide-vue-next';
 import { consoleApi } from '@/service';
-import { buildCppSnippet, fmtTime } from '@/lib/format';
+import { buildCppSnippet, fmtDuration, fmtTime } from '@/lib/format';
 import { useAppStore, useAuthStore, type AppItem } from '@/store';
 import { confirmAction, notify } from '@/ui/toast';
 import CopyBtn from '@/components/CopyBtn.vue';
@@ -104,13 +104,22 @@ async function saveApp() {
   if (!editingAppId.value && !appForm.app_id.trim()) return notify.error('请填写应用标识 (app_id)');
   if (!appForm.name.trim()) return notify.error('请填写应用名称');
   saving.value = true;
+  const cleanPayload = {
+    ...appForm,
+    app_id: appForm.app_id.trim(),
+    name: appForm.name.trim(),
+    heartbeat_interval: Math.max(5, Math.min(3600, Math.floor(appForm.heartbeat_interval ?? 30))),
+    max_unbinds: Math.max(-1, Math.min(1000, Math.floor(appForm.max_unbinds ?? 3))),
+    unbind_deduct_hours: Math.max(0, Number(appForm.unbind_deduct_hours ?? 0)),
+    trial_seconds: Math.max(60, Math.floor(appForm.trial_seconds ?? 86400)),
+  };
   try {
     if (editingAppId.value) {
-      const { app_id: _, ...patch } = appForm;
+      const { app_id: _, ...patch } = cleanPayload;
       await consoleApi.put(`/apps/${encodeURIComponent(editingAppId.value)}`, patch);
       notify.success('应用配置已保存');
     } else {
-      await consoleApi.post('/apps', appForm);
+      await consoleApi.post('/apps', cleanPayload);
       notify.success('应用创建成功，已生成独立 ECDSA P-256 密钥与默认卡种');
     }
     editOpen.value = false;
@@ -222,7 +231,12 @@ async function openVersions(a: AppItem) {
     update_notes: a.update_notes,
     update_md5: a.update_md5,
   });
-  verList.value = await consoleApi.get(`/apps/${encodeURIComponent(a.app_id)}/versions`);
+  try {
+    verList.value = await consoleApi.get(`/apps/${encodeURIComponent(a.app_id)}/versions`);
+  } catch (e: any) {
+    notify.error(e.message || '加载版本记录失败');
+    verList.value = [];
+  }
 }
 
 async function publishVer() {
@@ -328,7 +342,7 @@ const integrityOptions = [
                 <div class="spec-cell-val">
                   <span :class="a.integrity_mode === 'enforce' ? 'text-danger' : ''">{{ integrityLabel(a.integrity_mode) }}</span>
                   <span class="muted" style="margin: 0 5px;">·</span>
-                  <span class="mono">{{ a.trial_enabled ? `${Math.round(a.trial_seconds / 3600)}h` : '无试用' }}</span>
+                  <span class="mono">{{ a.trial_enabled ? fmtDuration(a.trial_seconds) : '无试用' }}</span>
                 </div>
               </div>
             </div>

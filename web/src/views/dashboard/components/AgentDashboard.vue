@@ -33,16 +33,23 @@ const making = ref(false);
 const generated = ref<string[]>([]);
 
 async function load() {
-  const [dash, cts, logs] = await Promise.all([
-    consoleApi.get<any>('/dashboard'),
-    consoleApi.get<any[]>('/card-types'),
-    consoleApi.get<{ items: any[] }>('/balance-logs?page=1&pageSize=6'),
-  ]);
-  data.value = dash;
-  cardTypes.value = cts;
-  recentLogs.value = logs.items ?? [];
-  if (cts.length > 0 && !quickForm.card_type_id) {
-    quickForm.card_type_id = cts[0].card_type_id;
+  try {
+    const [dash, cts, logs] = await Promise.all([
+      consoleApi.get<any>('/dashboard'),
+      consoleApi.get<any[]>('/card-types'),
+      consoleApi.get<{ items: any[] }>('/balance-logs?page=1&pageSize=6'),
+    ]);
+    data.value = dash;
+    if (typeof dash?.balance === 'number') {
+      authStore.syncAgentBalance(dash.balance);
+    }
+    cardTypes.value = cts;
+    recentLogs.value = logs.items ?? [];
+    if (cts.length > 0 && !quickForm.card_type_id) {
+      quickForm.card_type_id = cts[0].card_type_id;
+    }
+  } catch (e: any) {
+    notify.error(e.message || '加载代理工作台失败');
   }
 }
 
@@ -61,12 +68,14 @@ const balanceAfter = computed(() => (data.value?.balance ?? 0) - totalCost.value
 
 async function quickMake() {
   if (!selectedCt.value) return;
+  const cnt = Math.floor(quickForm.count || 0);
+  if (cnt < 1 || cnt > 200) return notify.error('制卡数量需在 1 ~ 200 之间');
   if (balanceAfter.value < 0) return notify.error('当前可用余额不足');
   making.value = true;
   try {
     const res = await consoleApi.post<{ cards: string[]; balance: number; total_cost: number }>('/cards/make', {
       card_type_id: quickForm.card_type_id,
-      count: quickForm.count,
+      count: cnt,
       note: quickForm.note.trim(),
     });
     generated.value = res.cards;

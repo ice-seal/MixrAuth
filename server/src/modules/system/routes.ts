@@ -2,8 +2,8 @@
  * 系统与平台级统一控制台路由（/console/api/*）：
  * 角色自适应仪表盘、风控事件、管理员、黑白名单、审计日志、系统设置、单库热备份。
  */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -11,12 +11,12 @@ import { config } from '../../config.js';
 import { all, count, db, likeArg, one, run } from '../../db/index.js';
 import { getSystemSettings, updateSystemSettings } from '../../db/settings.js';
 import type { AdminRow, BlacklistRow, LogRow } from '../../db/types.js';
-import { addLog, getActiveAgentNotices } from '../../core/audit.js';
-import { hashPassword } from '../../crypto/index.js';
+import { addLog, getActiveAgentNotices, getApp, invalidateWhitelistCache } from '../../core/audit.js';
+import { hashPasswordAsync } from '../../crypto/index.js';
 import { ApiError, E } from '../../errors.js';
 import { getDirectChildrenCount, getSubtreeIds } from '../agents/service.js';
 import { requireConsole } from '../auth/index.js';
-import { onlineBreakdown } from '../cards/sessions.js';
+import { kickByHwid, onlineBreakdown } from '../cards/sessions.js';
 import { csvCell, idParam, nullableTs, ok, opOf, paging, parseOr400 } from '../shared.js';
 
 const createAdminSchema = z.object({
@@ -101,16 +101,28 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     const whereApp = appId ? ' AND app_id = ?' : '';
     const appArg = appId ? [appId] : [];
 
+    const whereCardApp = appId ? ' AND c.app_id = ?' : '';
     const totalApps = count('SELECT COUNT(*) AS c FROM apps');
     const totalCards = count(`SELECT COUNT(*) AS c FROM cards WHERE 1=1${whereApp}`, ...appArg);
     const activeCards = count(
-      `SELECT COUNT(*) AS c FROM cards WHERE status = 'active' AND frozen_by IS NULL AND (expire_at IS NULL OR expire_at > ?) AND (points IS NULL OR points > 0)${whereApp}`,
+      `SELECT COUNT(*) AS c FROM cards c JOIN apps a ON a.app_id = c.app_id
+       WHERE c.status = 'active' AND c.frozen_by IS NULL AND a.frozen_at IS NULL
+         AND (c.expire_at IS NULL OR c.expire_at > ?)
+         AND NOT (c.expire_at IS NULL AND c.points IS NOT NULL AND c.points <= 0)${whereCardApp}`,
       now,
       ...appArg,
     );
-    const unusedCards = count(`SELECT COUNT(*) AS c FROM cards WHERE status = 'unused' AND frozen_by IS NULL${whereApp}`, ...appArg);
+    const unusedCards = count(
+      `SELECT COUNT(*) AS c FROM cards c JOIN apps a ON a.app_id = c.app_id
+       WHERE c.status = 'unused' AND c.frozen_by IS NULL AND a.frozen_at IS NULL${whereCardApp}`,
+      ...appArg,
+    );
     const bannedCards = count(`SELECT COUNT(*) AS c FROM cards WHERE status = 'banned'${whereApp}`, ...appArg);
-    const frozenCards = count(`SELECT COUNT(*) AS c FROM cards WHERE status != 'banned' AND frozen_by IS NOT NULL${whereApp}`, ...appArg);
+    const frozenCards = count(
+      `SELECT COUNT(*) AS c FROM cards c JOIN apps a ON a.app_id = c.app_id
+       WHERE c.status != 'banned' AND (c.frozen_by IS NOT NULL OR a.frozen_at IS NOT NULL)${whereCardApp}`,
+      ...appArg,
+    );
     const expiredCards = Math.max(0, totalCards - activeCards - unusedCards - bannedCards - frozenCards);
     const todayActivations = count(`SELECT COUNT(*) AS c FROM cards WHERE activated_at >= ?${whereApp}`, t0, ...appArg);
     const totalAgents = count("SELECT COUNT(*) AS c FROM agents WHERE status != 'deleted'");
@@ -128,10 +140,9 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       ...appArg,
     );
     const expiring7d = count(
-      `SELECT COUNT(*) AS c FROM cards
-       WHERE status = 'active' AND frozen_by IS NULL
-         AND expire_at IS NOT NULL AND expire_at > ? AND expire_at <= ?
-         AND (points IS NULL OR points > 0)${whereApp}`,
+      `SELECT COUNT(*) AS c FROM cards c JOIN apps a ON a.app_id = c.app_id
+       WHERE c.status = 'active' AND c.frozen_by IS NULL AND a.frozen_at IS NULL
+         AND c.expire_at IS NOT NULL AND c.expire_at > ? AND c.expire_at <= ?${whereCardApp}`,
       now,
       now + 7 * 86400_000,
       ...appArg,
@@ -172,11 +183,12 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       `SELECT
          ct.id, ct.app_id, ct.name, ct.duration_seconds, ct.points, ct.price, ct.enabled,
          COUNT(c.id) AS total,
-         SUM(CASE WHEN c.id IS NOT NULL AND c.status = 'active' AND c.frozen_by IS NULL AND (c.expire_at IS NULL OR c.expire_at > ?) AND (c.points IS NULL OR c.points > 0) THEN 1 ELSE 0 END) AS active,
-         SUM(CASE WHEN c.id IS NOT NULL AND c.status = 'unused' AND c.frozen_by IS NULL THEN 1 ELSE 0 END) AS unused,
-         SUM(CASE WHEN c.id IS NOT NULL AND c.status != 'banned' AND c.frozen_by IS NOT NULL THEN 1 ELSE 0 END) AS frozen,
+         SUM(CASE WHEN c.id IS NOT NULL AND c.status = 'active' AND c.frozen_by IS NULL AND a.frozen_at IS NULL AND (c.expire_at IS NULL OR c.expire_at > ?) AND NOT (c.expire_at IS NULL AND c.points IS NOT NULL AND c.points <= 0) THEN 1 ELSE 0 END) AS active,
+         SUM(CASE WHEN c.id IS NOT NULL AND c.status = 'unused' AND c.frozen_by IS NULL AND a.frozen_at IS NULL THEN 1 ELSE 0 END) AS unused,
+         SUM(CASE WHEN c.id IS NOT NULL AND c.status != 'banned' AND (c.frozen_by IS NOT NULL OR a.frozen_at IS NOT NULL) THEN 1 ELSE 0 END) AS frozen,
          SUM(CASE WHEN c.id IS NOT NULL AND c.status = 'banned' THEN 1 ELSE 0 END) AS banned
        FROM card_types ct
+       JOIN apps a ON a.app_id = ct.app_id
        LEFT JOIN cards c ON c.card_type_id = ct.id
        ${ctWhere}
        GROUP BY ct.id
@@ -276,10 +288,11 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       throw new ApiError(E.BAD_REQUEST, `用户名 "${body.username}" 已被代理账号占用`);
     }
     const now = Date.now();
+    const passHash = await hashPasswordAsync(body.password);
     const r = run(
       'INSERT INTO admins (username, pass_hash, role, created_at) VALUES (?,?,?,?)',
       body.username,
-      hashPassword(body.password),
+      passHash,
       body.role,
       now,
     );
@@ -300,10 +313,11 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     }
     const now = Date.now();
     if (body.password) {
+      const passHash = await hashPasswordAsync(body.password);
       run(
         'UPDATE admins SET role = ?, pass_hash = ?, pass_changed_at = ? WHERE id = ?',
         body.role ?? cur.role,
-        hashPassword(body.password),
+        passHash,
         now,
         id,
       );
@@ -359,9 +373,13 @@ export function registerSystemRoutes(app: FastifyInstance): void {
 
   app.post('/console/api/blacklist', { preHandler: requireConsole('security:write') }, async (req, reply) => {
     const body = parseOr400(blacklistSchema, req.body);
+    const appId = body.app_id || null;
+    if (appId && !getApp(appId)) {
+      throw new ApiError(E.APP_DISABLED, '应用不存在', undefined, 404);
+    }
     const r = run(
       'INSERT INTO blacklist (app_id, list, type, value, note, expire_at, created_at) VALUES (?,?,?,?,?,?,?)',
-      body.app_id || null,
+      appId,
       body.list,
       body.type,
       body.value,
@@ -370,7 +388,11 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       Date.now(),
     );
     const id = Number(r.lastInsertRowid);
-    addLog('blacklist_add', { appId: body.app_id ?? null, ip: req.ip, detail: body, operator: opOf(req) });
+    invalidateWhitelistCache();
+    if (body.list === 'black' && body.type === 'hwid') {
+      kickByHwid(appId, body.value, E.BLACKLISTED);
+    }
+    addLog('blacklist_add', { appId, ip: req.ip, detail: body, operator: opOf(req) });
     return ok(reply, one<BlacklistRow>('SELECT * FROM blacklist WHERE id = ?', id));
   });
 
@@ -379,6 +401,7 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     const row = one<BlacklistRow>('SELECT * FROM blacklist WHERE id = ?', id);
     if (!row) throw new ApiError(E.BAD_REQUEST, '记录不存在', undefined, 404);
     run('DELETE FROM blacklist WHERE id = ?', id);
+    invalidateWhitelistCache();
     addLog('blacklist_delete', { appId: row.app_id, ip: req.ip, detail: { id, value: row.value }, operator: opOf(req) });
     return ok(reply, { deleted: true });
   });
@@ -462,13 +485,25 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     return ok(reply, next);
   });
 
-  // ---------- 一键在线数据库快照备份（VACUUM INTO 零锁热备） ----------
+  // ---------- 一键在线数据库快照备份（VACUUM INTO 零锁热备，落盘私有 0700 临时目录） ----------
   app.post('/console/api/backup/download', { preHandler: requireConsole('settings:write') }, async (req, reply) => {
     const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-    const tmpFile = path.join(os.tmpdir(), `mixrauth-backup-${process.pid}-${Date.now()}.db`);
+    const tmpDir = path.join(config.dataDir, '.tmp');
+    fs.mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
+    try {
+      fs.chmodSync(tmpDir, 0o700);
+    } catch {
+      /* ignore on Windows */
+    }
+    const tmpFile = path.join(tmpDir, `backup-${crypto.randomBytes(16).toString('hex')}.db`);
     try {
       const escaped = tmpFile.replace(/'/g, "''");
       db.exec(`VACUUM INTO '${escaped}'`);
+      try {
+        fs.chmodSync(tmpFile, 0o600);
+      } catch {
+        /* ignore on Windows */
+      }
       const buf = fs.readFileSync(tmpFile);
       addLog('db_backup_download', { ip: req.ip, detail: { bytes: buf.length }, operator: opOf(req) });
       reply.header('Content-Type', 'application/octet-stream');

@@ -27,7 +27,7 @@ const appStore = useAppStore()
   </TransitionGroup>
 </template>
 
-<style lang="scss">
+<style>
 .split:not(:first-child)::before {
    content: '/';
    padding-right:0.6em;

@@ -26,7 +26,6 @@ import {
   expireAtAfterUnfreeze,
   expireAtOnActivate,
   freeUnbindsLeft,
-  localDayIndex,
   planUnbind,
   remainingMsToFreeze,
 } from '../../core/card-state.js';
@@ -84,11 +83,31 @@ function checkIntegrity(app: AppRow, binaryHash: string | undefined, cardKey: st
   }
 }
 
-/** 临时封禁到期自动解封（惰性检查，读取或登录时自动恢复） */
+/** 临时封禁到期自动解封（惰性检查，读取或登录时自动恢复；若应用当前处于全局冻结态则无缝转入应用冻结） */
 export function maybeAutoUnban(card: CardRow, now = Date.now()): CardRow {
   if (card.status !== 'banned' || card.ban_until === null || card.ban_until > now) return card;
   const restoredStatus = card.activated_at !== null ? 'active' : 'unused';
   const nextExpire = card.ban_freeze && card.frozen_by === 'ban' ? expireAtAfterUnfreeze(card, now) : card.expire_at;
+  const app = getApp(card.app_id);
+  const appFrozen = app?.frozen_at !== null && app?.frozen_at !== undefined;
+  if (appFrozen && restoredStatus === 'active' && (card.frozen_by === null || card.frozen_by === 'ban')) {
+    const rem = nextExpire !== null && nextExpire > now ? nextExpire - now : null;
+    if (nextExpire === null || nextExpire > now) {
+      run(
+        `UPDATE cards SET
+          status = ?, expire_at = ?, ban_until = NULL, banned_by = NULL, ban_reason = NULL, ban_freeze = 0,
+          frozen_by = 'app', frozen_at = ?, frozen_remaining_ms = ?, frozen_op = 'system'
+         WHERE id = ?`,
+        restoredStatus,
+        nextExpire,
+        now,
+        rem,
+        card.id,
+      );
+      addLog('card_auto_unban', { appId: card.app_id, cardKey: card.card_key, operator: { type: 'system', name: 'system' } });
+      return one<CardRow>('SELECT * FROM cards WHERE id = ?', card.id)!;
+    }
+  }
   const clearFreeze = card.frozen_by === 'ban';
   run(
     `UPDATE cards SET
@@ -103,8 +122,8 @@ export function maybeAutoUnban(card: CardRow, now = Date.now()): CardRow {
   return one<CardRow>('SELECT * FROM cards WHERE id = ?', card.id)!;
 }
 
-export function enrichCard(card: CardRow, appFrozen: boolean, now = Date.now()) {
-  const devices = getDevices(card.id);
+export function enrichCard(card: CardRow, appFrozen: boolean, now = Date.now(), preloadedDevices?: { hwid: string }[]) {
+  const devices = preloadedDevices ?? getDevices(card.id);
   return {
     ...card,
     display_status: displayStatus(card, appFrozen, now),
@@ -168,28 +187,53 @@ export function createCardType(appId: string, input: SaveCardTypeInput, op: Oper
 export function updateCardType(id: number, patch: Partial<SaveCardTypeInput>, op: Operator, ip?: string): CardTypeRow {
   const cur = getCardType(id);
   if (!cur) throw new ApiError(E.BAD_REQUEST, '卡种不存在', undefined, 404);
-  run(
-    `UPDATE card_types SET
-      name = ?, duration_seconds = ?, price = ?, agent_allowed = ?, enabled = ?, sort = ?,
-      max_devices = ?, prefix = ?, free_unbinds = ?, free_unbind_period_days = ?,
-      hwid_use_limit = ?, hwid_use_period_days = ?, points = ?
-     WHERE id = ?`,
-    patch.name ?? cur.name,
-    patch.duration_seconds === undefined ? cur.duration_seconds : patch.duration_seconds,
-    patch.price ?? cur.price,
-    patch.agent_allowed === undefined ? cur.agent_allowed : patch.agent_allowed ? 1 : 0,
-    patch.enabled === undefined ? cur.enabled : patch.enabled ? 1 : 0,
-    patch.sort ?? cur.sort,
-    patch.max_devices ?? cur.max_devices,
-    patch.prefix === undefined ? cur.prefix : patch.prefix.trim().toUpperCase(),
-    patch.free_unbinds ?? cur.free_unbinds,
-    patch.free_unbind_period_days ?? cur.free_unbind_period_days,
-    patch.hwid_use_limit ?? cur.hwid_use_limit,
-    patch.hwid_use_period_days ?? cur.hwid_use_period_days,
-    patch.points ?? cur.points,
-    id,
-  );
-  addLog('card_type_update', { appId: cur.app_id, ip, detail: { id, name: patch.name ?? cur.name }, operator: op });
+  const nextPrice = patch.price ?? cur.price;
+  transaction(() => {
+    run(
+      `UPDATE card_types SET
+        name = ?, duration_seconds = ?, price = ?, agent_allowed = ?, enabled = ?, sort = ?,
+        max_devices = ?, prefix = ?, free_unbinds = ?, free_unbind_period_days = ?,
+        hwid_use_limit = ?, hwid_use_period_days = ?, points = ?
+       WHERE id = ?`,
+      patch.name ?? cur.name,
+      patch.duration_seconds === undefined ? cur.duration_seconds : patch.duration_seconds,
+      nextPrice,
+      patch.agent_allowed === undefined ? cur.agent_allowed : patch.agent_allowed ? 1 : 0,
+      patch.enabled === undefined ? cur.enabled : patch.enabled ? 1 : 0,
+      patch.sort ?? cur.sort,
+      patch.max_devices ?? cur.max_devices,
+      patch.prefix === undefined ? cur.prefix : patch.prefix.trim().toUpperCase(),
+      patch.free_unbinds ?? cur.free_unbinds,
+      patch.free_unbind_period_days ?? cur.free_unbind_period_days,
+      patch.hwid_use_limit ?? cur.hwid_use_limit,
+      patch.hwid_use_period_days ?? cur.hwid_use_period_days,
+      patch.points ?? cur.points,
+      id,
+    );
+    // 若修改了基准价，自顶向下修复父子代理拿货价，防止因 NULL 动态继承导致父子价格倒挂
+    if (patch.price !== undefined && nextPrice !== cur.price) {
+      const actRows = all<{ id: number; agent_id: number; parent_id: number | null; price: number | null }>(
+        `SELECT act.id, act.agent_id, a.parent_id, act.price
+         FROM agent_card_types act
+         JOIN agents a ON a.id = act.agent_id
+         WHERE act.card_type_id = ? AND a.status != 'deleted'
+         ORDER BY a.level ASC, a.id ASC`,
+        id,
+      );
+      const effByAgent = new Map<number, number>();
+      for (const r of actRows) {
+        const curEff = r.price !== null ? r.price : nextPrice;
+        const parentEff = r.parent_id !== null ? effByAgent.get(r.parent_id) : undefined;
+        if (parentEff !== undefined && curEff < parentEff) {
+          run('UPDATE agent_card_types SET price = ? WHERE id = ?', parentEff, r.id);
+          effByAgent.set(r.agent_id, parentEff);
+        } else {
+          effByAgent.set(r.agent_id, curEff);
+        }
+      }
+    }
+    addLog('card_type_update', { appId: cur.app_id, ip, detail: { id, name: patch.name ?? cur.name }, operator: op });
+  });
   return getCardType(id)!;
 }
 
@@ -430,6 +474,9 @@ export function importCards(
 ): { batch_id: string; imported: number; skipped: number } {
   if (!getApp(input.app_id)) throw new ApiError(E.APP_DISABLED, '应用不存在', undefined, 404);
   const ct = input.card_type_id ? getCardType(input.card_type_id) : undefined;
+  if (input.card_type_id && (!ct || ct.app_id !== input.app_id)) {
+    throw new ApiError(E.BAD_REQUEST, '指定的卡种不存在或不属于该应用');
+  }
   const typeName = ct?.name ?? input.card_type ?? '导入卡';
   const durationSeconds = ct ? ct.duration_seconds : (input.duration_seconds ?? null);
   const pointsVal = ct ? (ct.points > 0 ? ct.points : null) : input.points && input.points > 0 ? input.points : null;
@@ -525,6 +572,12 @@ export function listCards(f: ListCardsFilter): {
   stats?: CardSalesStats;
 } {
   const now = Date.now();
+  // 查询/统计前先批量结算已到期的临时封禁，避免筛选 status=banned 混入已自动解封的卡密
+  const expiredBans = f.app_id
+    ? all<CardRow>("SELECT * FROM cards WHERE app_id = ? AND status = 'banned' AND ban_until IS NOT NULL AND ban_until <= ?", f.app_id, now)
+    : all<CardRow>("SELECT * FROM cards WHERE status = 'banned' AND ban_until IS NOT NULL AND ban_until <= ?", now);
+  for (const b of expiredBans) maybeAutoUnban(b, now);
+
   const where: string[] = ['1=1'];
   const params: (string | number)[] = [];
   const whereNoType: string[] = ['1=1'];
@@ -591,12 +644,12 @@ export function listCards(f: ListCardsFilter): {
       pushCond("c.status = 'unused' AND c.frozen_by IS NULL AND a.frozen_at IS NULL");
     } else if (f.status === 'expired') {
       pushCond(
-        "c.status = 'active' AND c.frozen_by IS NULL AND a.frozen_at IS NULL AND ((c.expire_at IS NOT NULL AND c.expire_at <= ?) OR (c.points IS NOT NULL AND c.points <= 0))",
+        "c.status = 'active' AND c.frozen_by IS NULL AND a.frozen_at IS NULL AND ((c.expire_at IS NOT NULL AND c.expire_at <= ?) OR (c.expire_at IS NULL AND c.points IS NOT NULL AND c.points <= 0))",
         now,
       );
     } else if (f.status === 'active') {
       pushCond(
-        "c.status = 'active' AND c.frozen_by IS NULL AND a.frozen_at IS NULL AND (c.expire_at IS NULL OR c.expire_at > ?) AND (c.points IS NULL OR c.points > 0)",
+        "c.status = 'active' AND c.frozen_by IS NULL AND a.frozen_at IS NULL AND (c.expire_at IS NULL OR c.expire_at > ?) AND NOT (c.expire_at IS NULL AND c.points IS NOT NULL AND c.points <= 0)",
         now,
       );
     }
@@ -631,7 +684,7 @@ export function listCards(f: ListCardsFilter): {
       `SELECT
          COUNT(*) AS total_cards,
          COALESCE(SUM(CASE WHEN c.activated_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS active_cards,
-         COALESCE(SUM(CASE WHEN c.status = 'active' AND c.frozen_by IS NULL AND a.frozen_at IS NULL AND (c.expire_at IS NULL OR c.expire_at > ?) AND (c.points IS NULL OR c.points > 0) THEN 1 ELSE 0 END), 0) AS valid_cards,
+         COALESCE(SUM(CASE WHEN c.status = 'active' AND c.frozen_by IS NULL AND a.frozen_at IS NULL AND (c.expire_at IS NULL OR c.expire_at > ?) AND NOT (c.expire_at IS NULL AND c.points IS NOT NULL AND c.points <= 0) THEN 1 ELSE 0 END), 0) AS valid_cards,
          COALESCE(SUM(CASE WHEN c.activated_at IS NULL THEN 1 ELSE 0 END), 0) AS unused_cards,
          COALESCE(SUM(c.cost), 0) AS total_amount
        FROM cards c
@@ -660,7 +713,7 @@ export function listCards(f: ListCardsFilter): {
          c.card_type,
          COUNT(*) AS cards,
          COALESCE(SUM(CASE WHEN c.activated_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS active,
-         COALESCE(SUM(CASE WHEN c.status = 'unused' THEN 1 ELSE 0 END), 0) AS unused,
+         COALESCE(SUM(CASE WHEN c.activated_at IS NULL THEN 1 ELSE 0 END), 0) AS unused,
          COALESCE(SUM(c.cost), 0) AS amount
        FROM cards c
        JOIN apps a ON a.app_id = c.app_id
@@ -688,12 +741,30 @@ export function listCards(f: ListCardsFilter): {
     };
   }
 
+  // 一次性批量查询本页所有卡密的绑定设备，消除列表与 5000 行导出时的 N+1 查询
+  const devicesByCard = new Map<number, { hwid: string }[]>();
+  if (rows.length > 0) {
+    const chunkSize = 500;
+    for (let i = 0; i < rows.length; i += chunkSize) {
+      const sliceIds = rows.slice(i, i + chunkSize).map((r) => r.id);
+      const ph = sliceIds.map(() => '?').join(',');
+      const devRows = all<{ card_id: number; hwid: string }>(
+        `SELECT card_id, hwid FROM card_devices WHERE card_id IN (${ph}) ORDER BY bound_at`,
+        ...sliceIds,
+      );
+      for (const d of devRows) {
+        const list = devicesByCard.get(d.card_id);
+        if (list) list.push({ hwid: d.hwid });
+        else devicesByCard.set(d.card_id, [{ hwid: d.hwid }]);
+      }
+    }
+  }
+
   return {
     total,
     items: rows.map((r) => {
       const { app_frozen_at, owner_name, ...card } = r;
-      const checked = maybeAutoUnban(card, now);
-      return Object.assign(enrichCard(checked, app_frozen_at !== null, now), { owner_name });
+      return Object.assign(enrichCard(card, app_frozen_at !== null, now, devicesByCard.get(card.id) ?? []), { owner_name });
     }),
     ...(stats ? { stats } : {}),
   };
@@ -730,13 +801,27 @@ export interface BatchCardsInput {
   extra_unbinds?: number;
 }
 
+function formatOperatorTag(op: Operator): string {
+  if (op.type === 'agent' && op.id) return `agent:${op.id}`;
+  if (op.type === 'admin') return `admin:${op.name ?? ''}`;
+  return op.name ?? op.type;
+}
+
+function isAgentOwnedTag(tag: string | null | undefined, scopeAgentIds: number[]): boolean {
+  if (!tag || !tag.startsWith('agent:')) return false;
+  const id = Number(tag.slice(6));
+  return Number.isInteger(id) && scopeAgentIds.includes(id);
+}
+
 export function batchCards(input: BatchCardsInput, op: Operator, ip?: string, scopeAgentIds?: number[]): { affected: number } {
-  if (input.ids.length === 0) return { affected: 0 };
+  const uniqueIds = [...new Set(input.ids)];
+  if (uniqueIds.length === 0) return { affected: 0 };
   const now = Date.now();
+  const opTag = formatOperatorTag(op);
   let affected = 0;
 
   transaction(() => {
-    for (const id of input.ids) {
+    for (const id of uniqueIds) {
       const card = one<CardRow>('SELECT * FROM cards WHERE id = ?', id);
       if (!card) continue;
       if (scopeAgentIds && (card.owner_agent_id === null || !scopeAgentIds.includes(card.owner_agent_id))) continue;
@@ -744,44 +829,94 @@ export function batchCards(input: BatchCardsInput, op: Operator, ip?: string, sc
       switch (input.action) {
         case 'ban': {
           const banUntil = input.ban_hours && input.ban_hours > 0 ? now + Math.floor(input.ban_hours * 3600_000) : null;
-          const freeze = Boolean(input.ban_freeze && banUntil && card.status === 'active' && card.frozen_by === null);
-          const rem = freeze ? remainingMsToFreeze(card, now) : card.frozen_remaining_ms;
-          run(
-            `UPDATE cards SET status = 'banned', ban_until = ?, banned_by = ?, ban_reason = ?, ban_freeze = ?
-             ${freeze ? ", frozen_by = 'ban', frozen_at = ?, frozen_remaining_ms = ?, frozen_op = ?" : ''}
-             WHERE id = ?`,
-            ...(freeze
-              ? [banUntil, op.name ?? '', input.ban_reason ?? '', 1, now, rem, op.name ?? '', card.id]
-              : [banUntil, op.name ?? '', input.ban_reason ?? '', 0, card.id]),
+          const alreadyBanFrozen = card.status === 'banned' && card.frozen_by === 'ban' && card.ban_freeze === 1;
+          const canFreezeNow = Boolean(
+            input.ban_freeze &&
+              banUntil &&
+              card.status === 'active' &&
+              card.frozen_by === null &&
+              (card.expire_at === null || card.expire_at > now),
           );
+          if (canFreezeNow) {
+            const rem = remainingMsToFreeze(card, now);
+            run(
+              `UPDATE cards SET status = 'banned', ban_until = ?, banned_by = ?, ban_reason = ?, ban_freeze = 1,
+                frozen_by = 'ban', frozen_at = ?, frozen_remaining_ms = ?, frozen_op = ?
+               WHERE id = ?`,
+              banUntil,
+              opTag,
+              input.ban_reason ?? '',
+              now,
+              rem,
+              opTag,
+              card.id,
+            );
+          } else if (alreadyBanFrozen && banUntil && input.ban_freeze !== false) {
+            // 重复封禁已开启封禁冻结的临时封禁卡时，保留原剩余冻结时长
+            run(
+              `UPDATE cards SET status = 'banned', ban_until = ?, banned_by = ?, ban_reason = ?, ban_freeze = 1 WHERE id = ?`,
+              banUntil,
+              opTag,
+              input.ban_reason ?? '',
+              card.id,
+            );
+          } else {
+            run(
+              `UPDATE cards SET status = 'banned', ban_until = ?, banned_by = ?, ban_reason = ?, ban_freeze = 0 WHERE id = ?`,
+              banUntil,
+              opTag,
+              input.ban_reason ?? '',
+              card.id,
+            );
+          }
           kickCard(card.card_key, E.CARD_BANNED);
           affected++;
           break;
         }
         case 'unban': {
           if (card.status !== 'banned') break;
+          if (scopeAgentIds && !isAgentOwnedTag(card.banned_by, scopeAgentIds)) break;
           const restoredStatus = card.activated_at !== null ? 'active' : 'unused';
           const nextExpire = card.ban_freeze && card.frozen_by === 'ban' ? expireAtAfterUnfreeze(card, now) : card.expire_at;
-          const clearFreeze = card.frozen_by === 'ban';
-          run(
-            `UPDATE cards SET status = ?, expire_at = ?, ban_until = NULL, banned_by = NULL, ban_reason = NULL, ban_freeze = 0
-             ${clearFreeze ? ', frozen_by = NULL, frozen_at = NULL, frozen_remaining_ms = NULL, frozen_op = NULL' : ''}
-             WHERE id = ?`,
-            restoredStatus,
-            nextExpire,
-            card.id,
-          );
+          const app = getApp(card.app_id);
+          const appFrozen = app?.frozen_at !== null && app?.frozen_at !== undefined;
+          if (appFrozen && restoredStatus === 'active' && (card.frozen_by === null || card.frozen_by === 'ban') && (nextExpire === null || nextExpire > now)) {
+            const rem = nextExpire !== null ? nextExpire - now : null;
+            run(
+              `UPDATE cards SET status = ?, expire_at = ?, ban_until = NULL, banned_by = NULL, ban_reason = NULL, ban_freeze = 0,
+                frozen_by = 'app', frozen_at = ?, frozen_remaining_ms = ?, frozen_op = ?
+               WHERE id = ?`,
+              restoredStatus,
+              nextExpire,
+              now,
+              rem,
+              opTag,
+              card.id,
+            );
+          } else {
+            const clearFreeze = card.frozen_by === 'ban';
+            run(
+              `UPDATE cards SET status = ?, expire_at = ?, ban_until = NULL, banned_by = NULL, ban_reason = NULL, ban_freeze = 0
+               ${clearFreeze ? ', frozen_by = NULL, frozen_at = NULL, frozen_remaining_ms = NULL, frozen_op = NULL' : ''}
+               WHERE id = ?`,
+              restoredStatus,
+              nextExpire,
+              card.id,
+            );
+          }
           affected++;
           break;
         }
         case 'freeze': {
           if (card.status === 'banned' || card.frozen_by !== null) break;
+          if (card.expire_at !== null && card.expire_at <= now) break;
+          if (card.expire_at === null && card.points !== null && card.points <= 0) break;
           const rem = remainingMsToFreeze(card, now);
           run(
             "UPDATE cards SET frozen_by = 'manual', frozen_at = ?, frozen_remaining_ms = ?, frozen_op = ? WHERE id = ?",
             now,
             rem,
-            op.name ?? '',
+            opTag,
             card.id,
           );
           kickCard(card.card_key, E.FROZEN);
@@ -790,6 +925,7 @@ export function batchCards(input: BatchCardsInput, op: Operator, ip?: string, sc
         }
         case 'unfreeze': {
           if (card.frozen_by !== 'manual') break;
+          if (scopeAgentIds && !isAgentOwnedTag(card.frozen_op, scopeAgentIds)) break;
           const nextExpire = expireAtAfterUnfreeze(card, now);
           run(
             'UPDATE cards SET expire_at = ?, frozen_by = NULL, frozen_at = NULL, frozen_remaining_ms = NULL, frozen_op = NULL WHERE id = ?',
@@ -800,7 +936,7 @@ export function batchCards(input: BatchCardsInput, op: Operator, ip?: string, sc
           break;
         }
         case 'delete': {
-          if (scopeAgentIds && card.status !== 'unused') break;
+          if (scopeAgentIds && (card.status !== 'unused' || card.frozen_by !== null)) break;
           kickCard(card.card_key, E.CARD_NOT_FOUND);
           run('DELETE FROM cards WHERE id = ?', card.id);
           affected++;
@@ -818,6 +954,7 @@ export function batchCards(input: BatchCardsInput, op: Operator, ip?: string, sc
         case 'add_points': {
           const delta = Math.trunc(input.delta_points ?? 0);
           if (!delta) break;
+          if (delta < 0 && card.points === null) break;
           const curPts = card.points ?? 0;
           const curTotal = card.points_total ?? 0;
           const nextPts = Math.max(0, curPts + delta);
@@ -849,7 +986,7 @@ export function batchCards(input: BatchCardsInput, op: Operator, ip?: string, sc
     }
     addLog(`cards_batch_${input.action}`, {
       ip,
-      detail: { count: input.ids.length, affected },
+      detail: { count: uniqueIds.length, affected },
       operator: op,
     });
   });
@@ -878,7 +1015,11 @@ export function adminRebindDevice(cardId: number, oldHwid: string, newHwid: stri
   if (!card) throw new ApiError(E.CARD_NOT_FOUND, '卡密不存在', undefined, 404);
   const trimmed = newHwid.trim();
   if (!trimmed) throw new ApiError(E.BAD_REQUEST, '新设备码不能为空');
+  if (trimmed === oldHwid) return;
   transaction(() => {
+    if (count('SELECT COUNT(*) AS c FROM card_devices WHERE card_id = ? AND hwid = ?', card.id, trimmed) > 0) {
+      throw new ApiError(E.BAD_REQUEST, '新设备码已绑定在此卡密上');
+    }
     const r = run('UPDATE card_devices SET hwid = ?, bound_at = ? WHERE card_id = ? AND hwid = ?', trimmed, Date.now(), card.id, oldHwid);
     if (Number(r.changes) === 0) throw new ApiError(E.BAD_REQUEST, '原设备未绑定');
     kickCardDevice(card.card_key, oldHwid, E.KICKED);
@@ -1076,8 +1217,10 @@ export function clientTrial(input: { app: AppRow; hwid: string; version?: string
     const now = Date.now();
     let trial = one<TrialRow>('SELECT * FROM trials WHERE app_id = ? AND hwid = ?', app.app_id, hwid);
     if (!trial) {
-      // 防止单 IP 刷大量新 HWID 试用
-      const dayStart = localDayIndex(now) * 86400_000;
+      // 防止单 IP 刷大量新 HWID 试用（使用真正的本地当日零点时间戳）
+      const todayMidnight = new Date(now);
+      todayMidnight.setHours(0, 0, 0, 0);
+      const dayStart = todayMidnight.getTime();
       const ipTrialsToday = count(
         'SELECT COUNT(*) AS c FROM trials WHERE app_id = ? AND last_ip = ? AND created_at >= ?',
         app.app_id,
@@ -1301,7 +1444,7 @@ const MAX_CARD_DATA_KEYS = 32;
 const MAX_CARD_DATA_VALUE_BYTES = 16 * 1024;
 
 export function getCardDataMap(cardId: number): Record<string, string> {
-  const out: Record<string, string> = {};
+  const out = Object.create(null) as Record<string, string>;
   for (const r of all<{ key: string; value: string }>('SELECT key, value FROM card_data WHERE card_id = ?', cardId)) {
     out[r.key] = r.value;
   }

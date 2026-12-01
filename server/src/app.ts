@@ -39,10 +39,14 @@ export async function buildApp(opts?: { logger?: boolean }): Promise<FastifyInst
     }
   });
 
+  const corsOrigins = config.corsOrigin
+    ? config.corsOrigin.split(',').map((s) => s.trim()).filter(Boolean)
+    : [];
+  const hasWildcard = corsOrigins.includes('*');
   await app.register(cors, {
-    origin: config.corsOrigin ? config.corsOrigin.split(',').map((s) => s.trim()) : true,
-    credentials: true,
-    exposedHeaders: ['X-Sig', 'X-Content-MD5', 'Content-Disposition'],
+    origin: corsOrigins.length === 0 ? false : hasWildcard ? '*' : corsOrigins,
+    credentials: corsOrigins.length > 0 && !hasWildcard,
+    exposedHeaders: ['X-Sig', 'X-Content-MD5', 'X-Content-SHA256', 'Content-Disposition'],
   });
 
   await app.register(rateLimit, {

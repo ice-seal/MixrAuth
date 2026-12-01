@@ -109,7 +109,7 @@ const value = defineModel<ProLayoutMode>('value', { required: true })
   </div>
 </template>
 
-<style lang="scss" scoped>
+<style scoped>
 .selector-wapper{
   display: grid;
   grid-template-columns: repeat(3, 1fr);

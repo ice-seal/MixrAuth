@@ -85,6 +85,12 @@ export async function callFunction(
   const fn = getFunctionByName(session.appId, name);
   if (!fn || !fn.enabled) throw new ApiError(E.FUNC_NOT_FOUND);
 
+  // 客户端参数大小前置校验，避免恶意大包污染云函数 last_error 或白跑事务
+  const paramsJson = JSON.stringify(params ?? {});
+  if (Buffer.byteLength(paramsJson, 'utf8') > MAX_PARAMS_BYTES) {
+    throw new ApiError(E.BAD_REQUEST, '云函数请求参数过大（上限 64 KB）');
+  }
+
   const subject = session.isTrial ? `trial:${session.hwid}` : `card:${session.cardKey}`;
   const day = localDayIndex();
   const cost = fn.cost > 0 ? fn.cost : 0;

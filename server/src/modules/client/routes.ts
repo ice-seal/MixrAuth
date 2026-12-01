@@ -18,7 +18,7 @@ import {
   isBlacklisted,
 } from '../../core/audit.js';
 import { compareVersion, denyCode } from '../../core/card-state.js';
-import { one, run } from '../../db/index.js';
+import { count, one, run } from '../../db/index.js';
 import { getSystemSettings } from '../../db/settings.js';
 import type { AppRow, CardRow, SessionRow, TrialRow } from '../../db/types.js';
 import { signResponse } from '../../crypto/index.js';
@@ -47,11 +47,34 @@ import { authenticateSession, deleteSession, kickCard } from '../cards/sessions.
 import { parseOr400 } from '../shared.js';
 
 const NONCE_RE = /^[A-Za-z0-9_-]{8,64}$/;
+const NONCE_TTL_MS = 5 * 60_000;
+const MAX_NONCE_CACHE = 50_000;
+const usedNonces = new Map<string, number>();
+
+function checkAndRecordNonce(key: string): void {
+  const now = Date.now();
+  const prev = usedNonces.get(key);
+  if (prev !== undefined && prev > now) {
+    throw new ApiError(E.BAD_REQUEST, '检测到重复请求，请刷新 X-Nonce 后重试');
+  }
+  if (usedNonces.size >= MAX_NONCE_CACHE) {
+    for (const [k, exp] of usedNonces) {
+      if (exp <= now) usedNonces.delete(k);
+    }
+    if (usedNonces.size >= MAX_NONCE_CACHE) {
+      const oldest = usedNonces.keys().next().value;
+      if (oldest !== undefined) usedNonces.delete(oldest);
+    }
+  }
+  usedNonces.set(key, now + NONCE_TTL_MS);
+}
 
 interface V2Context {
   req: FastifyRequest;
   app: AppRow;
   session?: SessionRow;
+  card?: CardRow;
+  trial?: TrialRow;
   ip: string;
 }
 
@@ -88,17 +111,39 @@ function bearerToken(req: FastifyRequest): string | null {
   return t || null;
 }
 
-function requireActiveCardForSession(app: AppRow, session: SessionRow): CardRow {
+function verifySessionEntitlement(app: AppRow, session: SessionRow): { card?: CardRow; trial?: TrialRow } {
+  if (isBlacklisted(app.app_id, 'hwid', session.hwid)) {
+    throw new ApiError(E.BLACKLISTED);
+  }
+  if (app.status === 'disabled') throw new ApiError(E.APP_DISABLED);
+  if (app.status === 'maintenance') {
+    throw new ApiError(E.APP_MAINTENANCE, app.maintenance_msg || '应用维护中', { maintenance_msg: app.maintenance_msg });
+  }
+  if (app.frozen_at !== null) throw new ApiError(E.FROZEN);
+
+  const now = Date.now();
+  if (session.is_trial) {
+    const trial = one<TrialRow>('SELECT * FROM trials WHERE app_id = ? AND hwid = ?', app.app_id, session.hwid);
+    if (!trial || trial.expire_at <= now) throw new ApiError(E.TRIAL_ENDED);
+    return { trial };
+  }
+  if (!session.card_key) throw new ApiError(E.SESSION_INVALID);
+  const raw = getCard(session.card_key);
+  if (!raw || raw.app_id !== app.app_id) throw new ApiError(E.CARD_NOT_FOUND);
+  const card = maybeAutoUnban(raw, now);
+  const denied = denyCode(card, false, now);
+  if (denied !== null) throw new ApiError(denied);
+  const bound = count('SELECT COUNT(*) AS c FROM card_devices WHERE card_id = ? AND hwid = ?', card.id, session.hwid) > 0;
+  if (!bound) throw new ApiError(E.HWID_MISMATCH);
+  return { card };
+}
+
+function requireActiveCardForSession(app: AppRow, session: SessionRow, resolvedCard?: CardRow): CardRow {
   if (session.is_trial || !session.card_key) {
     throw new ApiError(E.BAD_REQUEST, '试用会话不支持此操作');
   }
-  const raw = getCard(session.card_key);
-  if (!raw || raw.app_id !== app.app_id) throw new ApiError(E.CARD_NOT_FOUND);
-  const now = Date.now();
-  const card = maybeAutoUnban(raw, now);
-  const denied = denyCode(card, app.frozen_at !== null, now);
-  if (denied !== null) throw new ApiError(denied);
-  return card;
+  if (resolvedCard) return resolvedCard;
+  return verifySessionEntitlement(app, session).card!;
 }
 
 // ---------- Zod 参数校验 ----------
@@ -176,7 +221,12 @@ export function registerClientRoutes(fastify: FastifyInstance): void {
 
   function signedPost(
     endpoint: string,
-    opts: { auth: boolean; msg?: string | ((data: Record<string, unknown>) => string) },
+    opts: {
+      auth: boolean;
+      skipEntitlementCheck?: boolean;
+      replayGuard?: boolean;
+      msg?: string | ((data: Record<string, unknown>) => string);
+    },
     handler: (ctx: V2Context) => Promise<Record<string, unknown>> | Record<string, unknown>,
   ): void {
     fastify.post(endpoint, { config: rateCfg }, async (req, reply) => {
@@ -205,13 +255,23 @@ export function registerClientRoutes(fastify: FastifyInstance): void {
         if (isBlacklisted(appRow.app_id, 'ip', req.ip)) {
           throw new ApiError(E.BLACKLISTED);
         }
+        if (opts.replayGuard) {
+          checkAndRecordNonce(`${appRow.app_id}:${endpoint}:${nonce}`);
+        }
         let session: SessionRow | undefined;
+        let card: CardRow | undefined;
+        let trial: TrialRow | undefined;
         if (opts.auth) {
           const token = bearerToken(req);
           if (!token) throw new ApiError(E.NOT_LOGGED_IN);
           session = authenticateSession(appRow.app_id, token);
+          if (!opts.skipEntitlementCheck) {
+            const ent = verifySessionEntitlement(appRow, session);
+            card = ent.card;
+            trial = ent.trial;
+          }
         }
-        const data = await handler({ req, app: appRow, session, ip: req.ip });
+        const data = await handler({ req, app: appRow, session, card, trial, ip: req.ip });
         const okMsg = typeof opts.msg === 'function' ? opts.msg(data) : (opts.msg ?? 'ok');
         return sendSigned(reply, appRow, endpoint, nonce, E.OK, okMsg, data);
       } catch (err) {
@@ -260,13 +320,13 @@ export function registerClientRoutes(fastify: FastifyInstance): void {
   });
 
   // 1. 卡密登录/激活
-  signedPost('/api/v1/login', { auth: false, msg: '登录成功' }, ({ req, app, ip }) => {
+  signedPost('/api/v1/login', { auth: false, replayGuard: true, msg: '登录成功' }, ({ req, app, ip }) => {
     const b = parseOr400(loginBody, req.body);
     return clientLogin({ app, ...b, ip });
   });
 
   // 2. 免费试用
-  signedPost('/api/v1/trial', { auth: false, msg: '免费试用已开启' }, ({ req, app, ip }) => {
+  signedPost('/api/v1/trial', { auth: false, replayGuard: true, msg: '免费试用已开启' }, ({ req, app, ip }) => {
     const b = parseOr400(trialBody, req.body);
     return clientTrial({ app, ...b, ip });
   });
@@ -286,7 +346,7 @@ export function registerClientRoutes(fastify: FastifyInstance): void {
   });
 
   // 4. 退出登录
-  signedPost('/api/v1/logout', { auth: true, msg: '已退出登录' }, ({ session }) => {
+  signedPost('/api/v1/logout', { auth: true, skipEntitlementCheck: true, msg: '已退出登录' }, ({ session }) => {
     deleteSession(session!.token_hash);
     return { logged_out: true };
   });
@@ -302,6 +362,7 @@ export function registerClientRoutes(fastify: FastifyInstance): void {
     '/api/v1/unbind',
     {
       auth: false,
+      replayGuard: true,
       msg: (d) =>
         d.free_unbind
           ? '解绑成功（使用免费次数）'
@@ -349,28 +410,27 @@ export function registerClientRoutes(fastify: FastifyInstance): void {
   }));
 
   // 10. 扣点
-  signedPost('/api/v1/consume-points', { auth: true, msg: '扣点成功' }, ({ req, app, session, ip }) => {
-    const card = requireActiveCardForSession(app, session!);
+  signedPost('/api/v1/consume-points', { auth: true, replayGuard: true, msg: '扣点成功' }, ({ req, app, session, card, ip }) => {
+    const activeCard = requireActiveCardForSession(app, session!, card);
     const b = parseOr400(consumePointsBody, req.body);
-    return clientConsumePoints(app.app_id, card.card_key, b.amount, b.reason ?? '', ip);
+    return clientConsumePoints(app.app_id, activeCard.card_key, b.amount, b.reason ?? '', ip);
   });
 
   // 11. 调用服务端云函数
-  signedPost('/api/v1/call', { auth: true, msg: '云函数执行成功' }, async ({ req, app, session, ip }) => {
+  signedPost('/api/v1/call', { auth: true, replayGuard: true, msg: '云函数执行成功' }, async ({ req, app, session, card, trial, ip }) => {
     const b = parseOr400(callBody, req.body);
     const s = session!;
     let cardType = '免费试用';
     let expireAt: number | null = null;
     let points: number | null = null;
     if (s.is_trial) {
-      const trial = one<TrialRow>('SELECT * FROM trials WHERE app_id = ? AND hwid = ?', app.app_id, s.hwid);
       if (!trial || trial.expire_at <= Date.now()) throw new ApiError(E.TRIAL_ENDED);
       expireAt = trial.expire_at;
     } else {
-      const card = requireActiveCardForSession(app, s);
-      cardType = card.card_type;
-      expireAt = card.expire_at;
-      points = card.points;
+      const activeCard = requireActiveCardForSession(app, s, card);
+      cardType = activeCard.card_type;
+      expireAt = activeCard.expire_at;
+      points = activeCard.points;
     }
     return callFunction(
       {
@@ -390,11 +450,11 @@ export function registerClientRoutes(fastify: FastifyInstance): void {
   });
 
   // 12. 卡密云端 KV 存取
-  signedPost('/api/v1/card-data', { auth: true, msg: '操作成功' }, ({ req, app, session }) => {
-    const card = requireActiveCardForSession(app, session!);
+  signedPost('/api/v1/card-data', { auth: true, replayGuard: true, msg: '操作成功' }, ({ req, app, session, card }) => {
+    const activeCard = requireActiveCardForSession(app, session!, card);
     const b = parseOr400(cardDataBody, req.body);
     if (b.op === 'get') {
-      const data = getCardDataMap(card.id);
+      const data = getCardDataMap(activeCard.id);
       if (b.key) {
         return { key: b.key, value: data[b.key] ?? null, exists: Object.prototype.hasOwnProperty.call(data, b.key), data };
       }
@@ -402,37 +462,40 @@ export function registerClientRoutes(fastify: FastifyInstance): void {
     }
     if (!b.key) throw new ApiError(E.BAD_REQUEST, '缺少数据键名 key');
     if (b.op === 'set') {
-      setCardDataEntry(card.id, b.key, b.value ?? '', false);
+      setCardDataEntry(activeCard.id, b.key, b.value ?? '', false);
       return { saved: true };
     }
-    deleteCardDataEntry(card.id, b.key, false);
+    deleteCardDataEntry(activeCard.id, b.key, false);
     return { deleted: true };
   });
 
-  // 13. 可下载资源列表
-  signedPost('/api/v1/resources', { auth: true, msg: '获取资源列表成功' }, ({ app }) => ({
-    resources: listResources(app.app_id, true).map((r) => ({
+  // 13. 可下载资源列表（试用会话仅可见 trial_visible = 1 的资源）
+  signedPost('/api/v1/resources', { auth: true, msg: '获取资源列表成功' }, ({ app, session }) => ({
+    resources: listResources(app.app_id, true, Boolean(session!.is_trial)).map((r) => ({
       name: r.name,
       filename: r.filename,
       size: r.size,
       md5: r.md5,
+      sha256: r.blob_sha256,
       content_type: r.content_type,
       remark: r.remark,
       updated_at: r.updated_at,
     })),
   }));
 
-  // 14. 申请资源流式下载令牌
-  signedPost('/api/v1/resource-token', { auth: true, msg: '资源令牌已签发' }, ({ req, app }) => {
+  // 14. 申请资源流式下载令牌（单次消费 + 同时签发 SHA-256 与 MD5 摘要）
+  signedPost('/api/v1/resource-token', { auth: true, msg: '资源令牌已签发' }, ({ req, app, session }) => {
     const b = parseOr400(resourceTokenBody, req.body);
     const res = getResourceByName(app.app_id, b.name);
     if (!res || !res.enabled) throw new ApiError(E.RESOURCE_NOT_FOUND);
+    if (session!.is_trial && !res.trial_visible) throw new ApiError(E.RESOURCE_NOT_FOUND);
     const { token, expiresIn } = issueDownloadToken(res);
     return {
       name: res.name,
       filename: res.filename,
       size: res.size,
       md5: res.md5,
+      sha256: res.blob_sha256,
       content_type: res.content_type,
       token,
       url: `/api/v1/resource/${token}`,
@@ -441,45 +504,61 @@ export function registerClientRoutes(fastify: FastifyInstance): void {
   });
 
   // 15. 客户端反调试/篡改风控上报（warn 只记录；report 可选自动封卡）
-  signedPost('/api/v1/report', { auth: true, msg: '上报成功' }, ({ req, app, session, ip }) => {
-    const b = parseOr400(reportBody, req.body);
-    const s = session!;
-    let banned = false;
-    if (b.type === 'report' && b.ban_card && s.card_key) {
-      run(
-        "UPDATE cards SET status = 'banned', banned_by = 'client_guard', ban_reason = ? WHERE app_id = ? AND card_key = ?",
-        b.reason,
-        app.app_id,
-        s.card_key,
-      );
-      kickCard(s.card_key, E.CARD_BANNED);
-      banned = true;
-    }
-    addLog(b.type === 'report' ? 'client_report' : 'client_warn', {
-      appId: app.app_id,
-      cardKey: s.card_key,
-      ip,
-      detail: { hwid: s.hwid, reason: b.reason, detail: b.detail ?? '', banned },
-    });
-    return { recorded: true, banned };
-  });
+  signedPost(
+    '/api/v1/report',
+    { auth: true, skipEntitlementCheck: true, replayGuard: true, msg: '上报成功' },
+    ({ req, app, session, ip }) => {
+      const b = parseOr400(reportBody, req.body);
+      const s = session!;
+      let banned = false;
+      if (b.type === 'report' && b.ban_card && s.card_key) {
+        run(
+          "UPDATE cards SET status = 'banned', banned_by = 'client_guard', ban_reason = ? WHERE app_id = ? AND card_key = ?",
+          b.reason,
+          app.app_id,
+          s.card_key,
+        );
+        kickCard(s.card_key, E.CARD_BANNED);
+        banned = true;
+      }
+      addLog(b.type === 'report' ? 'client_report' : 'client_warn', {
+        appId: app.app_id,
+        cardKey: s.card_key,
+        ip,
+        detail: { hwid: s.hwid, reason: b.reason, detail: b.detail ?? '', banned },
+      });
+      return { recorded: true, banned };
+    },
+  );
 
-  // 16. 资源流式下载（短时随机令牌保护，支持大文件零内存缓冲）
+  // 16. 资源流式下载（单次随机令牌保护 + 应用状态与 IP 黑名单校验，支持大文件零内存缓冲）
   fastify.get('/api/v1/resource/:token', { config: rateCfg }, async (req, reply) => {
     const { token } = req.params as { token: string };
     const res = resolveDownloadToken(token);
     if (!res) {
       return reply.code(404).send({ code: E.RESOURCE_NOT_FOUND, msg: '下载链接无效或已过期' });
     }
+    const appRow = getApp(res.app_id);
+    if (!appRow || appRow.status !== 'enabled' || appRow.frozen_at !== null) {
+      return reply.code(403).send({ code: E.APP_DISABLED, msg: '应用已停用或冻结' });
+    }
+    if (isBlacklisted(res.app_id, 'ip', req.ip)) {
+      return reply.code(403).send({ code: E.BLACKLISTED, msg: EMSG[E.BLACKLISTED] });
+    }
     const file = blobPath(res.blob_sha256);
     if (!fs.existsSync(file)) {
       return reply.code(404).send({ code: E.RESOURCE_NOT_FOUND, msg: '资源文件缺失' });
     }
-    reply.header('Content-Type', res.content_type || 'application/octet-stream');
+    const safeAsciiName = res.filename.replace(/["\\\r\n]/g, '_');
+    reply.header('Content-Type', (res.content_type || 'application/octet-stream').replace(/[\r\n]/g, ''));
     reply.header('Content-Length', String(res.size));
     reply.header('X-Content-MD5', res.md5);
+    reply.header('X-Content-SHA256', res.blob_sha256);
     reply.header('Cache-Control', 'no-store');
-    reply.header('Content-Disposition', `attachment; filename="${encodeURIComponent(res.filename)}"`);
+    reply.header(
+      'Content-Disposition',
+      `attachment; filename="${encodeURIComponent(safeAsciiName)}"; filename*=UTF-8''${encodeURIComponent(res.filename)}`,
+    );
     return reply.send(fs.createReadStream(file));
   });
 }

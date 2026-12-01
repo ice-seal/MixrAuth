@@ -326,8 +326,13 @@ async function exportCards(format: 'csv' | 'txt') {
 
 async function execCardAction(card: any, action: 'freeze' | 'unfreeze' | 'ban' | 'unban' | 'unbind_all' | 'delete') {
   try {
-    await consoleApi.post('/cards/batch', { ids: [card.id], action })
-    notify.success('操作已生效')
+    const res = await consoleApi.post<{ affected: number }>('/cards/batch', { ids: [card.id], action })
+    if (res.affected === 0) {
+      notify.info('该卡密当前状态或权限不支持此操作')
+    }
+    else {
+      notify.success('操作已生效')
+    }
     await loadCards()
     emit('cards-changed')
   }
@@ -445,9 +450,10 @@ const columns = computed<DataTableColumns<any>>(() => [
           width: 136,
           fixed: 'right' as const,
           render: (c: any) => {
-            const canDeleteRow = allowDelete.value && (!authStore.isAgent || c.status === 'unused')
+            const canDeleteRow = allowDelete.value && (!authStore.isAgent || (c.status === 'unused' && !c.frozen_by))
+            const isAppFrozen = c.frozen_by === 'app'
             const btns = [
-              allowFreeze.value && c.display_status !== 'banned'
+              allowFreeze.value && c.display_status !== 'banned' && !isAppFrozen
                 ? h(
                     NButton,
                     {

@@ -87,17 +87,27 @@ export const useAppStore = defineStore('app-store', {
         this.brandName = name.trim()
       }
     },
+    setSiteUrl(url?: string) {
+      this.siteUrl = (url ?? '').trim()
+    },
+    clearAppContext() {
+      this.apps = []
+      this.setCurrentAppId('')
+    },
     async loadApps() {
       try {
         const list = await consoleApi.get<AppItem[]>('/apps')
         this.apps = list
-        if (list.length > 0 && !list.some(a => a.app_id === this.currentAppId)) {
+        if (list.length === 0) {
+          this.setCurrentAppId('')
+        }
+        else if (!list.some(a => a.app_id === this.currentAppId)) {
           this.setCurrentAppId(list[0].app_id)
         }
       }
       catch {
-        // 无 apps:read 权限（如代理商）静默忽略
-        this.apps = []
+        // 无 apps:read 权限（如代理商）静默忽略并清理残留应用上下文
+        this.clearAppContext()
       }
     },
     setCurrentAppId(id: string) {
@@ -113,6 +123,7 @@ export const useAppStore = defineStore('app-store', {
       this.collapsed = false
       this.grayMode = false
       this.colorWeak = false
+      docEle.value.classList.remove('gray-mode', 'color-weak')
       this.loadFlag = true
       this.showLogo = true
       this.showTabs = true

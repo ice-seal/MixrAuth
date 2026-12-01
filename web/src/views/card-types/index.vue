@@ -52,10 +52,15 @@ const form = reactive({
 });
 
 async function load() {
-  if (!store.activeAppId) return;
+  if (!store.activeAppId) {
+    list.value = [];
+    return;
+  }
   loading.value = true;
   try {
     list.value = await consoleApi.get(`/apps/${encodeURIComponent(store.activeAppId)}/card-types`);
+  } catch (e: any) {
+    notify.error(e.message || '加载卡种失败');
   } finally {
     loading.value = false;
   }
@@ -107,22 +112,23 @@ function openEdit(ct: any) {
 }
 
 async function save() {
+  if (!editingId.value && !store.activeAppId) return notify.error('请先选择应用');
   if (!form.name.trim()) return notify.error('请输入卡种名称');
   saving.value = true;
   const payload = {
     name: form.name.trim(),
-    duration_seconds: form.is_permanent ? null : Math.max(60, Math.round(form.duration_hours * 3600)),
-    points: Math.max(0, Math.floor(form.points)),
-    price: Math.max(0, Math.round(form.price_yuan * 100)),
-    max_devices: Math.max(1, Math.floor(form.max_devices)),
+    duration_seconds: form.is_permanent ? null : Math.max(60, Math.round((form.duration_hours ?? 1) * 3600)),
+    points: Math.max(0, Math.floor(form.points ?? 0)),
+    price: Math.max(0, Math.round((form.price_yuan ?? 0) * 100)),
+    max_devices: Math.max(1, Math.floor(form.max_devices ?? 1)),
     prefix: form.prefix.trim().toUpperCase(),
-    free_unbinds: Math.max(0, Math.floor(form.free_unbinds)),
-    free_unbind_period_days: Math.max(0, Math.floor(form.free_unbind_period_days)),
-    hwid_use_limit: Math.max(0, Math.floor(form.hwid_use_limit)),
-    hwid_use_period_days: Math.max(0, Math.floor(form.hwid_use_period_days)),
+    free_unbinds: Math.max(0, Math.floor(form.free_unbinds ?? 0)),
+    free_unbind_period_days: Math.max(0, Math.floor(form.free_unbind_period_days ?? 0)),
+    hwid_use_limit: Math.max(0, Math.floor(form.hwid_use_limit ?? 0)),
+    hwid_use_period_days: Math.max(0, Math.floor(form.hwid_use_period_days ?? 0)),
     agent_allowed: form.agent_allowed,
     enabled: form.enabled,
-    sort: Math.floor(form.sort),
+    sort: Math.floor(form.sort ?? 0),
   };
   try {
     if (editingId.value) {

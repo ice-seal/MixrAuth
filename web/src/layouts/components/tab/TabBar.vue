@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import type { RouteLocationNormalized } from 'vue-router'
-import { useAppStore, useTabStore } from '@/store'
+import type { TabRecord } from '@/store/tab'
 import { useTabScroll } from '@/hooks/useTabScroll'
+import { useAppStore, useTabStore } from '@/store'
 import IconClose from '~icons/icon-park-outline/close'
 import IconDelete from '~icons/icon-park-outline/delete-four'
 import IconFullwith from '~icons/icon-park-outline/fullwidth'
@@ -19,7 +19,7 @@ const appStore = useAppStore()
 const { scrollbar: _scrollbar, onWheel } = useTabScroll(computed(() => tabStore.currentTabPath))
 
 const router = useRouter()
-function handleTab(route: RouteLocationNormalized) {
+function handleTab(route: TabRecord) {
   router.push(route.fullPath)
 }
 const { t } = useI18n()
@@ -89,7 +89,7 @@ function handleSelect(key: string) {
   }
   handleFn[key]()
 }
-function handleContextMenu(e: MouseEvent, route: RouteLocationNormalized) {
+function handleContextMenu(e: MouseEvent, route: TabRecord) {
   e.preventDefault()
   currentRoute.value = route
   showDropdown.value = false

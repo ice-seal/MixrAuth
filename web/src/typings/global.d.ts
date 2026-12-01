@@ -62,6 +62,7 @@ declare namespace Entity {
     last_login_at: number | null
     agent_profile?: AgentProfile
     brand_name?: string
+    site_url?: string
   }
 
   interface Message {
@@ -114,5 +115,5 @@ declare namespace Storage {
 }
 
 declare namespace App {
-  type lang = 'zhCN' | 'enUS'
+  type lang = 'zhCN'
 }

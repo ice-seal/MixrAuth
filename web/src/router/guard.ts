@@ -101,7 +101,7 @@ export function setupRouterGuard(router: Router) {
   })
 
   router.beforeResolve((to) => {
-    routeStore.setActiveMenu((to.meta.activeMenu as string) ?? to.fullPath)
+    routeStore.setActiveMenu((to.meta.activeMenu as string) ?? to.path)
     if (!to.meta.withoutTab) {
       tabStore.addTab(to)
       tabStore.setCurrentTab(to.fullPath)

@@ -52,6 +52,8 @@ onMounted(() => {
 })
 
 async function submit() {
+  if (busy.value)
+    return
   errMsg.value = ''
   try {
     await formRef.value?.validate()
@@ -69,8 +71,21 @@ async function submit() {
       captcha_code: form.captcha_code.trim() || undefined,
     })
     notify.success(`欢迎回来，${user.nickname || user.username}`)
-    const redirect = typeof route.query.redirect === 'string' && route.query.redirect.startsWith('/') ? route.query.redirect : '/dashboard'
-    await router.replace(redirect)
+    const rawRedirect = typeof route.query.redirect === 'string' ? route.query.redirect : ''
+    let target = '/dashboard'
+    if (rawRedirect.startsWith('/') && !rawRedirect.startsWith('//')) {
+      const resolved = router.resolve(rawRedirect)
+      if (
+        resolved.name
+        && resolved.name !== 'not-found'
+        && resolved.name !== 'not-found-catchall'
+        && resolved.name !== 'login'
+        && resolved.name !== 'root'
+      ) {
+        target = rawRedirect
+      }
+    }
+    await router.replace(target)
   }
   catch (e: any) {
     errMsg.value = e.message || '登录失败'
@@ -177,7 +192,6 @@ async function submit() {
                   size="large"
                   placeholder="管理员账号或代理用户名"
                   autofocus
-                  @keyup.enter="submit"
                 >
                   <template #prefix>
                     <n-icon :size="15" class="muted"><User /></n-icon>
@@ -192,7 +206,6 @@ async function submit() {
                   show-password-on="click"
                   size="large"
                   placeholder="请输入登录密码"
-                  @keyup.enter="submit"
                 >
                   <template #prefix>
                     <n-icon :size="15" class="muted"><Lock /></n-icon>
@@ -215,7 +228,6 @@ async function submit() {
                     placeholder="输入右侧 4 位字符"
                     maxlength="6"
                     class="mono"
-                    @keyup.enter="submit"
                   />
                   <img
                     v-if="captchaDataUrl"

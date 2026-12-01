@@ -27,7 +27,11 @@ const saving = ref(false);
 const form = reactive({ username: '', password: '', role: 'admin' as 'super_admin' | 'admin' | 'viewer' });
 
 async function load() {
-  list.value = await consoleApi.get('/admins');
+  try {
+    list.value = await consoleApi.get('/admins');
+  } catch (e: any) {
+    notify.error(e.message || '加载管理员列表失败');
+  }
 }
 onMounted(load);
 

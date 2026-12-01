@@ -40,6 +40,9 @@ watch(
 )
 
 const showMobileDrawer = ref(false)
+watch(() => route.fullPath, () => {
+  showMobileDrawer.value = false
+})
 const sidebarWidth = ref(220)
 const sidebarCollapsedWidth = ref(64)
 
@@ -51,7 +54,7 @@ const hideCollapseButton = computed(() => layoutMode.value === 'horizontal' || a
 const showAppSelector = computed(() => {
   if (!authStore.isAdmin || appStore.apps.length === 0)
     return false
-  return ['/cards', '/card-types', '/cloud', '/security', '/sessions'].includes(route.path)
+  return ['/dashboard', '/cards', '/card-types', '/cloud', '/security', '/sessions'].includes(route.path)
 })
 
 const appOptions = computed(() =>
@@ -170,6 +173,25 @@ const appOptions = computed(() =>
     <SettingDrawer />
 
     <MobileDrawer v-model:show="showMobileDrawer">
+      <div v-if="showAppSelector || (authStore.isAgent && authStore.userInfo?.agent_profile)" class="p-3 b-b b-[--divider-color] flex-col gap-2">
+        <n-select
+          v-if="showAppSelector"
+          :value="appStore.currentAppId"
+          :options="appOptions"
+          size="small"
+          @update:value="(v: string) => appStore.setCurrentAppId(v)"
+        />
+        <n-tag
+          v-if="authStore.isAgent && authStore.userInfo?.agent_profile"
+          size="small"
+          type="primary"
+          :bordered="false"
+          class="cursor-pointer mono"
+          @click="showMobileDrawer = false; router.push('/balance-logs')"
+        >
+          余额 {{ fmtYuan(authStore.userInfo.agent_profile.balance) }}
+        </n-tag>
+      </div>
       <n-menu v-bind="layout.verticalMenuProps" />
     </MobileDrawer>
   </ProLayout>

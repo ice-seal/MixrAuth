@@ -84,12 +84,15 @@ export const useAuthStore = defineStore('auth-store', {
         const appStore = useAppStore()
         if (user.brand_name)
           appStore.setBrandName(user.brand_name)
+        appStore.setSiteUrl(user.site_url)
         if (user.permissions.includes('apps:read')) {
           await appStore.loadApps()
         }
         else {
-          appStore.apps = []
+          appStore.clearAppContext()
         }
+        const tabStore = useTabStore()
+        tabStore.pruneTabsByPermissions(perm => this.hasPerm(perm))
         return true
       }
       catch {
@@ -120,11 +123,12 @@ export const useAuthStore = defineStore('auth-store', {
       const appStore = useAppStore()
       if (user.brand_name)
         appStore.setBrandName(user.brand_name)
+      appStore.setSiteUrl(user.site_url)
       if (user.permissions.includes('apps:read')) {
         await appStore.loadApps()
       }
       else {
-        appStore.apps = []
+        appStore.clearAppContext()
       }
 
       const tabStore = useTabStore()
@@ -158,7 +162,7 @@ export const useAuthStore = defineStore('auth-store', {
       const tabStore = useTabStore()
       tabStore.clearAllTabs()
       const appStore = useAppStore()
-      appStore.apps = []
+      appStore.clearAppContext()
 
       await router.replace({
         name: 'login',

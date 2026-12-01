@@ -45,7 +45,7 @@ export function opOf(req: FastifyRequest): Operator {
 
 export function csvCell(v: unknown): string {
   const s = v === null || v === undefined ? '' : String(v);
-  const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  const safe = /^[\s\t\r\n]*[=+\-@|]/.test(s) ? `'${s}` : s;
   return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 

@@ -2,7 +2,7 @@
  * 持久化客户端会话管理（SQLite `sessions` 表）：
  * 进程重启不掉线、踢人原因（kicked_code）精确透传、零内存泄露。
  */
-import { all, count, one, run } from '../../db/index.js';
+import { all, count, likeArg, one, run } from '../../db/index.js';
 import type { SessionRow } from '../../db/types.js';
 import { randomToken, sha256Hex } from '../../crypto/index.js';
 import { ApiError, E } from '../../errors.js';
@@ -112,32 +112,76 @@ export function deleteSession(tokenHash: string): void {
 }
 
 export function kickCard(cardKey: string, code: number = E.KICKED): number {
-  return Number(run('UPDATE sessions SET kicked_code = ? WHERE card_key = ? AND kicked_code IS NULL', code, cardKey).changes);
+  return Number(
+    run('UPDATE sessions SET kicked_code = ? WHERE card_key = ? AND kicked_code IS NULL AND expires_at > ?', code, cardKey, Date.now())
+      .changes,
+  );
 }
 
 export function kickCardDevice(cardKey: string, hwid: string, code: number = E.KICKED): number {
   return Number(
-    run('UPDATE sessions SET kicked_code = ? WHERE card_key = ? AND hwid = ? AND kicked_code IS NULL', code, cardKey, hwid).changes,
+    run(
+      'UPDATE sessions SET kicked_code = ? WHERE card_key = ? AND hwid = ? AND kicked_code IS NULL AND expires_at > ?',
+      code,
+      cardKey,
+      hwid,
+      Date.now(),
+    ).changes,
   );
 }
 
 export function kickApp(appId: string, code: number = E.KICKED): number {
-  return Number(run('UPDATE sessions SET kicked_code = ? WHERE app_id = ? AND kicked_code IS NULL', code, appId).changes);
+  return Number(
+    run('UPDATE sessions SET kicked_code = ? WHERE app_id = ? AND kicked_code IS NULL AND expires_at > ?', code, appId, Date.now()).changes,
+  );
 }
 
 export function kickTrial(appId: string, hwid: string, code: number = E.KICKED): number {
   return Number(
     run(
-      'UPDATE sessions SET kicked_code = ? WHERE app_id = ? AND hwid = ? AND is_trial = 1 AND kicked_code IS NULL',
+      'UPDATE sessions SET kicked_code = ? WHERE app_id = ? AND hwid = ? AND is_trial = 1 AND kicked_code IS NULL AND expires_at > ?',
       code,
       appId,
       hwid,
+      Date.now(),
     ).changes,
   );
 }
 
+export function kickByHwid(appId: string | null, hwid: string, code: number = E.BLACKLISTED): number {
+  const now = Date.now();
+  if (appId) {
+    return Number(
+      run('UPDATE sessions SET kicked_code = ? WHERE app_id = ? AND hwid = ? AND kicked_code IS NULL AND expires_at > ?', code, appId, hwid, now)
+        .changes,
+    );
+  }
+  return Number(
+    run('UPDATE sessions SET kicked_code = ? WHERE hwid = ? AND kicked_code IS NULL AND expires_at > ?', code, hwid, now).changes,
+  );
+}
+
 export function kickSession(tokenHash: string, code: number = E.KICKED): number {
-  return Number(run('UPDATE sessions SET kicked_code = ? WHERE token_hash = ? AND kicked_code IS NULL', code, tokenHash).changes);
+  return Number(
+    run('UPDATE sessions SET kicked_code = ? WHERE token_hash = ? AND kicked_code IS NULL AND expires_at > ?', code, tokenHash, Date.now())
+      .changes,
+  );
+}
+
+export function isSessionOwnedByAgents(tokenHash: string, ownerAgentIds: number[]): boolean {
+  if (ownerAgentIds.length === 0) return false;
+  const ph = ownerAgentIds.map(() => '?').join(',');
+  return (
+    count(
+      `SELECT COUNT(*) AS c
+       FROM sessions s
+       JOIN cards c ON c.card_key = s.card_key
+       WHERE s.token_hash = ? AND s.kicked_code IS NULL AND s.expires_at > ? AND c.owner_agent_id IN (${ph})`,
+      tokenHash,
+      Date.now(),
+      ...ownerAgentIds,
+    ) > 0
+  );
 }
 
 export function onlineCount(appId?: string): number {
@@ -199,8 +243,8 @@ export function listSessions(opts: {
     params.push(...opts.ownerAgentIds);
   }
   if (opts.q?.trim()) {
-    const like = `%${opts.q.trim()}%`;
-    where.push('(s.card_key LIKE ? OR s.hwid LIKE ? OR s.ip LIKE ?)');
+    const like = likeArg(opts.q.trim());
+    where.push("(s.card_key LIKE ? ESCAPE '\\' OR s.hwid LIKE ? ESCAPE '\\' OR s.ip LIKE ? ESCAPE '\\')");
     params.push(like, like, like);
   }
   const sqlWhere = where.join(' AND ');
@@ -219,7 +263,8 @@ export function sweepSessions(now = Date.now()): number {
   const kickedCutoff = now - 15 * 60_000;
   return Number(
     run(
-      'DELETE FROM sessions WHERE (kicked_code IS NULL AND expires_at <= ?) OR (kicked_code IS NOT NULL AND last_seen_at < ?)',
+      'DELETE FROM sessions WHERE (kicked_code IS NULL AND expires_at <= ?) OR (kicked_code IS NOT NULL AND expires_at <= ? AND last_seen_at < ?)',
+      now,
       now,
       kickedCutoff,
     ).changes,

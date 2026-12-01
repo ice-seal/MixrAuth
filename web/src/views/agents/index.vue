@@ -554,23 +554,45 @@ function openEditAgent(ag: AgentItem) {
   agentModal.value = true
 }
 
+watch(() => agentForm.parent_id, () => {
+  if (!agentModal.value)
+    return
+  // 切换上级代理时自动裁剪上级不具备的权限，并把低于上级拿货底价的单价自动抬升至底价
+  const allowedCapVals = new Set(availableCaps.value.map(c => c.value))
+  agentForm.caps = agentForm.caps.filter(c => allowedCapVals.has(c))
+  for (const ct of allCardTypes.value) {
+    const floorYuan = (floorPriceMap.value.get(ct.id) ?? ct.price) / 100
+    const cur = agentForm.perms[ct.id]
+    if (!cur) {
+      agentForm.perms[ct.id] = { enabled: false, price_yuan: floorYuan }
+    }
+    else if ((cur.price_yuan ?? 0) < floorYuan) {
+      cur.price_yuan = floorYuan
+    }
+  }
+})
+
 async function saveAgent() {
   agentSaving.value = true
   try {
+    const allowedCapVals = new Set(availableCaps.value.map(c => c.value))
+    const cleanCaps = agentForm.caps.filter(c => allowedCapVals.has(c))
     const perms = modalCardTypes.value
       .filter(ct => agentForm.perms[ct.id]?.enabled)
-      .map(ct => ({
-        card_type_id: ct.id,
-        price: Math.round((agentForm.perms[ct.id]?.price_yuan ?? 0) * 100),
-      }))
+      .map((ct) => {
+        const floor = floorPriceMap.value.get(ct.id) ?? ct.price
+        const raw = agentForm.perms[ct.id]?.price_yuan
+        const priceFen = raw === null || raw === undefined ? floor : Math.max(0, Math.round(raw * 100))
+        return { card_type_id: ct.id, price: priceFen }
+      })
     if (agentEditingId.value) {
       await consoleApi.put(`/agents/${agentEditingId.value}`, {
         nickname: agentForm.nickname.trim(),
         password: agentForm.password || undefined,
         status: agentForm.status,
-        max_sub_agents: isAdmin.value ? agentForm.max_sub_agents : undefined,
+        max_sub_agents: isAdmin.value ? Math.max(0, Math.floor(agentForm.max_sub_agents ?? 0)) : undefined,
         note: agentForm.note,
-        caps: agentForm.caps,
+        caps: cleanCaps,
         perms,
       })
       notify.success('代理资料与拿货价已更新')
@@ -585,10 +607,10 @@ async function saveAgent() {
         password: agentForm.password,
         nickname: agentForm.nickname.trim(),
         parent_id: isAdmin.value ? agentForm.parent_id : undefined,
-        balance: Math.round((agentForm.balance_yuan || 0) * 100),
-        max_sub_agents: isAdmin.value ? agentForm.max_sub_agents : 0,
+        balance: Math.max(0, Math.round((agentForm.balance_yuan ?? 0) * 100)),
+        max_sub_agents: isAdmin.value ? Math.max(0, Math.floor(agentForm.max_sub_agents ?? 0)) : 0,
         note: agentForm.note,
-        caps: agentForm.caps,
+        caps: cleanCaps,
         perms,
       })
       notify.success('代理创建成功')
@@ -664,11 +686,11 @@ async function submitFund() {
         fundBusy.value = false
         return notify.error('划转金额必须大于 0')
       }
-      const res = await consoleApi.post<{ from_balance: number }>(`/agents/${fundTarget.value.id}/transfer`, {
+      const res = await consoleApi.post<{ balance: number, child_balance: number }>(`/agents/${fundTarget.value.id}/transfer`, {
         amount: fen,
         note: fundForm.note,
       })
-      authStore.syncAgentBalance(res.from_balance)
+      authStore.syncAgentBalance(res.balance)
       notify.success(`已向 ${fundTarget.value.username} 划转 ${fmtYuan(fen)}`)
     }
     fundModal.value = false
@@ -743,9 +765,9 @@ const ledgerColumns = computed<DataTableColumns<any>>(() => [
   ...(isAllAgentsSelected.value
     ? [{
         title: '代理账号',
-        key: 'agent_username',
+        key: 'username',
         width: 112,
-        render: (l: any) => h('span', { class: 'mono', style: 'font-size:12px;' }, l.agent_username || `#${l.agent_id}`),
+        render: (l: any) => h('span', { class: 'mono', style: 'font-size:12px;' }, l.username || `#${l.agent_id}`),
       }]
     : []),
   {

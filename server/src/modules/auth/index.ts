@@ -5,10 +5,16 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { config } from '../../config.js';
-import { one, run } from '../../db/index.js';
+import { all, one, run } from '../../db/index.js';
 import { getSystemSettings } from '../../db/settings.js';
 import type { AdminRole, AdminRow, AgentCap, AgentRow } from '../../db/types.js';
-import { DUMMY_PASS_HASH, hashPassword, signJwt, verifyJwt, verifyPassword } from '../../crypto/index.js';
+import {
+  DUMMY_PASS_HASH,
+  hashPasswordAsync,
+  signJwt,
+  verifyJwt,
+  verifyPasswordAsync,
+} from '../../crypto/index.js';
 import {
   captchaInfo,
   captchaRequired,
@@ -182,8 +188,56 @@ export function buildAdminPrincipal(admin: AdminRow): ConsolePrincipal {
   };
 }
 
-export function buildAgentPrincipal(agent: AgentRow): ConsolePrincipal {
-  const capSet = parseAgentCaps(agent.caps);
+export function getAgentAncestorIds(agent: Pick<AgentRow, 'id' | 'path'>): number[] {
+  if (!agent.path) return [];
+  const out: number[] = [];
+  for (const part of agent.path.split('/')) {
+    if (!part) continue;
+    const id = Number(part);
+    if (Number.isInteger(id) && id > 0 && id !== agent.id) out.push(id);
+  }
+  return out;
+}
+
+export function resolveEffectiveAgentState(
+  agent: AgentRow,
+  now = Date.now(),
+): { ok: true; effectiveCaps: Set<AgentCap> } | { ok: false; code: number; message: string; httpStatus: number } {
+  if (agent.status === 'deleted') return { ok: false, code: E.NOT_LOGGED_IN, message: '代理账号不存在', httpStatus: 401 };
+  if (agent.status === 'frozen') return { ok: false, code: E.FROZEN, message: '代理账号已被冻结', httpStatus: 403 };
+  if (agent.expire_at !== null && agent.expire_at <= now) {
+    return { ok: false, code: E.CARD_EXPIRED, message: '代理账号已到期', httpStatus: 403 };
+  }
+  const effectiveCaps = parseAgentCaps(agent.caps);
+  const ancestorIds = getAgentAncestorIds(agent);
+  if (ancestorIds.length > 0) {
+    const rows = all<AgentRow>(
+      `SELECT * FROM agents WHERE id IN (${ancestorIds.map(() => '?').join(',')})`,
+      ...ancestorIds,
+    );
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    for (const ancId of ancestorIds) {
+      const anc = byId.get(ancId);
+      if (!anc || anc.status === 'deleted') {
+        return { ok: false, code: E.NOT_LOGGED_IN, message: '上级代理账号已失效', httpStatus: 401 };
+      }
+      if (anc.status === 'frozen') {
+        return { ok: false, code: E.FROZEN, message: '上级代理账号已被冻结', httpStatus: 403 };
+      }
+      if (anc.expire_at !== null && anc.expire_at <= now) {
+        return { ok: false, code: E.CARD_EXPIRED, message: '上级代理账号已到期', httpStatus: 403 };
+      }
+      const ancCaps = parseAgentCaps(anc.caps);
+      for (const c of [...effectiveCaps]) {
+        if (!ancCaps.has(c)) effectiveCaps.delete(c);
+      }
+    }
+  }
+  return { ok: true, effectiveCaps };
+}
+
+export function buildAgentPrincipal(agent: AgentRow, overrideCapSet?: Set<AgentCap>): ConsolePrincipal {
+  const capSet = overrideCapSet ?? parseAgentCaps(agent.caps);
   const permissions = computeAgentPermissions(capSet);
   return {
     kind: 'agent',
@@ -205,6 +259,7 @@ export function buildAgentPrincipal(agent: AgentRow): ConsolePrincipal {
 }
 
 export function principalToPublic(p: ConsolePrincipal) {
+  const settings = getSystemSettings();
   return {
     id: p.id,
     kind: p.kind,
@@ -223,8 +278,15 @@ export function principalToPublic(p: ConsolePrincipal) {
           caps: [...p.agent.capSet],
         }
       : undefined,
-    brand_name: getSystemSettings().brand_name,
+    brand_name: settings.brand_name,
+    site_url: settings.site_url,
   };
+}
+
+function isTokenIssuedBeforePasswordChange(claims: { iat: number; iat_ms?: number }, passChangedAt: number | null): boolean {
+  if (!passChangedAt) return false;
+  if (typeof claims.iat_ms === 'number') return claims.iat_ms < passChangedAt;
+  return claims.iat * 1000 < passChangedAt - 1000;
 }
 
 /**
@@ -244,20 +306,20 @@ export function requireConsole(required?: Permission | Permission[]) {
     if (claims.kind === 'admin') {
       const admin = one<AdminRow>('SELECT * FROM admins WHERE id = ?', claims.uid);
       if (!admin) return fail(reply, E.NOT_LOGGED_IN, '账号不存在或已被删除', 401);
-      if (admin.pass_changed_at && claims.iat * 1000 < admin.pass_changed_at - 1000) {
+      if (isTokenIssuedBeforePasswordChange(claims, admin.pass_changed_at)) {
         return fail(reply, E.NOT_LOGGED_IN, '密码已修改，请重新登录', 401);
       }
       principal = buildAdminPrincipal(admin);
       req.admin = admin;
     } else {
       const agent = one<AgentRow>('SELECT * FROM agents WHERE id = ?', claims.uid);
-      if (!agent || agent.status === 'deleted') return fail(reply, E.NOT_LOGGED_IN, '代理账号不存在', 401);
-      if (agent.status === 'frozen') return fail(reply, E.FROZEN, '代理账号已被冻结', 403);
-      if (agent.expire_at && agent.expire_at <= Date.now()) return fail(reply, E.CARD_EXPIRED, '代理账号已到期', 403);
-      if (agent.pass_changed_at && claims.iat * 1000 < agent.pass_changed_at - 1000) {
+      if (!agent) return fail(reply, E.NOT_LOGGED_IN, '代理账号不存在', 401);
+      const state = resolveEffectiveAgentState(agent);
+      if (!state.ok) return fail(reply, state.code, state.message, state.httpStatus);
+      if (isTokenIssuedBeforePasswordChange(claims, agent.pass_changed_at)) {
         return fail(reply, E.NOT_LOGGED_IN, '密码已修改，请重新登录', 401);
       }
-      principal = buildAgentPrincipal(agent);
+      principal = buildAgentPrincipal(agent, state.effectiveCaps);
       req.agent = principal.agent;
     }
 
@@ -282,7 +344,11 @@ const changePasswordSchema = z.object({
 });
 
 export function registerAuthRoutes(app: FastifyInstance): void {
-  app.get('/console/api/auth/captcha', async (_req, reply) => ok(reply, captchaInfo()));
+  app.get(
+    '/console/api/auth/captcha',
+    { config: LOGIN_RATE_CONFIG(Math.max(60, config.rateLoginPerMin * 3)) },
+    async (_req, reply) => ok(reply, captchaInfo()),
+  );
 
   app.post('/console/api/auth/login', { config: LOGIN_RATE_CONFIG(config.rateLoginPerMin) }, async (req, reply) => {
     const body = parseOr400(loginSchema, req.body);
@@ -303,8 +369,12 @@ export function registerAuthRoutes(app: FastifyInstance): void {
         ? one<AgentRow>("SELECT * FROM agents WHERE username = ? AND status != 'deleted'", body.username)
         : undefined;
 
-    const adminOk = verifyPassword(body.password, admin?.pass_hash ?? DUMMY_PASS_HASH) && !!admin;
-    const agentOk = verifyPassword(body.password, agent?.pass_hash ?? DUMMY_PASS_HASH) && !!agent;
+    const [adminPassOk, agentPassOk] = await Promise.all([
+      verifyPasswordAsync(body.password, admin?.pass_hash ?? DUMMY_PASS_HASH),
+      verifyPasswordAsync(body.password, agent?.pass_hash ?? DUMMY_PASS_HASH),
+    ]);
+    const adminOk = adminPassOk && !!admin;
+    const agentOk = agentPassOk && !!agent;
 
     if (adminOk && agentOk) {
       return fail(reply, E.BAD_REQUEST, '检测到同名管理员与代理账号，请选择登录身份', 409, {
@@ -328,14 +398,14 @@ export function registerAuthRoutes(app: FastifyInstance): void {
     }
 
     if (agentOk && agent) {
-      if (agent.status === 'frozen') return fail(reply, E.FROZEN, '代理账号已被冻结', 403);
-      if (agent.expire_at && agent.expire_at <= Date.now()) return fail(reply, E.CARD_EXPIRED, '代理账号已到期', 403);
+      const state = resolveEffectiveAgentState(agent);
+      if (!state.ok) return fail(reply, state.code, state.message, state.httpStatus);
       clearLoginFail('console', ip, body.username);
       rememberGoodIp('console', ip, body.username);
       const now = Date.now();
       run('UPDATE agents SET last_login_at = ?, last_ip = ? WHERE id = ?', now, ip, agent.id);
       const updated = { ...agent, last_login_at: now, last_ip: ip };
-      const principal = buildAgentPrincipal(updated);
+      const principal = buildAgentPrincipal(updated, state.effectiveCaps);
       const token = signJwt({ kind: 'agent', uid: agent.id, username: agent.username });
       addLog('agent_login', { ip, operator: { type: 'agent', id: agent.id, name: agent.username } });
       return ok(reply, {
@@ -355,25 +425,31 @@ export function registerAuthRoutes(app: FastifyInstance): void {
     return ok(reply, principalToPublic(req.principal!));
   });
 
-  app.post('/console/api/auth/password', { preHandler: requireConsole() }, async (req, reply) => {
-    const body = parseOr400(changePasswordSchema, req.body);
-    const p = req.principal!;
-    const now = Date.now();
-    if (p.kind === 'admin') {
-      const a = p.admin!;
-      if (!verifyPassword(body.old_password, a.pass_hash)) {
-        throw new ApiError(E.BAD_REQUEST, '原密码不正确');
+  app.post(
+    '/console/api/auth/password',
+    { preHandler: requireConsole(), config: LOGIN_RATE_CONFIG(config.rateLoginPerMin) },
+    async (req, reply) => {
+      const body = parseOr400(changePasswordSchema, req.body);
+      const p = req.principal!;
+      const now = Date.now();
+      if (p.kind === 'admin') {
+        const a = p.admin!;
+        if (!(await verifyPasswordAsync(body.old_password, a.pass_hash))) {
+          throw new ApiError(E.BAD_REQUEST, '原密码不正确');
+        }
+        const nextHash = await hashPasswordAsync(body.new_password);
+        run('UPDATE admins SET pass_hash = ?, pass_changed_at = ? WHERE id = ?', nextHash, now, a.id);
+        addLog('admin_change_password', { ip: req.ip, operator: { type: 'admin', id: a.id, name: a.username } });
+      } else {
+        const ag = p.agent!;
+        if (!(await verifyPasswordAsync(body.old_password, ag.pass_hash))) {
+          throw new ApiError(E.BAD_REQUEST, '原密码不正确');
+        }
+        const nextHash = await hashPasswordAsync(body.new_password);
+        run('UPDATE agents SET pass_hash = ?, pass_changed_at = ? WHERE id = ?', nextHash, now, ag.id);
+        addLog('agent_change_password', { ip: req.ip, operator: { type: 'agent', id: ag.id, name: ag.username } });
       }
-      run('UPDATE admins SET pass_hash = ?, pass_changed_at = ? WHERE id = ?', hashPassword(body.new_password), now, a.id);
-      addLog('admin_change_password', { ip: req.ip, operator: { type: 'admin', id: a.id, name: a.username } });
-    } else {
-      const ag = p.agent!;
-      if (!verifyPassword(body.old_password, ag.pass_hash)) {
-        throw new ApiError(E.BAD_REQUEST, '原密码不正确');
-      }
-      run('UPDATE agents SET pass_hash = ?, pass_changed_at = ? WHERE id = ?', hashPassword(body.new_password), now, ag.id);
-      addLog('agent_change_password', { ip: req.ip, operator: { type: 'agent', id: ag.id, name: ag.username } });
-    }
-    return ok(reply, { changed: true });
-  });
+      return ok(reply, { changed: true });
+    },
+  );
 }

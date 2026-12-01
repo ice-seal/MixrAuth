@@ -30,6 +30,7 @@ export function putResource(
     data: Buffer;
     remark?: string;
     enabled?: boolean;
+    trialVisible?: boolean;
   },
 ): ResourceRow {
   const maxBytes = config.resourceMaxMb * 1024 * 1024;
@@ -56,17 +57,19 @@ export function putResource(
   }
   const now = Date.now();
   const safeFilename = path.basename(input.filename || input.name).slice(0, 128) || input.name;
-  const contentType = (input.contentType || 'application/octet-stream').slice(0, 128);
+  const contentType = (input.contentType || 'application/octet-stream').replace(/[\r\n]/g, '').slice(0, 128);
   const enabled = input.enabled === false ? 0 : 1;
+  const trialVisible = input.trialVisible ? 1 : 0;
   run(
-    `INSERT INTO resources (app_id, name, filename, size, md5, content_type, enabled, remark, blob_sha256, created_at, updated_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?)
+    `INSERT INTO resources (app_id, name, filename, size, md5, content_type, enabled, trial_visible, remark, blob_sha256, created_at, updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
      ON CONFLICT(app_id, name) DO UPDATE SET
        filename = excluded.filename,
        size = excluded.size,
        md5 = excluded.md5,
        content_type = excluded.content_type,
        enabled = excluded.enabled,
+       trial_visible = excluded.trial_visible,
        remark = excluded.remark,
        blob_sha256 = excluded.blob_sha256,
        updated_at = excluded.updated_at`,
@@ -77,6 +80,7 @@ export function putResource(
     md5,
     contentType,
     enabled,
+    trialVisible,
     input.remark ?? '',
     sha,
     now,
@@ -85,9 +89,9 @@ export function putResource(
   return one<ResourceRow>('SELECT * FROM resources WHERE app_id = ? AND name = ?', appId, input.name)!;
 }
 
-export function listResources(appId: string, onlyEnabled = false): ResourceRow[] {
+export function listResources(appId: string, onlyEnabled = false, forTrial = false): ResourceRow[] {
   return all<ResourceRow>(
-    `SELECT * FROM resources WHERE app_id = ?${onlyEnabled ? ' AND enabled = 1' : ''} ORDER BY id DESC`,
+    `SELECT * FROM resources WHERE app_id = ?${onlyEnabled ? ' AND enabled = 1' : ''}${forTrial ? ' AND trial_visible = 1' : ''} ORDER BY id DESC`,
     appId,
   );
 }
@@ -100,12 +104,16 @@ export function getResourceById(id: number): ResourceRow | undefined {
   return one<ResourceRow>('SELECT * FROM resources WHERE id = ?', id);
 }
 
-export function updateResourceMeta(id: number, patch: { enabled?: boolean; remark?: string; filename?: string }): ResourceRow {
+export function updateResourceMeta(
+  id: number,
+  patch: { enabled?: boolean; trial_visible?: boolean; remark?: string; filename?: string },
+): ResourceRow {
   const row = getResourceById(id);
   if (!row) throw new ApiError(E.RESOURCE_NOT_FOUND, '资源不存在', undefined, 404);
   run(
-    'UPDATE resources SET enabled = ?, remark = ?, filename = ?, updated_at = ? WHERE id = ?',
+    'UPDATE resources SET enabled = ?, trial_visible = ?, remark = ?, filename = ?, updated_at = ? WHERE id = ?',
     patch.enabled === undefined ? row.enabled : patch.enabled ? 1 : 0,
+    patch.trial_visible === undefined ? row.trial_visible : patch.trial_visible ? 1 : 0,
     patch.remark === undefined ? row.remark : patch.remark,
     patch.filename === undefined ? row.filename : path.basename(patch.filename).slice(0, 128),
     Date.now(),
@@ -135,8 +143,9 @@ export function issueDownloadToken(resource: ResourceRow): { token: string; expi
 export function resolveDownloadToken(token: string): ResourceRow | null {
   const entry = downloadTokens.get(token);
   if (!entry) return null;
+  // 下载令牌单次消费，防止跨 IP 复用或泄露分享
+  downloadTokens.delete(token);
   if (entry.expires <= Date.now()) {
-    downloadTokens.delete(token);
     return null;
   }
   const row = getResourceById(entry.resourceId);

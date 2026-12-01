@@ -75,12 +75,12 @@ typedef enum MixrCode {
 
 /** 应用版本更新策略信息 */
 typedef struct MixrUpdateInfo {
-  char latest_version[32];      /* 服务端配置的最新版本号 */
-  char min_version[32];         /* 最低允许登录的版本号（为空表示不限制） */
+  char latest_version[33];      /* 服务端配置的最新版本号 */
+  char min_version[33];         /* 最低允许登录的版本号（为空表示不限制） */
   int  force_update;            /* 是否强制更新：1=是，0=否 */
-  char update_url[512];         /* 新版本下载地址 */
+  char update_url[1025];        /* 新版本下载地址 */
   char update_notes[512];       /* 更新日志说明 */
-  char update_md5[64];          /* 更新包 MD5 校验值（可能为空） */
+  char update_md5[65];          /* 更新包 MD5 校验值（可能为空） */
   int  has_update;              /* 当前客户端版本是否低于 latest_version：1=有更新，0=已是最新 */
 } MixrUpdateInfo;
 
@@ -119,8 +119,8 @@ typedef struct MixrAppInfo {
 /** 当前登录会话信息（由 mixrauth_login / mixrauth_trial / mixrauth_heartbeat 返回） */
 typedef struct MixrSession {
   char           token[128];         /* 会话令牌（SDK 内部自动携带，一般无需手动使用） */
-  char           card_key[128];      /* 登录卡密（试用会话为空字符串） */
-  char           card_type[64];      /* 卡种名称（试用会话为 "免费试用"） */
+  char           card_key[129];      /* 登录卡密（试用会话为空字符串） */
+  char           card_type[65];      /* 卡种名称（试用会话为 "免费试用"） */
   int            is_trial;           /* 是否为免费试用会话：1=试用，0=正式卡密 */
   int64_t        expire_at;          /* 到期毫秒时间戳；0 表示永久有效（可用 mixrauth_format_time 格式化） */
   int64_t        remaining_seconds;  /* 剩余有效秒数；-1 表示永久有效（可用 mixrauth_format_duration 格式化） */
@@ -135,8 +135,8 @@ typedef struct MixrSession {
 
 /** 卡密详细信息（由 mixrauth_query 返回，登录前即可调用） */
 typedef struct MixrCardInfo {
-  char    card_key[128];             /* 卡密字符串 */
-  char    card_type[64];             /* 卡种名称 */
+  char    card_key[129];             /* 卡密字符串 */
+  char    card_type[65];             /* 卡种名称 */
   char    status[32];                /* 当前状态："unused" 未激活 | "active" 正常 | "expired" 已到期 | "banned" 已封禁 | "frozen" 已冻结 */
   int64_t duration_seconds;          /* 激活后总时长（秒）；-1 表示永久 */
   int64_t activated_at;              /* 首次激活毫秒时间戳；0 表示未激活 */
@@ -168,10 +168,11 @@ typedef struct MixrUnbindInfo {
 
 /** 云端资源文件条目（由 mixrauth_list_resources 返回） */
 typedef struct MixrResourceItem {
-  char    name[64];                  /* 资源唯一标识名（下载时传入此字段） */
+  char    name[65];                  /* 资源唯一标识名（下载时传入此字段） */
   char    filename[256];             /* 原始文件名 */
   int64_t size;                      /* 文件大小（字节） */
-  char    md5[64];                   /* 文件 32 位小写 MD5 校验值 */
+  char    md5[65];                   /* 文件 32 位小写 MD5 校验值 */
+  char    sha256[65];                /* 文件 64 位小写 SHA-256 校验值 */
   char    content_type[128];         /* MIME 类型 */
   char    remark[256];               /* 后台备注说明 */
   int64_t updated_at;                /* 最后更新毫秒时间戳 */

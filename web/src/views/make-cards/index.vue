@@ -13,9 +13,20 @@ const busy = ref(false)
 const resultCards = ref<string[]>([])
 
 onMounted(async () => {
-  cardTypes.value = await consoleApi.get('/card-types')
-  if (cardTypes.value.length > 0)
-    form.card_type_id = cardTypes.value[0].card_type_id
+  try {
+    const [cts, me] = await Promise.all([
+      consoleApi.get<any[]>('/card-types'),
+      consoleApi.get<Entity.ConsoleUser>('/auth/me'),
+    ])
+    cardTypes.value = cts
+    if (me.agent_profile)
+      authStore.syncAgentBalance(me.agent_profile.balance)
+    if (cardTypes.value.length > 0)
+      form.card_type_id = cardTypes.value[0].card_type_id
+  }
+  catch (e: any) {
+    notify.error(e.message || '加载卡种与余额失败')
+  }
 })
 
 const cardTypeOptions = computed(() =>
@@ -33,13 +44,16 @@ const balanceAfter = computed(() => currentBalance.value - totalCost.value)
 async function make() {
   if (!selectedCt.value)
     return
+  const cnt = Math.floor(form.count || 0)
+  if (cnt < 1 || cnt > 200)
+    return notify.error('制卡数量需在 1 ~ 200 之间')
   if (balanceAfter.value < 0)
     return notify.error('当前余额不足')
   busy.value = true
   try {
     const res = await consoleApi.post<{ cards: string[], balance: number, total_cost: number }>('/cards/make', {
       card_type_id: form.card_type_id,
-      count: form.count,
+      count: cnt,
       note: form.note.trim(),
     })
     resultCards.value = res.cards

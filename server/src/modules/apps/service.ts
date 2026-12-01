@@ -199,8 +199,14 @@ export function freezeApp(appId: string, op: Operator, ip?: string): { frozen_ca
   transaction(() => {
     run('UPDATE apps SET frozen_at = ? WHERE app_id = ?', now, appId);
     const activeCards = all<CardRow>(
-      "SELECT * FROM cards WHERE app_id = ? AND status = 'active' AND frozen_by IS NULL",
+      `SELECT * FROM cards
+       WHERE app_id = ?
+         AND status = 'active'
+         AND frozen_by IS NULL
+         AND (expire_at IS NULL OR expire_at > ?)
+         AND NOT (expire_at IS NULL AND points IS NOT NULL AND points <= 0)`,
       appId,
+      now,
     );
     for (const c of activeCards) {
       const rem = remainingMsToFreeze(c, now);
@@ -228,7 +234,7 @@ export function unfreezeApp(appId: string, op: Operator, ip?: string): { unfroze
   let unfrozenCards = 0;
   transaction(() => {
     run('UPDATE apps SET frozen_at = NULL WHERE app_id = ?', appId);
-    const cards = all<CardRow>("SELECT * FROM cards WHERE app_id = ? AND frozen_by = 'app'", appId);
+    const cards = all<CardRow>("SELECT * FROM cards WHERE app_id = ? AND frozen_by = 'app' AND status != 'banned'", appId);
     for (const c of cards) {
       const nextExp = expireAtAfterUnfreeze(c, now);
       run(

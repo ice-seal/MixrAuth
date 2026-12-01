@@ -201,6 +201,10 @@ CREATE INDEX IF NOT EXISTS idx_cards_app ON cards(app_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_cards_batch ON cards(batch_id);
 CREATE INDEX IF NOT EXISTS idx_cards_status ON cards(status);
 CREATE INDEX IF NOT EXISTS idx_cards_owner ON cards(owner_agent_id);
+CREATE INDEX IF NOT EXISTS idx_cards_activated_at ON cards(activated_at);
+CREATE INDEX IF NOT EXISTS idx_cards_created_at ON cards(created_at);
+CREATE INDEX IF NOT EXISTS idx_cards_card_type_id ON cards(card_type_id);
+CREATE INDEX IF NOT EXISTS idx_cards_expire_at ON cards(expire_at);
 
 CREATE TABLE IF NOT EXISTS card_devices (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -234,6 +238,7 @@ CREATE TABLE IF NOT EXISTS trials (
   login_count INTEGER NOT NULL DEFAULT 0,
   UNIQUE(app_id, hwid)
 );
+CREATE INDEX IF NOT EXISTS idx_trials_ip_day ON trials(app_id, last_ip, created_at);
 
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY,
@@ -251,6 +256,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE INDEX IF NOT EXISTS idx_sessions_app ON sessions(app_id, expires_at);
 CREATE INDEX IF NOT EXISTS idx_sessions_card ON sessions(card_key);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
+CREATE INDEX IF NOT EXISTS idx_sessions_last_seen ON sessions(last_seen_at);
 
 CREATE TABLE IF NOT EXISTS variables (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -298,6 +304,7 @@ CREATE TABLE IF NOT EXISTS resources (
   md5 TEXT NOT NULL DEFAULT '',
   content_type TEXT NOT NULL DEFAULT 'application/octet-stream',
   enabled INTEGER NOT NULL DEFAULT 1,
+  trial_visible INTEGER NOT NULL DEFAULT 0,
   remark TEXT NOT NULL DEFAULT '',
   blob_sha256 TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
@@ -361,6 +368,7 @@ export function migrate(): void {
   db.exec(DDL);
   ensureColumn('card_types', 'hwid_use_limit', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('card_types', 'hwid_use_period_days', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('resources', 'trial_visible', 'INTEGER NOT NULL DEFAULT 0');
   const v = one<{ value: string }>("SELECT value FROM settings WHERE key = 'schema_version'");
   if (!v) {
     run("INSERT INTO settings (key, value, updated_at) VALUES ('schema_version', ?, ?)", String(SCHEMA_VERSION), Date.now());

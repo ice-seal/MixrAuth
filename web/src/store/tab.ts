@@ -1,11 +1,44 @@
 import type { RouteLocationNormalized } from 'vue-router'
 import { router } from '@/router'
 
+export interface TabRecord {
+  fullPath: string
+  path: string
+  name?: string
+  meta: {
+    title?: string
+    icon?: string
+    pinTab?: boolean
+    withoutTab?: boolean
+    keepAlive?: boolean
+    permissions?: Entity.PermissionCode[]
+  }
+}
+
 interface TabState {
-  pinTabs: RouteLocationNormalized[]
-  tabs: RouteLocationNormalized[]
+  pinTabs: TabRecord[]
+  tabs: TabRecord[]
   currentTabPath: string
 }
+
+function toTabRecord(route: RouteLocationNormalized): TabRecord {
+  return {
+    fullPath: route.fullPath,
+    path: route.path,
+    name: route.name ? String(route.name) : undefined,
+    meta: {
+      title: route.meta.title ? String(route.meta.title) : undefined,
+      icon: route.meta.icon ? String(route.meta.icon) : undefined,
+      pinTab: Boolean(route.meta.pinTab),
+      withoutTab: Boolean(route.meta.withoutTab),
+      keepAlive: Boolean(route.meta.keepAlive),
+      permissions: Array.isArray(route.meta.permissions)
+        ? [...(route.meta.permissions as Entity.PermissionCode[])]
+        : undefined,
+    },
+  }
+}
+
 export const useTabStore = defineStore('tab-store', {
   state: (): TabState => {
     return {
@@ -19,85 +52,89 @@ export const useTabStore = defineStore('tab-store', {
   },
   actions: {
     addTab(route: RouteLocationNormalized) {
-      // 根据meta确定是否不添加，可用于错误页,登录页等
       if (route.meta.withoutTab)
         return
 
-      // 如果标签名称已存在则不添加
-      if (this.hasExistTab(route.fullPath as string))
+      if (this.hasExistTab(route.fullPath))
         return
 
-      // 根据meta.pinTab传递到不同的分组中
-      if (route.meta.pinTab)
-        this.pinTabs.push(route)
+      const rec = toTabRecord(route)
+      if (rec.meta.pinTab)
+        this.pinTabs.push(rec)
       else
-        this.tabs.push(route)
+        this.tabs.push(rec)
     },
     async closeTab(fullPath: string) {
       const tabsLength = this.tabs.length
-      // 如果动态标签大于一个,才会标签跳转
       if (this.tabs.length > 1) {
-        // 获取关闭的标签索引
         const index = this.getTabIndex(fullPath)
         const isLast = index + 1 === tabsLength
-        // 如果是关闭的当前页面，路由跳转到原先标签的后一个标签
-        if (this.currentTabPath === fullPath && !isLast) {
-          // 跳转到后一个标签
+        if (this.currentTabPath === fullPath && !isLast && index >= 0) {
           router.push(this.tabs[index + 1].fullPath)
         }
-        else if (this.currentTabPath === fullPath && isLast) {
-          // 已经是最后一个了，就跳转前一个
+        else if (this.currentTabPath === fullPath && isLast && index > 0) {
           router.push(this.tabs[index - 1].fullPath)
         }
       }
-      // 删除标签
-      this.tabs = this.tabs.filter((item) => {
-        return item.fullPath !== fullPath
-      })
-      // 删除后如果清空了，就跳转到默认首页
-      if (tabsLength - 1 === 0)
-        router.push('/')
+      this.tabs = this.tabs.filter(item => item.fullPath !== fullPath)
+      if (tabsLength - 1 <= 0 && this.currentTabPath === fullPath) {
+        router.push(this.pinTabs[0]?.fullPath || '/')
+      }
     },
 
     closeOtherTabs(fullPath: string) {
       const index = this.getTabIndex(fullPath)
-      this.tabs = this.tabs.filter((item, i) => i === index)
+      this.tabs = index >= 0 ? this.tabs.filter((_item, i) => i === index) : []
+      if (!this.hasExistTab(this.currentTabPath)) {
+        router.push(fullPath || this.pinTabs[0]?.fullPath || '/')
+      }
     },
     closeLeftTabs(fullPath: string) {
       const index = this.getTabIndex(fullPath)
-      this.tabs = this.tabs.filter((item, i) => i >= index)
+      if (index > 0)
+        this.tabs = this.tabs.filter((_item, i) => i >= index)
+      if (!this.hasExistTab(this.currentTabPath)) {
+        router.push(fullPath || this.pinTabs[0]?.fullPath || '/')
+      }
     },
     closeRightTabs(fullPath: string) {
       const index = this.getTabIndex(fullPath)
-      this.tabs = this.tabs.filter((item, i) => i <= index)
+      if (index >= 0)
+        this.tabs = this.tabs.filter((_item, i) => i <= index)
+      if (!this.hasExistTab(this.currentTabPath)) {
+        router.push(fullPath || this.pinTabs[0]?.fullPath || '/')
+      }
     },
     clearAllTabs() {
       this.tabs.length = 0
       this.pinTabs.length = 0
+      this.currentTabPath = ''
     },
     closeAllTabs() {
       this.tabs.length = 0
-      router.push('/')
+      router.push(this.pinTabs[0]?.fullPath || '/')
+    },
+
+    pruneTabsByPermissions(hasPerm: (perm?: Entity.PermissionCode | Entity.PermissionCode[]) => boolean) {
+      const keep = (item: TabRecord) => !item.meta?.permissions?.length || hasPerm(item.meta.permissions)
+      this.pinTabs = this.pinTabs.filter(keep)
+      this.tabs = this.tabs.filter(keep)
     },
 
     hasExistTab(fullPath: string) {
       const _tabs = [...this.tabs, ...this.pinTabs]
-      return _tabs.some((item) => {
-        return item.fullPath === fullPath
-      })
+      return _tabs.some(item => item.fullPath === fullPath)
     },
-    /* 设置当前激活的标签 */
     setCurrentTab(fullPath: string) {
       this.currentTabPath = fullPath
     },
     getTabIndex(fullPath: string) {
-      return this.tabs.findIndex((item) => {
-        return item.fullPath === fullPath
-      })
+      return this.tabs.findIndex(item => item.fullPath === fullPath)
     },
-    modifyTab(fullPath: string, modifyFn: (route: RouteLocationNormalized) => void) {
+    modifyTab(fullPath: string, modifyFn: (route: TabRecord) => void) {
       const index = this.getTabIndex(fullPath)
-      modifyFn(this.tabs[index])
+      if (index >= 0)
+        modifyFn(this.tabs[index])
     },
   },
   persist: {

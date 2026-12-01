@@ -7,16 +7,16 @@ const tabStore = useTabStore()
 const { t } = useI18n()
 
 function renderDropTabsLabel(option: any) {
-  return t(`route.${String(option.name)}`, option.meta.title)
+  return t(`route.${String(option.name)}`, option.meta?.title ?? option.path)
 }
 
 function renderDropTabsIcon(option: any) {
-  return renderIcon(option.meta.icon)!()
+  return renderIcon(option.meta?.icon)?.()
 }
 
 const router = useRouter()
-function handleDropTabs(key: string, option: any) {
-  router.push(option.path)
+function handleDropTabs(_key: string, option: any) {
+  router.push(option.fullPath || option.path)
 }
 </script>
 

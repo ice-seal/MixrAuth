@@ -322,14 +322,24 @@ async function runTest() {
 }
 
 async function save() {
+  if (!props.appId && !form.id) return notify.error('请先选择应用');
   if (!form.name.trim()) return notify.error('请填写函数名（仅支持字母、数字、_ 或 -）');
   if (!form.code.trim()) return notify.error('请输入云函数 JavaScript 源码');
   saving.value = true;
+  const payload = {
+    name: form.name.trim(),
+    code: form.code,
+    enabled: form.enabled,
+    timeout_ms: Math.max(50, Math.min(5000, Math.floor(form.timeout_ms ?? 1000))),
+    daily_limit: Math.max(0, Math.floor(form.daily_limit ?? 0)),
+    cost: Math.max(0, Math.floor(form.cost ?? 0)),
+    remark: form.remark,
+  };
   try {
     if (form.id) {
-      await consoleApi.put(`/functions/${form.id}`, form);
+      await consoleApi.put(`/functions/${form.id}`, payload);
     } else {
-      await consoleApi.post(`/apps/${encodeURIComponent(props.appId)}/functions`, form);
+      await consoleApi.post(`/apps/${encodeURIComponent(props.appId)}/functions`, payload);
     }
     notify.success('云函数已保存');
     emit('update:show', false);
@@ -477,7 +487,8 @@ const cppCallSnippet = computed(() => {
                 class="mono"
                 :input-props="{ spellcheck: false }"
                 placeholder='输入合法 JSON，例如 {"a": 18, "b": 24}'
-                @keydown="onEditorKeydown"
+                @keydown.ctrl.enter.prevent="runTest"
+                @keydown.meta.enter.prevent="runTest"
               />
             </template>
 

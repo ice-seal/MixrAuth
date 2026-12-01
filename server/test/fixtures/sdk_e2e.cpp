@@ -128,6 +128,9 @@ int main(int argc, char** argv) {
   if (mixrauth_init(server_url, app_id, "not-a-valid-p256-key", version, hwid, &app_info) != MIXRAUTH_BAD_REQUEST) {
     return fail("expect_invalid_sign_pub_rejected", mixrauth_last_code(), mixrauth_last_msg());
   }
+  if (mixrauth_init(server_url, "demo\r\nX-Injected: 1", sign_pub, version, hwid, &app_info) != MIXRAUTH_BAD_REQUEST) {
+    return fail("expect_crlf_app_id_rejected", mixrauth_last_code(), mixrauth_last_msg());
+  }
   rc = mixrauth_init(server_url, app_id, sign_pub, version, "", &app_info);
   if (rc != MIXRAUTH_BAD_REQUEST) {
     return fail("expect_missing_hwid_rejected", rc, mixrauth_last_msg());
@@ -272,14 +275,25 @@ int main(int argc, char** argv) {
     }
   }
 
-  /* 8. resources list + memory download + MD5 */
+  /* 8. resources list + SHA-256 + memory & atomic file download */
   rc = mixrauth_list_resources(resources, 16, &res_count);
-  if (rc != MIXRAUTH_OK || res_count <= 0) return fail("list_resources", rc, mixrauth_last_msg());
+  if (rc != MIXRAUTH_OK || res_count <= 0 || strlen(resources[0].sha256) != 64) {
+    return fail("list_resources", rc, mixrauth_last_msg());
+  }
   rc = mixrauth_download_resource_mem("sample.bin", &bytes, &bytes_len, NULL, NULL);
   if (rc != MIXRAUTH_OK || !bytes || bytes_len == 0) {
     return fail("download_resource_mem", rc, mixrauth_last_msg());
   }
   mixrauth_free(bytes);
+  {
+    char tmp_path[MAX_PATH];
+    if (GetTempPathA(sizeof(tmp_path) - 32, tmp_path) > 0) {
+      strcat_s(tmp_path, sizeof(tmp_path), "mixr_e2e_sample.bin");
+      rc = mixrauth_download_resource("sample.bin", tmp_path, NULL, NULL);
+      if (rc != MIXRAUTH_OK) return fail("download_resource_file", rc, mixrauth_last_msg());
+      DeleteFileA(tmp_path);
+    }
+  }
 
   /* 9. report warn */
   rc = mixrauth_report("warn", "e2e_probe", "testing warn", 0);

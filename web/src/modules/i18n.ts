@@ -1,23 +1,16 @@
 import type { App } from 'vue'
-import { local } from '@/utils'
 import { createI18n } from 'vue-i18n'
-import enUS from '../../locales/en_US.json'
 import zhCN from '../../locales/zh_CN.json'
 
-const DEFAULT_LANG = import.meta.env.VITE_DEFAULT_LANG || 'zhCN'
+const DEFAULT_LANG = 'zhCN'
 
 export const i18n = createI18n({
   legacy: false,
-  locale: local.get('lang') || DEFAULT_LANG, // 默认显示语言
+  locale: DEFAULT_LANG,
   fallbackLocale: DEFAULT_LANG,
   messages: {
     zhCN,
-    enUS,
   },
-  // 缺失国际化键警告
-  // missingWarn: false,
-
-  // 缺失回退内容警告
   fallbackWarn: false,
 })
 

@@ -79,7 +79,7 @@ parentPort.on('message', (job) => {
       microtaskMode: 'afterEvaluate',
     });
     const wrap = vm.runInContext(
-      \`(() => { const S = String, E = Error; return (h) => function (a, b) {
+      \`(() => { 'use strict'; const S = String, E = Error; return (h) => function (a, b) {
          try { return S(h(typeof a === 'number' ? a : S(a), b === undefined ? undefined : S(b))); }
          catch (e) { throw new E('ctx 工具函数调用失败'); }
        }; })()\`,
@@ -88,35 +88,40 @@ parentPort.on('message', (job) => {
     for (const name of helperNames) sandbox['__h_' + name] = wrap(helpers[name]);
     const ctxExpr = \`Object.freeze(Object.assign(JSON.parse(__ctxJson), { \${helperNames.map((n) => \`\${n}: __h_\${n}\`).join(', ')} }))\`;
     const consoleBlock = collectLogs
-      ? \`let __logBuf = '', __logCnt = 0;
-const __sep = String.fromCharCode(30);
-const __reSep = new RegExp(__sep, 'g');
-const __slice = Function.prototype.call.bind(String.prototype.slice);
-const __replace = Function.prototype.call.bind(String.prototype.replace);
-function __pushLog(level, args) {
-  if (__logCnt >= 30) return;
-  let line = level === 'log' ? '' : '[' + level + '] ';
-  const n = args.length < 8 ? args.length : 8;
-  for (let i = 0; i < n; i++) {
-    if (i > 0) line += ' ';
-    const v = args[i];
-    if (typeof v === 'string') line += v;
-    else {
-      try { const s = __stringify(v); line += s === undefined ? __S(v) : s; }
-      catch (_) { line += '[Object]'; }
+      ? \`const { __console: console, __getLogBuf } = (() => {
+  let buf = '', cnt = 0;
+  const sep = String.fromCharCode(30);
+  const reSep = new RegExp(sep, 'g');
+  const slice = Function.prototype.call.bind(String.prototype.slice);
+  const replace = Function.prototype.call.bind(String.prototype.replace);
+  function pushLog(level, args) {
+    if (cnt >= 30) return;
+    let line = level === 'log' ? '' : '[' + level + '] ';
+    const n = args.length < 8 ? args.length : 8;
+    for (let i = 0; i < n; i++) {
+      if (i > 0) line += ' ';
+      const v = args[i];
+      if (typeof v === 'string') line += v;
+      else {
+        try { const s = __stringify(v); line += s === undefined ? __S(v) : s; }
+        catch (_) { line += '[Object]'; }
+      }
     }
+    const clean = replace(slice(line, 0, 300), reSep, ' ');
+    buf = cnt === 0 ? clean : (buf + sep + clean);
+    cnt++;
   }
-  const clean = __replace(__slice(line, 0, 300), __reSep, ' ');
-  __logBuf = __logCnt === 0 ? clean : (__logBuf + __sep + clean);
-  __logCnt++;
-}
-const console = Object.freeze({
-  log() { __pushLog('log', arguments); },
-  info() { __pushLog('info', arguments); },
-  warn() { __pushLog('warn', arguments); },
-  error() { __pushLog('error', arguments); },
-});\`
-      : \`const __logBuf = '';
+  return {
+    __console: Object.freeze({
+      log() { pushLog('log', arguments); },
+      info() { pushLog('info', arguments); },
+      warn() { pushLog('warn', arguments); },
+      error() { pushLog('error', arguments); },
+    }),
+    __getLogBuf: () => buf,
+  };
+})();\`
+      : \`const __getLogBuf = () => '';
 const console = Object.freeze({ log() {}, error() {}, warn() {}, info() {} });\`;
     const source = \`"use strict";
 const __stringify = JSON.stringify, __S = String, __E = Error, __Promise = Promise;
@@ -125,16 +130,19 @@ const __params = JSON.parse(__paramsJson);
 const __ctx = \${ctxExpr};
 \${code}
 ;(function () {
+  const __logs = __getLogBuf();
   try {
     if (typeof main !== 'function') throw new __E('脚本没有定义 main(params, ctx)');
     const r = main(__params, __ctx);
     if (r instanceof __Promise) throw new __E('main 只支持同步返回，不支持 async/Promise');
     const j = __stringify(r === undefined ? null : r);
-    return '1' + __logBuf.length + ':' + __logBuf + (typeof j === 'string' ? j : 'null');
+    const outLogs = __getLogBuf();
+    return '1' + outLogs.length + ':' + outLogs + (typeof j === 'string' ? j : 'null');
   } catch (e) {
     let m = '脚本抛出了异常';
     try { m = __S(e !== null && typeof e === 'object' && e.message !== undefined ? e.message : e); } catch (_) {}
-    return '0' + __logBuf.length + ':' + __logBuf + m;
+    const errLogs = __getLogBuf() || __logs;
+    return '0' + errLogs.length + ':' + errLogs + m;
   }
 })()\`;
     let value;
@@ -195,7 +203,7 @@ const slots = new Set<WorkerSlot>();
 const queue: PendingJob[] = [];
 
 function spawnSlot(): WorkerSlot {
-  const worker = new Worker(WORKER_SOURCE, { eval: true, resourceLimits: WORKER_RESOURCE_LIMITS });
+  const worker = new Worker(WORKER_SOURCE, { eval: true, env: {}, resourceLimits: WORKER_RESOURCE_LIMITS });
   worker.unref();
   const slot: WorkerSlot = { worker, active: null, hardTimer: null, lastErrorCode: null, dead: false };
   slots.add(slot);

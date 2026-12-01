@@ -62,39 +62,46 @@ function renderSvg(code: string): string {
       `<path d="M${rnd(20)} ${rnd(H)} C ${rnd(W)} ${rnd(H)}, ${rnd(W)} ${rnd(H)}, ${W - rnd(20)} ${rnd(H)}" stroke="${color()}" stroke-width="1.2" fill="none" opacity="0.55"/>`,
     );
   }
-  for (let i = 0; i < 5; i++) {
-    const x = rnd(W - 12);
-    const y = rnd(H - 8);
+  for (let i = 0; i < 6; i++) {
+    const x1 = rnd(W - 14);
+    const y1 = rnd(H - 10);
+    const x2 = x1 + 3 + rnd(10);
+    const y2 = y1 + (rnd(13) - 6);
+    const x3 = x2 + 2 + rnd(8);
+    const y3 = y2 + (rnd(11) - 5);
+    const sw = (1.6 + frac() * 1.1).toFixed(1);
     els.push(
-      `<path d="M${x} ${y} L${x + 3 + rnd(9)} ${y + rnd(9)}" stroke="${color()}" stroke-width="${(1.5 + frac()).toFixed(1)}" stroke-linecap="round" fill="none" opacity="0.5"/>`,
+      `<path d="M${x1.toFixed(1)} ${y1.toFixed(1)} L${x2.toFixed(1)} ${y2.toFixed(1)} L${x3.toFixed(1)} ${y3.toFixed(1)}" stroke="${color()}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="${(0.45 + frac() * 0.25).toFixed(2)}"/>`,
     );
   }
   for (let i = 0; i < 20; i++) {
     els.push(`<circle cx="${rnd(W)}" cy="${rnd(H)}" r="1" fill="${color()}" opacity="0.45"/>`);
   }
+  const baseX = 8 + rnd(6);
   for (let i = 0; i < code.length; i++) {
     const glyph = GLYPHS[code[i]!];
     if (!glyph) continue;
-    const sx = 3.4 + frac() * 0.9;
-    const sy = 3.6 + frac() * 0.8;
-    const ox = 10 + i * 26 + rnd(6);
-    const oy = 6 + rnd(6);
-    const ang = ((rnd(41) - 20) * Math.PI) / 180;
+    const sx = 3.2 + frac() * 1.0;
+    const sy = 3.4 + frac() * 1.0;
+    const ox = baseX + i * (24 + rnd(4)) + rnd(5);
+    const oy = 5 + rnd(8);
+    const ang = ((rnd(45) - 22) * Math.PI) / 180;
     const cos = Math.cos(ang);
     const sin = Math.sin(ang);
     const cx = 2 * sx;
     const cy = 3 * sy;
     const stroke = color();
-    const width = (2 + frac() * 0.8).toFixed(1);
+    const width = (1.9 + frac() * 0.9).toFixed(1);
+    const opacity = (0.85 + frac() * 0.15).toFixed(2);
     for (const line of glyph.split(';')) {
       const pts = line.split(' ').map((pt) => {
         const [gx, gy] = pt.split(',').map(Number) as [number, number];
-        const px = gx * sx - cx + (frac() - 0.5) * 1.2;
-        const py = gy * sy - cy + (frac() - 0.5) * 1.2;
+        const px = gx * sx - cx + (frac() - 0.5) * 1.4;
+        const py = gy * sy - cy + (frac() - 0.5) * 1.4;
         return `${(ox + cx + px * cos - py * sin).toFixed(1)} ${(oy + cy + px * sin + py * cos).toFixed(1)}`;
       });
       els.push(
-        `<path d="M${pts.join(' L')}" stroke="${stroke}" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`,
+        `<path d="M${pts.join(' L')}" stroke="${stroke}" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="${opacity}"/>`,
       );
     }
   }
@@ -156,6 +163,10 @@ function countOf(m: Map<string, { count: number; expires: number }>, k: string):
 
 function bump(m: Map<string, { count: number; expires: number }>, k: string, now: number): void {
   if (m.size >= MAX_ENTRIES) sweep(m, now);
+  if (!m.has(k) && m.size >= MAX_ENTRIES) {
+    const oldest = m.keys().next().value;
+    if (oldest !== undefined) m.delete(oldest);
+  }
   const f = m.get(k);
   if (!f || f.expires <= now) m.set(k, { count: 1, expires: now + FAIL_WINDOW_MS });
   else {

@@ -38,10 +38,17 @@ export const CLOUDFLARE_CIDRS: readonly string[] = [
   '2405:8100::/32', '2a06:98c0::/29', '2c0f:f248::/32',
 ];
 
-function parseTrustProxy(raw: string | undefined): boolean | string[] {
+function parseTrustProxy(raw: string | undefined): boolean | string[] | ((address: string, hop: number) => boolean) {
   const v = (raw ?? '').trim();
-  if (v === 'false' || v === '0') return false;
-  if (!v) return ['127.0.0.1', '::1', ...CLOUDFLARE_CIDRS];
+  const lower = v.toLowerCase();
+  if (lower === 'false' || lower === '0') return false;
+  if (lower === 'true') return true;
+  if (/^\d+$/.test(v)) {
+    const hops = Number(v);
+    return (_address: string, hop: number) => hop < hops;
+  }
+  // 默认仅信任本机回环（Caddy/Nginx 同机反代），如需经 Cloudflare 回源请在源站防火墙锁定后显式配置 TRUST_PROXY=loopback,cloudflare
+  if (!v) return ['127.0.0.1', '::1'];
   const out: string[] = [];
   for (const part of v.split(',').map((s) => s.trim()).filter(Boolean)) {
     if (part.toLowerCase() === 'cloudflare') out.push(...CLOUDFLARE_CIDRS);

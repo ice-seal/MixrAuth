@@ -92,7 +92,7 @@ function resetSetting() {
           {{ $t('app.pageTransition') }}
           <n-select
             v-model:value="appStore.transitionAnimation" class="w-10em"
-            :options="transitionSelectorOptions" @update:value="appStore.reloadPage"
+            :options="transitionSelectorOptions" @update:value="() => appStore.reloadPage()"
           />
         </n-space>
 

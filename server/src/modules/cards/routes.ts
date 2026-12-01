@@ -29,7 +29,7 @@ import {
   setCardDataEntry,
   updateCardType,
 } from './service.js';
-import { kickApp, kickSession, listSessions } from './sessions.js';
+import { isSessionOwnedByAgents, kickApp, kickSession, listSessions } from './sessions.js';
 
 const cardTypeSchema = z.object({
   name: z.string().trim().min(1, '请输入卡种名称').max(64),
@@ -91,6 +91,10 @@ const batchSchema = z.object({
 const rebindSchema = z.object({
   old_hwid: z.string().trim().min(1),
   new_hwid: z.string().trim().min(1).max(128),
+});
+
+const unbindSchema = z.object({
+  hwid: z.string().trim().min(1).max(128).optional(),
 });
 
 const cardDataSchema = z.object({
@@ -299,6 +303,9 @@ export function registerCardRoutes(app: FastifyInstance): void {
     if ((body.action === 'ban' || body.action === 'unban') && !perms.has('cards:ban')) {
       throw new ApiError(403, '无封禁/解封卡密权限', undefined, 403);
     }
+    if (body.action === 'ban' && body.ban_freeze && !perms.has('cards:freeze')) {
+      throw new ApiError(403, '无冻结卡密权限，不可启用封禁冻结', undefined, 403);
+    }
     if ((body.action === 'freeze' || body.action === 'unfreeze') && !perms.has('cards:freeze')) {
       throw new ApiError(403, '无冻结/解冻卡密权限', undefined, 403);
     }
@@ -329,7 +336,7 @@ export function registerCardRoutes(app: FastifyInstance): void {
 
   app.post('/console/api/cards/:id/unbind', { preHandler: requireConsole('cards:unbind') }, async (req, reply) => {
     const id = idParam((req.params as { id: string }).id, '卡密 ID');
-    const body = (req.body ?? {}) as { hwid?: string };
+    const body = parseOr400(unbindSchema, req.body ?? {});
     const ownerAgentIds = req.principal!.kind === 'agent' ? getSubtreeIds(req.principal!.agent!) : undefined;
     adminUnbindDevice(id, body.hwid, opOf(req), req.ip, ownerAgentIds);
     return ok(reply, { unbound: true });
@@ -390,8 +397,7 @@ export function registerCardRoutes(app: FastifyInstance): void {
     const { tokenHash } = req.params as { tokenHash: string };
     const p = req.principal!;
     if (p.kind === 'agent') {
-      const { items } = listSessions({ ownerAgentIds: getSubtreeIds(p.agent!), page: 1, pageSize: 500 });
-      if (!items.some((s) => s.token_hash === tokenHash)) {
+      if (!isSessionOwnedByAgents(tokenHash, getSubtreeIds(p.agent!))) {
         throw new ApiError(403, '无权踢出非名下会话', undefined, 403);
       }
     }

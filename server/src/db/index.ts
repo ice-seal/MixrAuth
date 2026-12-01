@@ -8,10 +8,10 @@ import { config } from '../config.js';
 
 export const db = new DatabaseSync(config.dbPath);
 
+db.exec('PRAGMA busy_timeout = 5000;');
 db.exec('PRAGMA journal_mode = WAL;');
 db.exec('PRAGMA synchronous = NORMAL;');
 db.exec('PRAGMA foreign_keys = ON;');
-db.exec('PRAGMA busy_timeout = 5000;');
 
 export function tightenDataPermissions(): void {
   if (process.platform === 'win32') return;
@@ -51,20 +51,21 @@ export function afterTransaction(fn: () => void): void {
 }
 
 export function transaction<T>(fn: () => T): T {
-  const sp = `sp_${txDepth}`;
-  if (txDepth === 0) db.exec('BEGIN IMMEDIATE');
+  const depth = txDepth;
+  const sp = `sp_${depth}`;
+  if (depth === 0) db.exec('BEGIN IMMEDIATE');
   else db.exec(`SAVEPOINT ${sp}`);
-  txDepth++;
+  txDepth = depth + 1;
   try {
     const result = fn();
-    txDepth--;
-    if (txDepth === 0) db.exec('COMMIT');
+    if (depth === 0) db.exec('COMMIT');
     else db.exec(`RELEASE SAVEPOINT ${sp}`);
+    txDepth = depth;
     return result;
   } catch (err) {
-    txDepth--;
+    txDepth = depth;
     try {
-      if (txDepth === 0) db.exec('ROLLBACK');
+      if (depth === 0) db.exec('ROLLBACK');
       else db.exec(`ROLLBACK TO SAVEPOINT ${sp}; RELEASE SAVEPOINT ${sp}`);
     } catch {
       /* 已回滚 */

@@ -33,6 +33,11 @@ const ACTION_LABELS: Record<string, string> = {
   cards_batch_unban: '批量解封',
   cards_batch_freeze: '批量冻结',
   cards_batch_unfreeze: '批量解冻',
+  cards_batch_add_time: '批量加减时长',
+  cards_batch_add_points: '批量改点',
+  cards_batch_set_note: '批量备注',
+  cards_batch_extra_unbinds: '调整解绑上限',
+  cards_batch_unbind_all: '批量解绑',
   cards_batch_extend: '批量续期',
   cards_batch_unbind: '批量解绑',
   cards_batch_kick: '批量踢下线',
@@ -87,6 +92,7 @@ const ACTION_LABELS: Record<string, string> = {
   blacklist_delete: '删除名单',
   admin_login: '管理员登录',
   admin_login_fail: '后台登录失败',
+  console_login_fail: '控制台登录失败',
   admin_change_password: '修改密码',
   admin_create: '新增管理员',
   admin_update: '修改管理员',
@@ -197,6 +203,10 @@ export function auditActionLabel(action: string): string {
 }
 
 export function auditActionTagType(action: string): NaiveTagType {
+  // 先判断 unban / unfreeze，避免被下方的 ban / freeze 子串遮蔽
+  if (action.includes('unban') || action.includes('unfreeze')) {
+    return 'success';
+  }
   if (
     action.includes('fail') ||
     action.includes('deny') ||
@@ -219,9 +229,7 @@ export function auditActionTagType(action: string): NaiveTagType {
     action.includes('login') ||
     action.includes('activate') ||
     action.includes('publish') ||
-    action.includes('promote') ||
-    action.includes('unban') ||
-    action.includes('unfreeze')
+    action.includes('promote')
   ) {
     return 'success';
   }

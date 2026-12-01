@@ -2,7 +2,7 @@
  * 系统配置（全部存储在 SQLite `settings` 表，修改实时生效，零重启、零 .env 锁死冲突）。
  */
 import crypto from 'node:crypto';
-import { all, one, run } from './index.js';
+import { all, one, run, transaction } from './index.js';
 import { normalizeSiteUrl } from '../errors.js';
 
 export type CaptchaMode = 'off' | 'auto' | 'always';
@@ -54,6 +54,7 @@ export function getSystemSettings(): SystemSettings {
 
 export function updateSystemSettings(patch: Partial<SystemSettings>): SystemSettings {
   const now = Date.now();
+  const normalizedSiteUrl = patch.site_url !== undefined ? normalizeSiteUrl(patch.site_url) : undefined;
   const upsert = (key: string, value: string) => {
     run(
       `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
@@ -63,11 +64,13 @@ export function updateSystemSettings(patch: Partial<SystemSettings>): SystemSett
       now,
     );
   };
-  if (patch.brand_name !== undefined) upsert('brand_name', patch.brand_name.trim() || DEFAULTS.brand_name);
-  if (patch.site_url !== undefined) upsert('site_url', normalizeSiteUrl(patch.site_url));
-  if (patch.login_captcha !== undefined) upsert('login_captcha', patch.login_captcha);
-  if (patch.log_retention_days !== undefined) upsert('log_retention_days', String(Math.max(0, Math.floor(patch.log_retention_days))));
-  if (patch.log_retention_op_days !== undefined) upsert('log_retention_op_days', String(Math.max(0, Math.floor(patch.log_retention_op_days))));
+  transaction(() => {
+    if (patch.brand_name !== undefined) upsert('brand_name', patch.brand_name.trim() || DEFAULTS.brand_name);
+    if (normalizedSiteUrl !== undefined) upsert('site_url', normalizedSiteUrl);
+    if (patch.login_captcha !== undefined) upsert('login_captcha', patch.login_captcha);
+    if (patch.log_retention_days !== undefined) upsert('log_retention_days', String(Math.max(0, Math.floor(patch.log_retention_days))));
+    if (patch.log_retention_op_days !== undefined) upsert('log_retention_op_days', String(Math.max(0, Math.floor(patch.log_retention_op_days))));
+  });
   cache = null;
   return getSystemSettings();
 }

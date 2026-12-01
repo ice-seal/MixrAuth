@@ -54,8 +54,15 @@ const cardTypes = ref<any[]>([]);
 const selectedIds = computed(() => selected.value.map((k) => Number(k)));
 
 async function loadCardTypes() {
-  if (!store.activeAppId) return;
-  cardTypes.value = await consoleApi.get(`/apps/${encodeURIComponent(store.activeAppId)}/card-types`);
+  if (!store.activeAppId) {
+    cardTypes.value = [];
+    return;
+  }
+  try {
+    cardTypes.value = await consoleApi.get(`/apps/${encodeURIComponent(store.activeAppId)}/card-types`);
+  } catch (e: any) {
+    notify.error(e.message || '加载卡种失败');
+  }
 }
 
 async function load() {
@@ -73,6 +80,8 @@ async function load() {
     total.value = res.total;
     items.value = res.items;
     selected.value = [];
+  } catch (e: any) {
+    notify.error(e.message || '加载卡密列表失败');
   } finally {
     loading.value = false;
   }
@@ -121,12 +130,14 @@ function openGenerate() {
 
 async function doGenerate() {
   if (!store.activeAppId) return notify.error('请先选择应用');
+  const cnt = Math.floor(genForm.count || 0);
+  if (cnt < 1 || cnt > 500) return notify.error('生成数量需在 1 ~ 500 之间');
   genBusy.value = true;
   try {
     const res = await consoleApi.post<{ batch_id: string; cards: string[] }>('/cards/generate', {
       app_id: store.activeAppId,
       card_type_id: genForm.card_type_id || undefined,
-      count: genForm.count,
+      count: cnt,
       prefix: genForm.prefix.trim() || undefined,
       note: genForm.note.trim(),
     });
@@ -153,6 +164,7 @@ function openImport() {
 }
 
 async function doImport() {
+  if (!store.activeAppId) return notify.error('请先选择应用');
   const keys = impForm.text
     .split(/\r?\n/)
     .map((s) => s.trim())
@@ -206,7 +218,11 @@ async function execCardAction(
       delete: '已删除',
     };
     const label = labelMap[action] || '操作完成';
-    notify.success(ids.length > 1 ? `${label}，影响 ${res.affected} 张卡密` : label);
+    if (res.affected === 0) {
+      notify.info('没有符合条件的卡密受到影响');
+    } else {
+      notify.success(ids.length > 1 ? `${label}，影响 ${res.affected} 张卡密` : label);
+    }
     if (action === 'delete' && refreshDetailId && detail.value?.id === refreshDetailId) {
       detail.value = null;
     } else if (refreshDetailId && detail.value?.id === refreshDetailId) {
@@ -241,7 +257,7 @@ async function submitBan() {
     ids,
     'ban',
     {
-      ban_hours: banForm.hours > 0 ? banForm.hours : 0,
+      ban_hours: (banForm.hours ?? 0) > 0 ? banForm.hours : 0,
       ban_reason: banForm.reason.trim(),
       ban_freeze: banForm.freeze,
     },
@@ -272,11 +288,13 @@ async function submitAdjust() {
   const mode = adjustMode.value;
   const ids = adjustTargetIds.value;
   const detailId = adjustTargetDetailId.value;
+  const val = adjustVal.value ?? 0;
+  if (val === 0) return notify.error('变动数值不能为 0');
   adjustMode.value = null;
   if (mode === 'time') {
-    await execCardAction(ids, 'add_time', { delta_seconds: Math.round(adjustVal.value * 3600) }, detailId);
+    await execCardAction(ids, 'add_time', { delta_seconds: Math.round(val * 3600) }, detailId);
   } else if (mode === 'points') {
-    await execCardAction(ids, 'add_points', { delta_points: Math.round(adjustVal.value) }, detailId);
+    await execCardAction(ids, 'add_points', { delta_points: Math.round(val) }, detailId);
   }
 }
 
@@ -291,18 +309,26 @@ const drawerOpen = computed({
 const kvForm = reactive({ key: '', value: '', locked: false });
 
 async function openDetail(id: number) {
-  detail.value = await consoleApi.get(`/cards/${id}`);
-  kvForm.key = '';
-  kvForm.value = '';
-  kvForm.locked = false;
+  try {
+    detail.value = await consoleApi.get(`/cards/${id}`);
+    kvForm.key = '';
+    kvForm.value = '';
+    kvForm.locked = false;
+  } catch (e: any) {
+    notify.error(e.message || '加载卡密详情失败');
+  }
 }
 
 async function unbindDevice(hwid?: string) {
   if (!detail.value) return;
-  await consoleApi.post(`/cards/${detail.value.id}/unbind`, hwid ? { hwid } : {});
-  notify.success('设备已解绑');
-  await openDetail(detail.value.id);
-  await load();
+  try {
+    await consoleApi.post(`/cards/${detail.value.id}/unbind`, hwid ? { hwid } : {});
+    notify.success('设备已解绑');
+    await openDetail(detail.value.id);
+    await load();
+  } catch (e: any) {
+    notify.error(e.message);
+  }
 }
 
 async function saveCardKv() {
@@ -318,9 +344,13 @@ async function saveCardKv() {
 
 async function delCardKv(key: string) {
   if (!detail.value) return;
-  await consoleApi.del(`/cards/${detail.value.id}/data/${encodeURIComponent(key)}`);
-  notify.success('键值已删除');
-  await openDetail(detail.value.id);
+  try {
+    await consoleApi.del(`/cards/${detail.value.id}/data/${encodeURIComponent(key)}`);
+    notify.success('键值已删除');
+    await openDetail(detail.value.id);
+  } catch (e: any) {
+    notify.error(e.message);
+  }
 }
 
 async function exportCards(format: 'csv' | 'txt') {
@@ -449,7 +479,7 @@ const columns = computed<DataTableColumns<any>>(() => [
       ];
       return h('div', { style: 'display:inline-flex;align-items:center;gap:10px;white-space:nowrap;' }, [
         h(NButton, { text: true, size: 'small', type: 'primary', onClick: () => openDetail(c.id) }, () => '详情'),
-        authStore.canWrite && c.display_status !== 'banned'
+        authStore.canWrite && c.display_status !== 'banned' && c.frozen_by !== 'app'
           ? h(
               NButton,
               {

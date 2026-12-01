@@ -16,12 +16,34 @@ export function hashPassword(password: string): string {
   return `scrypt$${salt.toString('hex')}$${hash.toString('hex')}`;
 }
 
+export function hashPasswordAsync(password: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const salt = crypto.randomBytes(16);
+    crypto.scrypt(password, salt, 32, (err, hash) => {
+      if (err) reject(err);
+      else resolve(`scrypt$${salt.toString('hex')}$${hash.toString('hex')}`);
+    });
+  });
+}
+
 export function verifyPassword(password: string, stored: string): boolean {
   const [algo, saltHex, hashHex] = stored.split('$');
   if (algo !== 'scrypt' || !saltHex || !hashHex) return false;
   const hash = crypto.scryptSync(password, Buffer.from(saltHex, 'hex'), 32);
   const expected = Buffer.from(hashHex, 'hex');
   return hash.length === expected.length && crypto.timingSafeEqual(hash, expected);
+}
+
+export function verifyPasswordAsync(password: string, stored: string): Promise<boolean> {
+  const [algo, saltHex, hashHex] = stored.split('$');
+  if (algo !== 'scrypt' || !saltHex || !hashHex) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    crypto.scrypt(password, Buffer.from(saltHex, 'hex'), 32, (err, hash) => {
+      if (err) return resolve(false);
+      const expected = Buffer.from(hashHex, 'hex');
+      resolve(hash.length === expected.length && crypto.timingSafeEqual(hash, expected));
+    });
+  });
 }
 
 export const DUMMY_PASS_HASH = hashPassword('mixrauth-dummy-constant-time');
@@ -120,14 +142,16 @@ export interface JwtPayload {
   username: string;
   role?: AdminRole;
   iat: number;
+  iat_ms?: number;
   exp: number;
 }
 
 const JWT_HEADER = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
 
-export function signJwt(claims: Omit<JwtPayload, 'iat' | 'exp'>, ttlSeconds = 7 * 86400): string {
-  const now = Math.floor(Date.now() / 1000);
-  const body = Buffer.from(JSON.stringify({ ...claims, iat: now, exp: now + ttlSeconds })).toString('base64url');
+export function signJwt(claims: Omit<JwtPayload, 'iat' | 'iat_ms' | 'exp'>, ttlSeconds = 7 * 86400): string {
+  const nowMs = Date.now();
+  const now = Math.floor(nowMs / 1000);
+  const body = Buffer.from(JSON.stringify({ ...claims, iat: now, iat_ms: nowMs, exp: now + ttlSeconds })).toString('base64url');
   const data = `${JWT_HEADER}.${body}`;
   const sig = crypto.createHmac('sha256', getJwtSecret()).update(data).digest('base64url');
   return `${data}.${sig}`;

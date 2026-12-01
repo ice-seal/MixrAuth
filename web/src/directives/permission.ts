@@ -4,11 +4,12 @@ import { usePermission } from '@/hooks'
 export function install(app: App) {
   const { hasPermission } = usePermission()
 
-  function updatePermission(el: HTMLElement, permission: Entity.PermissionCode | Entity.PermissionCode[]) {
+  function updatePermission(el: HTMLElement, permission?: Entity.PermissionCode | Entity.PermissionCode[]) {
     if (!permission)
       return
-    if (!hasPermission(permission))
-      el.parentElement?.removeChild(el)
+    if (el.dataset.origDisplay === undefined)
+      el.dataset.origDisplay = el.style.display
+    el.style.display = hasPermission(permission) ? el.dataset.origDisplay : 'none'
   }
 
   const permissionDirective: Directive<HTMLElement, Entity.PermissionCode | Entity.PermissionCode[]> = {

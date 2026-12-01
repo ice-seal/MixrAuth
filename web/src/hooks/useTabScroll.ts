@@ -15,7 +15,10 @@ export function useTabScroll(currentTabPath: Ref<string>) {
 
   const scrollToCurrentTab = () => {
     nextTick(() => {
-      const currentTabElement = document.querySelector(`[data-tab-path="${currentTabPath.value}"]`) as HTMLElement
+      const safeVal = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(currentTabPath.value)
+        : currentTabPath.value.replace(/["\\]/g, '\\$&')
+      const currentTabElement = document.querySelector(`[data-tab-path="${safeVal}"]`) as HTMLElement
       const tabBarScrollWrapper = document.querySelector('.tab-bar-scroller-wrapper .n-scrollbar-container')
       const tabBarScrollContent = document.querySelector('.tab-bar-scroller-content')
 

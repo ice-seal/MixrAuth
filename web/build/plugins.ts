@@ -1,8 +1,6 @@
 import UnoCSS from '@unocss/vite'
 import vue from '@vitejs/plugin-vue'
-import vueJsx from '@vitejs/plugin-vue-jsx'
 import AutoImport from 'unplugin-auto-import/vite'
-import { FileSystemIconLoader } from 'unplugin-icons/loaders'
 import IconsResolver from 'unplugin-icons/resolver'
 import Icons from 'unplugin-icons/vite'
 import { NaiveUiResolver } from 'unplugin-vue-components/resolvers'
@@ -11,7 +9,6 @@ import Components from 'unplugin-vue-components/vite'
 export function createVitePlugins() {
   return [
     vue(),
-    vueJsx(),
     UnoCSS(),
     AutoImport({
       imports: [
@@ -38,7 +35,6 @@ export function createVitePlugins() {
       resolvers: [
         IconsResolver({
           prefix: false,
-          customCollections: ['svg-icons'],
         }),
         NaiveUiResolver(),
       ],
@@ -46,12 +42,6 @@ export function createVitePlugins() {
     Icons({
       defaultStyle: 'display:inline-block',
       compiler: 'vue3',
-      customCollections: {
-        'svg-icons': FileSystemIconLoader(
-          'src/assets/svg-icons',
-          svg => svg.replace(/^<svg /, '<svg fill="currentColor" width="1.2em" height="1.2em"'),
-        ),
-      },
     }),
   ]
 }

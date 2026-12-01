@@ -19,7 +19,7 @@ import { config } from '../../config.js';
 import { addLog, getAgent, getCardType } from '../../core/audit.js';
 import { hashPassword } from '../../crypto/index.js';
 import { ApiError, E } from '../../errors.js';
-import { parseAgentCaps } from '../auth/index.js';
+import { getAgentAncestorIds, parseAgentCaps, resolveEffectiveAgentState } from '../auth/index.js';
 import { generateCards } from '../cards/service.js';
 
 export interface AgentCardTypePerm {
@@ -36,10 +36,11 @@ export function sanitizeAgent(row: AgentRow) {
 }
 
 export function getSubtreeIds(agent: Pick<AgentRow, 'id' | 'path'>): number[] {
+  if (!agent.path) return [agent.id];
   const rows = all<{ id: number }>(
-    "SELECT id FROM agents WHERE status != 'deleted' AND (id = ? OR path LIKE ?)",
+    "SELECT id FROM agents WHERE status != 'deleted' AND (id = ? OR path GLOB ?)",
     agent.id,
-    `${agent.path}%`,
+    `${agent.path}*`,
   );
   return rows.map((r) => r.id);
 }
@@ -101,6 +102,13 @@ function normalizeCaps(caps: string[] | undefined, parentCaps?: Set<AgentCap>): 
 }
 
 function setAgentPermsTx(agentId: number, perms: AgentCardTypePerm[], parentAgent?: AgentRow): void {
+  const seen = new Set<number>();
+  for (const p of perms) {
+    if (seen.has(p.card_type_id)) {
+      throw new ApiError(E.BAD_REQUEST, `存在重复的卡种配置（卡种 #${p.card_type_id}）`);
+    }
+    seen.add(p.card_type_id);
+  }
   const parentPermMap = new Map<number, number>();
   if (parentAgent) {
     for (const p of getAgentCardTypePerms(parentAgent.id)) {
@@ -121,6 +129,93 @@ function setAgentPermsTx(agentId: number, perms: AgentCardTypePerm[], parentAgen
       }
     }
     run('INSERT INTO agent_card_types (agent_id, card_type_id, price) VALUES (?,?,?)', agentId, ct.id, p.price ?? null);
+  }
+}
+
+/** 向上游改价或撤权时，自顶向下级联回收下级已撤卡种并抬高低于上级底价的下级拿货价（防价格倒挂绕过） */
+function cascadeAgentPermsDownTx(agentId: number, agentPath: string): void {
+  if (!agentPath) return;
+  const descendants = all<AgentRow>(
+    "SELECT * FROM agents WHERE status != 'deleted' AND path GLOB ? AND id != ? ORDER BY level ASC, id ASC",
+    `${agentPath}*`,
+    agentId,
+  );
+  if (descendants.length === 0) return;
+
+  const effectiveByAgent = new Map<number, Map<number, number>>();
+  const rootMap = new Map<number, number>();
+  for (const p of getAgentCardTypePerms(agentId)) {
+    if (p.agent_allowed && p.enabled) rootMap.set(p.card_type_id, p.effective_price);
+  }
+  effectiveByAgent.set(agentId, rootMap);
+
+  for (const desc of descendants) {
+    const parentMap = (desc.parent_id ? effectiveByAgent.get(desc.parent_id) : undefined) ?? new Map<number, number>();
+    const descRows = all<{ id: number; card_type_id: number; price: number | null; base_price: number }>(
+      `SELECT act.id, act.card_type_id, act.price, ct.price AS base_price
+       FROM agent_card_types act
+       JOIN card_types ct ON ct.id = act.card_type_id
+       WHERE act.agent_id = ?`,
+      desc.id,
+    );
+    const nextMap = new Map<number, number>();
+    for (const r of descRows) {
+      const parentPrice = parentMap.get(r.card_type_id);
+      if (parentPrice === undefined) {
+        run('DELETE FROM agent_card_types WHERE id = ?', r.id);
+        continue;
+      }
+      const curEff = r.price !== null ? r.price : r.base_price;
+      if (curEff < parentPrice) {
+        run('UPDATE agent_card_types SET price = ? WHERE id = ?', parentPrice, r.id);
+        nextMap.set(r.card_type_id, parentPrice);
+      } else {
+        nextMap.set(r.card_type_id, curEff);
+      }
+    }
+    effectiveByAgent.set(desc.id, nextMap);
+  }
+}
+
+/** 上级能力缩减时，自顶向下级联裁剪所有后代代理不再被允许的能力 */
+function cascadeAgentCapsDownTx(agentId: number, agentPath: string, allowedCaps: Set<AgentCap>): void {
+  if (!agentPath) return;
+  const descendants = all<Pick<AgentRow, 'id' | 'caps'>>(
+    "SELECT id, caps FROM agents WHERE status != 'deleted' AND path GLOB ? AND id != ?",
+    `${agentPath}*`,
+    agentId,
+  );
+  for (const desc of descendants) {
+    const cur = [...parseAgentCaps(desc.caps)];
+    const filtered = cur.filter((c) => allowedCaps.has(c));
+    if (filtered.length !== cur.length) {
+      run('UPDATE agents SET caps = ? WHERE id = ?', JSON.stringify(filtered), desc.id);
+    }
+  }
+}
+
+/** 管理员修改卡种基准价时，确保所有父子代理链依然满足下级有效拿货价 >= 上级有效拿货价 */
+export function cascadeCardTypePriceFloorTx(cardTypeId: number): void {
+  const ct = getCardType(cardTypeId);
+  if (!ct) return;
+  const rows = all<{ id: number; agent_id: number; parent_id: number | null; price: number | null }>(
+    `SELECT act.id, act.agent_id, a.parent_id, act.price
+     FROM agent_card_types act
+     JOIN agents a ON a.id = act.agent_id
+     WHERE act.card_type_id = ? AND a.status != 'deleted'
+     ORDER BY a.level ASC, a.id ASC`,
+    cardTypeId,
+  );
+  const effByAgent = new Map<number, number>();
+  for (const r of rows) {
+    const curEff = r.price !== null ? r.price : ct.price;
+    const parentEff = r.parent_id !== null ? effByAgent.get(r.parent_id) : undefined;
+    if (parentEff !== undefined && curEff < parentEff) {
+      run('UPDATE agent_card_types SET price = ? WHERE id = ?', parentEff, r.id);
+      effByAgent.set(r.agent_id, parentEff);
+    } else {
+      effByAgent.set(r.agent_id, curEff);
+    }
   }
 }
 
@@ -161,7 +256,17 @@ export function createAgent(input: CreateAgentInput, op: Operator, ip?: string, 
 
   const parentCaps = parent ? parseAgentCaps(parent.caps) : undefined;
   const caps = normalizeCaps(input.caps, parentCaps);
+  let targetExpireAt = input.expire_at ?? null;
+  if (parent && parent.expire_at !== null) {
+    if (targetExpireAt === null) {
+      if (byParent) targetExpireAt = parent.expire_at;
+      else throw new ApiError(E.BAD_REQUEST, '上级代理有到期时间限制，下级代理不能设为永久有效');
+    } else if (targetExpireAt > parent.expire_at) {
+      throw new ApiError(E.BAD_REQUEST, '下级代理到期时间不能晚于上级代理到期时间');
+    }
+  }
   const initBalance = Math.max(0, Math.floor(input.balance ?? 0));
+  const passHash = hashPassword(input.password);
   const now = Date.now();
   let newId = 0;
 
@@ -189,14 +294,14 @@ export function createAgent(input: CreateAgentInput, op: Operator, ip?: string, 
       `INSERT INTO agents (username, pass_hash, nickname, status, parent_id, path, level, balance, max_sub_agents, expire_at, note, caps, created_at)
        VALUES (?,?,?,'enabled',?,?,?,?,?,?,?,?,?)`,
       input.username,
-      hashPassword(input.password),
+      passHash,
       input.nickname ?? '',
       parent?.id ?? null,
       '',
       level,
       initBalance,
       byParent ? 0 : Math.max(0, input.max_sub_agents ?? 0),
-      input.expire_at ?? null,
+      targetExpireAt,
       input.note ?? '',
       JSON.stringify(caps),
       now,
@@ -236,8 +341,8 @@ export function listAgents(opts: { parentId?: number; subtreeOf?: AgentRow; q?: 
   const params: (string | number)[] = [];
   if (opts.subtreeOf) {
     if (opts.subtreeOf.path) {
-      where.push('a.path LIKE ? AND a.id != ?');
-      params.push(`${opts.subtreeOf.path}%`, opts.subtreeOf.id);
+      where.push('a.path GLOB ? AND a.id != ?');
+      params.push(`${opts.subtreeOf.path}*`, opts.subtreeOf.id);
     } else {
       where.push('a.parent_id = ?');
       params.push(opts.subtreeOf.id);
@@ -264,6 +369,43 @@ export function listAgents(opts: { parentId?: number; subtreeOf?: AgentRow; q?: 
     opts.pageSize,
     (opts.page - 1) * opts.pageSize,
   );
+  if (rows.length === 0) return { total, items: [] };
+
+  // 批量聚合当前页代理的卡密数、直属下级数与授权卡种，消除 3×N 查询
+  const ids = rows.map((r) => r.id);
+  const ph = ids.map(() => '?').join(',');
+  const cardCounts = new Map<number, number>(
+    all<{ owner_agent_id: number; c: number }>(
+      `SELECT owner_agent_id, COUNT(*) AS c FROM cards WHERE owner_agent_id IN (${ph}) GROUP BY owner_agent_id`,
+      ...ids,
+    ).map((r) => [r.owner_agent_id, Number(r.c)]),
+  );
+  const subCounts = new Map<number, number>(
+    all<{ parent_id: number; c: number }>(
+      `SELECT parent_id, COUNT(*) AS c FROM agents WHERE parent_id IN (${ph}) AND status != 'deleted' GROUP BY parent_id`,
+      ...ids,
+    ).map((r) => [r.parent_id, Number(r.c)]),
+  );
+  const permsByAgent = new Map<number, ReturnType<typeof getAgentCardTypePerms>>();
+  const permRows = all<ReturnType<typeof getAgentCardTypePerms>[number] & { agent_id: number }>(
+    `SELECT act.agent_id, act.card_type_id, act.price, ct.app_id, a.name AS app_name, ct.name,
+            ct.duration_seconds, ct.price AS base_price,
+            COALESCE(act.price, ct.price) AS effective_price,
+            ct.points, ct.max_devices, ct.agent_allowed, ct.enabled
+     FROM agent_card_types act
+     JOIN card_types ct ON ct.id = act.card_type_id
+     JOIN apps a ON a.app_id = ct.app_id
+     WHERE act.agent_id IN (${ph})
+     ORDER BY ct.app_id, ct.sort, ct.id`,
+    ...ids,
+  );
+  for (const pr of permRows) {
+    const { agent_id, ...rest } = pr;
+    const list = permsByAgent.get(agent_id);
+    if (list) list.push(rest);
+    else permsByAgent.set(agent_id, [rest]);
+  }
+
   return {
     total,
     items: rows.map((r) => {
@@ -271,9 +413,9 @@ export function listAgents(opts: { parentId?: number; subtreeOf?: AgentRow; q?: 
       return {
         ...sanitizeAgent(ag),
         parent_username,
-        card_count: count('SELECT COUNT(*) AS c FROM cards WHERE owner_agent_id = ?', ag.id),
-        sub_agent_count: getDirectChildrenCount(ag.id),
-        perms: getAgentCardTypePerms(ag.id),
+        card_count: cardCounts.get(ag.id) ?? 0,
+        sub_agent_count: subCounts.get(ag.id) ?? 0,
+        perms: permsByAgent.get(ag.id) ?? [],
       };
     }),
   };
@@ -302,39 +444,66 @@ export function updateAgent(
   }
   const parent = ag.parent_id ? getAgent(ag.parent_id) : undefined;
   const parentCaps = parent ? parseAgentCaps(parent.caps) : undefined;
-  const nextCaps = patch.caps !== undefined ? JSON.stringify(normalizeCaps(patch.caps, parentCaps)) : ag.caps;
+  const nextCapsArr = patch.caps !== undefined ? normalizeCaps(patch.caps, parentCaps) : [...parseAgentCaps(ag.caps)];
+  const nextCaps = patch.caps !== undefined ? JSON.stringify(nextCapsArr) : ag.caps;
+
+  const nextStatus = patch.status ?? ag.status;
+  let nextFrozenOp = ag.frozen_op;
+  if (patch.status === 'frozen' && ag.status !== 'frozen') {
+    nextFrozenOp = byParent ? `agent:${byParent.id}` : `admin:${op.name ?? ''}`;
+  } else if (patch.status === 'enabled' && ag.status === 'frozen') {
+    if (byParent && ag.frozen_op && !ag.frozen_op.startsWith('agent:')) {
+      throw new ApiError(403, '该下级代理已被管理员冻结，无权自行解冻', undefined, 403);
+    }
+    nextFrozenOp = null;
+  }
+
+  const nextExpireAt = patch.expire_at === undefined ? ag.expire_at : patch.expire_at;
+  if (parent && parent.expire_at !== null) {
+    if (nextExpireAt === null || nextExpireAt > parent.expire_at) {
+      throw new ApiError(E.BAD_REQUEST, '下级代理到期时间不能晚于上级代理到期时间');
+    }
+  }
+
+  const nextPassHash = patch.password ? hashPassword(patch.password) : null;
   const now = Date.now();
 
   transaction(() => {
     run(
       `UPDATE agents SET
-        nickname = ?, status = ?, max_sub_agents = ?, expire_at = ?, note = ?, caps = ?
-        ${patch.password ? ', pass_hash = ?, pass_changed_at = ?' : ''}
+        nickname = ?, status = ?, frozen_op = ?, max_sub_agents = ?, expire_at = ?, note = ?, caps = ?
+        ${nextPassHash ? ', pass_hash = ?, pass_changed_at = ?' : ''}
        WHERE id = ?`,
-      ...(patch.password
+      ...(nextPassHash
         ? [
             patch.nickname ?? ag.nickname,
-            patch.status ?? ag.status,
+            nextStatus,
+            nextFrozenOp,
             byParent ? ag.max_sub_agents : (patch.max_sub_agents ?? ag.max_sub_agents),
-            patch.expire_at === undefined ? ag.expire_at : patch.expire_at,
+            nextExpireAt,
             patch.note ?? ag.note,
             nextCaps,
-            hashPassword(patch.password),
+            nextPassHash,
             now,
             id,
           ]
         : [
             patch.nickname ?? ag.nickname,
-            patch.status ?? ag.status,
+            nextStatus,
+            nextFrozenOp,
             byParent ? ag.max_sub_agents : (patch.max_sub_agents ?? ag.max_sub_agents),
-            patch.expire_at === undefined ? ag.expire_at : patch.expire_at,
+            nextExpireAt,
             patch.note ?? ag.note,
             nextCaps,
             id,
           ]),
     );
+    if (patch.caps !== undefined) {
+      cascadeAgentCapsDownTx(id, ag.path, new Set(nextCapsArr));
+    }
     if (patch.perms !== undefined) {
       setAgentPermsTx(id, patch.perms, parent);
+      cascadeAgentPermsDownTx(id, ag.path);
     }
     addLog('agent_update', { ip, targetAgentId: id, detail: { status: patch.status, hasPass: !!patch.password }, operator: op });
   });
@@ -436,8 +605,23 @@ export function agentMakeCards(
   if (!ct || !ct.enabled || !ct.agent_allowed) {
     throw new ApiError(E.BAD_REQUEST, '该卡种不可用或未对代理开放');
   }
+  const state = resolveEffectiveAgentState(agent);
+  if (!state.ok) throw new ApiError(state.code, state.message, undefined, state.httpStatus);
+
   const unitPrice = getEffectivePrice(agent.id, ct.id);
   if (unitPrice === null) throw new ApiError(403, '您未被授权制作此卡种', undefined, 403);
+
+  // 校验整条祖先链依然拥有该卡种授权且不低于祖先拿货价（防价格倒挂与撤权绕过）
+  for (const ancId of getAgentAncestorIds(agent)) {
+    const ancPrice = getEffectivePrice(ancId, ct.id);
+    if (ancPrice === null) {
+      throw new ApiError(403, '上级代理已失去该卡种授权，暂时无法制卡', undefined, 403);
+    }
+    if (unitPrice < ancPrice) {
+      throw new ApiError(403, '当前卡种单价低于上级拿货价，请联系上级重新配置单价', undefined, 403);
+    }
+  }
+
   const totalCost = unitPrice * input.count;
 
   return transaction(() => {

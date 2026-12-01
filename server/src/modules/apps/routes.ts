@@ -7,7 +7,7 @@ import { config } from '../../config.js';
 import { one, run } from '../../db/index.js';
 import type { CloudFunctionRow } from '../../db/types.js';
 import { addLog, getApp, getVars } from '../../core/audit.js';
-import { verifyPassword } from '../../crypto/index.js';
+import { verifyPasswordAsync } from '../../crypto/index.js';
 import { ApiError, E } from '../../errors.js';
 import { requireConsole } from '../auth/index.js';
 import { idParam, isSafeHttpUrl, nullableTs, ok, opOf, parseOr400 } from '../shared.js';
@@ -124,14 +124,20 @@ const functionTestSchema = z.object({
 const resourceUploadSchema = z.object({
   name: z.string().trim().regex(/^[a-zA-Z0-9_.-]{1,64}$/, '资源名仅允许字母、数字及 _ . -'),
   filename: z.string().trim().min(1).max(128).optional(),
-  content_type: z.string().trim().max(128).optional(),
+  content_type: z
+    .string()
+    .trim()
+    .regex(/^[\x20-\x7E]{1,128}$/, '无效的 Content-Type')
+    .optional(),
   data_base64: z.string().min(1, '文件内容不能为空'),
   remark: z.string().max(200).optional(),
   enabled: z.boolean().optional(),
+  trial_visible: z.boolean().optional(),
 });
 
 const resourceMetaSchema = z.object({
   enabled: z.boolean().optional(),
+  trial_visible: z.boolean().optional(),
   remark: z.string().max(200).optional(),
   filename: z.string().trim().min(1).max(128).optional(),
 });
@@ -192,7 +198,9 @@ export function registerAppRoutes(app: FastifyInstance): void {
   app.post('/console/api/apps/:appId/sign-key/reset', { preHandler: requireConsole('apps:delete') }, async (req, reply) => {
     const { appId } = req.params as { appId: string };
     const { password } = parseOr400(confirmPasswordSchema, req.body);
-    if (!verifyPassword(password, req.principal!.admin!.pass_hash)) throw new ApiError(E.BAD_REQUEST, '密码验证失败');
+    if (!(await verifyPasswordAsync(password, req.principal!.admin!.pass_hash))) {
+      throw new ApiError(E.BAD_REQUEST, '密码验证失败');
+    }
     return ok(reply, resetSignKey(appId, opOf(req), req.ip));
   });
 
@@ -369,6 +377,7 @@ export function registerAppRoutes(app: FastifyInstance): void {
         data: buf,
         remark: body.remark,
         enabled: body.enabled,
+        trialVisible: body.trial_visible,
       });
       addLog('resource_upload', { appId, ip: req.ip, detail: { name: row.name, size: row.size, md5: row.md5 }, operator: opOf(req) });
       return ok(reply, row);

@@ -44,6 +44,9 @@ async function load() {
     total.value = r.total
     items.value = r.items
   }
+  catch (e: any) {
+    window.$message?.error(e.message || '加载余额流水失败')
+  }
   finally {
     loading.value = false
   }
@@ -73,9 +76,9 @@ const columns = computed<DataTableColumns<any>>(() => [
     ? [
         {
           title: '代理账号',
-          key: 'agent_username',
+          key: 'username',
           width: 130,
-          render: (l: any) => h('span', { class: 'mono', style: 'font-size:12.5px;' }, l.agent_username || `#${l.agent_id}`),
+          render: (l: any) => h('span', { class: 'mono', style: 'font-size:12.5px;' }, l.username || `#${l.agent_id}`),
         },
       ]
     : []),

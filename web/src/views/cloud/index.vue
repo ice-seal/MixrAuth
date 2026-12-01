@@ -39,8 +39,15 @@ const varModal = ref(false);
 const varForm = reactive({ key: '', value: '', remark: '', trial_visible: false });
 
 async function loadVars() {
-  if (!store.activeAppId) return;
-  vars.value = await consoleApi.get(`/apps/${encodeURIComponent(store.activeAppId)}/variables`);
+  if (!store.activeAppId) {
+    vars.value = [];
+    return;
+  }
+  try {
+    vars.value = await consoleApi.get(`/apps/${encodeURIComponent(store.activeAppId)}/variables`);
+  } catch (e: any) {
+    notify.error(e.message || '加载远程变量失败');
+  }
 }
 
 function openVar(v?: any) {
@@ -54,6 +61,7 @@ function openVar(v?: any) {
 }
 
 async function saveVar() {
+  if (!store.activeAppId) return notify.error('请先选择应用');
   if (!varForm.key.trim()) return notify.error('请填写变量键名');
   try {
     await consoleApi.post(`/apps/${encodeURIComponent(store.activeAppId)}/variables`, varForm);
@@ -66,9 +74,14 @@ async function saveVar() {
 }
 
 async function delVar(key: string) {
-  await consoleApi.del(`/apps/${encodeURIComponent(store.activeAppId)}/variables/${encodeURIComponent(key)}`);
-  notify.success('变量已删除');
-  await loadVars();
+  if (!store.activeAppId) return;
+  try {
+    await consoleApi.del(`/apps/${encodeURIComponent(store.activeAppId)}/variables/${encodeURIComponent(key)}`);
+    notify.success('变量已删除');
+    await loadVars();
+  } catch (e: any) {
+    notify.error(e.message);
+  }
 }
 
 // 2. 云函数
@@ -77,8 +90,15 @@ const fnModal = ref(false);
 const fnEditing = ref<CloudFunctionRecord | null>(null);
 
 async function loadFuncs() {
-  if (!store.activeAppId) return;
-  funcs.value = await consoleApi.get(`/apps/${encodeURIComponent(store.activeAppId)}/functions`);
+  if (!store.activeAppId) {
+    funcs.value = [];
+    return;
+  }
+  try {
+    funcs.value = await consoleApi.get(`/apps/${encodeURIComponent(store.activeAppId)}/functions`);
+  } catch (e: any) {
+    notify.error(e.message || '加载云函数失败');
+  }
 }
 
 function openFn(f?: any) {
@@ -88,27 +108,45 @@ function openFn(f?: any) {
 
 async function delFn(f: any) {
   if (!(await confirmAction({ title: `删除云函数「${f.name}」`, message: '客户端将无法再调用此函数。', danger: true }))) return;
-  await consoleApi.del(`/functions/${f.id}`);
-  notify.success('云函数已删除');
-  await loadFuncs();
+  try {
+    await consoleApi.del(`/functions/${f.id}`);
+    notify.success('云函数已删除');
+    await loadFuncs();
+  } catch (e: any) {
+    notify.error(e.message);
+  }
 }
 
 // 3. 资源文件
 const resources = ref<any[]>([]);
 const resModal = ref(false);
-const resForm = reactive({ name: '', filename: '', content_type: '', data_base64: '', remark: '', enabled: true });
+const resFileInput = ref<HTMLInputElement | null>(null);
+const resForm = reactive({ name: '', filename: '', content_type: '', data_base64: '', remark: '', enabled: true, trial_visible: false });
 const resUploading = ref(false);
 
 async function loadResources() {
-  if (!store.activeAppId) return;
-  resources.value = await consoleApi.get(`/apps/${encodeURIComponent(store.activeAppId)}/resources`);
+  if (!store.activeAppId) {
+    resources.value = [];
+    return;
+  }
+  try {
+    resources.value = await consoleApi.get(`/apps/${encodeURIComponent(store.activeAppId)}/resources`);
+  } catch (e: any) {
+    notify.error(e.message || '加载资源文件失败');
+  }
+}
+
+function openResModal() {
+  Object.assign(resForm, { name: '', filename: '', content_type: '', data_base64: '', remark: '', enabled: true, trial_visible: false });
+  if (resFileInput.value) resFileInput.value.value = '';
+  resModal.value = true;
 }
 
 function onPickFile(e: Event) {
   const file = (e.target as HTMLInputElement).files?.[0];
   if (!file) return;
   resForm.filename = file.name;
-  if (!resForm.name) resForm.name = file.name.replace(/[^a-zA-Z0-9_.-]/g, '_');
+  if (!resForm.name) resForm.name = file.name.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 64);
   resForm.content_type = file.type || 'application/octet-stream';
   const reader = new FileReader();
   reader.onload = () => {
@@ -119,13 +157,15 @@ function onPickFile(e: Event) {
 }
 
 async function uploadResource() {
+  if (!store.activeAppId) return notify.error('请先选择应用');
   if (!resForm.name.trim() || !resForm.data_base64) return notify.error('请选择文件并填写资源名');
   resUploading.value = true;
   try {
     await consoleApi.post(`/apps/${encodeURIComponent(store.activeAppId)}/resources`, resForm);
     notify.success('资源文件已上传');
     resModal.value = false;
-    Object.assign(resForm, { name: '', filename: '', content_type: '', data_base64: '', remark: '', enabled: true });
+    Object.assign(resForm, { name: '', filename: '', content_type: '', data_base64: '', remark: '', enabled: true, trial_visible: false });
+    if (resFileInput.value) resFileInput.value.value = '';
     await loadResources();
   } catch (e: any) {
     notify.error(e.message);
@@ -135,14 +175,31 @@ async function uploadResource() {
 }
 
 async function toggleResource(r: any) {
-  await consoleApi.put(`/resources/${r.id}`, { enabled: !r.enabled });
-  await loadResources();
+  try {
+    await consoleApi.put(`/resources/${r.id}`, { enabled: !r.enabled });
+    await loadResources();
+  } catch (e: any) {
+    notify.error(e.message);
+  }
+}
+
+async function toggleResourceTrial(r: any) {
+  try {
+    await consoleApi.put(`/resources/${r.id}`, { trial_visible: !r.trial_visible });
+    await loadResources();
+  } catch (e: any) {
+    notify.error(e.message);
+  }
 }
 
 async function delResource(r: any) {
-  await consoleApi.del(`/resources/${r.id}`);
-  notify.success('资源已删除');
-  await loadResources();
+  try {
+    await consoleApi.del(`/resources/${r.id}`);
+    notify.success('资源已删除');
+    await loadResources();
+  } catch (e: any) {
+    notify.error(e.message);
+  }
 }
 
 // 4. 客户端公告
@@ -151,8 +208,15 @@ const annModal = ref(false);
 const annForm = reactive({ id: 0, title: '', content: '', type: 'info' as 'info' | 'warning' | 'popup', enabled: true, sort: 0 });
 
 async function loadAnnouncements() {
-  if (!store.activeAppId) return;
-  announcements.value = await consoleApi.get(`/apps/${encodeURIComponent(store.activeAppId)}/announcements`);
+  if (!store.activeAppId) {
+    announcements.value = [];
+    return;
+  }
+  try {
+    announcements.value = await consoleApi.get(`/apps/${encodeURIComponent(store.activeAppId)}/announcements`);
+  } catch (e: any) {
+    notify.error(e.message || '加载客户端公告失败');
+  }
 }
 
 function openAnn(a?: any) {
@@ -166,12 +230,14 @@ function openAnn(a?: any) {
 }
 
 async function saveAnn() {
+  if (!store.activeAppId) return notify.error('请先选择应用');
   if (!annForm.title.trim()) return notify.error('请填写公告标题');
+  const payload = { ...annForm, sort: Math.floor(annForm.sort ?? 0) };
   try {
     if (annForm.id) {
-      await consoleApi.put(`/apps/${encodeURIComponent(store.activeAppId)}/announcements/${annForm.id}`, annForm);
+      await consoleApi.put(`/apps/${encodeURIComponent(store.activeAppId)}/announcements/${annForm.id}`, payload);
     } else {
-      await consoleApi.post(`/apps/${encodeURIComponent(store.activeAppId)}/announcements`, annForm);
+      await consoleApi.post(`/apps/${encodeURIComponent(store.activeAppId)}/announcements`, payload);
     }
     notify.success('公告已保存');
     annModal.value = false;
@@ -182,9 +248,13 @@ async function saveAnn() {
 }
 
 async function delAnn(id: number) {
-  await consoleApi.del(`/announcements/${id}`);
-  notify.success('公告已删除');
-  await loadAnnouncements();
+  try {
+    await consoleApi.del(`/announcements/${id}`);
+    notify.success('公告已删除');
+    await loadAnnouncements();
+  } catch (e: any) {
+    notify.error(e.message);
+  }
 }
 
 async function loadAll() {
@@ -325,6 +395,12 @@ const resColumns = computed<DataTableColumns<any>>(() => [
       ]),
   },
   {
+    title: '试用下载',
+    key: 'trial_visible',
+    width: 100,
+    render: (r) => h(NTag, { size: 'small', bordered: false, type: r.trial_visible ? 'info' : 'default' }, () => (r.trial_visible ? '试用可下' : '仅正式卡')),
+  },
+  {
     title: '状态',
     key: 'enabled',
     width: 96,
@@ -333,12 +409,13 @@ const resColumns = computed<DataTableColumns<any>>(() => [
   {
     title: '操作',
     key: 'actions',
-    width: 112,
+    width: 176,
     fixed: 'right',
     render: (r) =>
       authStore.canWrite
-        ? h('div', { style: 'display:inline-flex;gap:12px;white-space:nowrap;' }, [
+        ? h('div', { style: 'display:inline-flex;gap:10px;white-space:nowrap;' }, [
             h(NButton, { text: true, size: 'small', type: 'primary', onClick: () => toggleResource(r) }, () => (r.enabled ? '停用' : '启用')),
+            h(NButton, { text: true, size: 'small', onClick: () => toggleResourceTrial(r) }, () => (r.trial_visible ? '仅正式卡' : '放行试用')),
             h(
               NPopconfirm,
               { onPositiveClick: () => delResource(r) },
@@ -387,7 +464,7 @@ const annTypeOptions = [
         </NTooltip>
         <NTooltip v-else-if="tab === 'resources'" :disabled="authStore.canWrite">
           <template #trigger>
-            <NButton type="primary" :disabled="!authStore.canWrite" @click="resModal = true">
+            <NButton type="primary" :disabled="!authStore.canWrite" @click="openResModal">
               <template #icon><NIcon :size="15"><Upload /></NIcon></template>
               上传资源
             </NButton>
@@ -497,14 +574,21 @@ const annTypeOptions = [
     <NModal v-model:show="resModal" preset="card" title="上传资源文件" style="width: 520px;">
       <NForm label-placement="top">
         <NFormItem label="选择本地文件">
-          <input type="file" style="font-size: 13px;" @change="onPickFile" />
+          <input ref="resFileInput" type="file" style="font-size: 13px;" @change="onPickFile" />
         </NFormItem>
         <NFormItem label="资源标识（SDK 按此名下载）">
-          <NInput v-model:value="resForm.name" placeholder="如 plugin.dll" class="mono" />
+          <NInput v-model:value="resForm.name" :maxlength="64" placeholder="如 plugin.dll" class="mono" />
         </NFormItem>
-        <NFormItem label="备注" :show-feedback="false">
+        <NFormItem label="备注">
           <NInput v-model:value="resForm.remark" placeholder="可选" />
         </NFormItem>
+        <div class="soft-panel flex-between">
+          <div>
+            <div style="font-size: 13px; font-weight: 500;">允许免费试用会话下载</div>
+            <div class="muted" style="font-size: 12px;">付费核心资源建议保持关闭（默认仅正式卡可下）</div>
+          </div>
+          <NSwitch v-model:value="resForm.trial_visible" />
+        </div>
       </NForm>
       <template #footer>
         <div class="flex-row" style="justify-content: flex-end;">

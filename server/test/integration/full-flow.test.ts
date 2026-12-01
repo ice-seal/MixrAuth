@@ -9,7 +9,7 @@ const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mixrauth-e2e-'));
 process.env.DATA_DIR = tmpDir;
 process.env.LOG_LEVEL = 'silent';
 
-const { db } = await import('../../src/db/index.js');
+const { db, transaction } = await import('../../src/db/index.js');
 const { migrate } = await import('../../src/db/schema.js');
 const { buildApp } = await import('../../src/app.js');
 const { md5Hex, verifyResponse } = await import('../../src/crypto/index.js');
@@ -828,5 +828,201 @@ describe('MixrAuth 全链路集成测试', () => {
       payload: { username: 'agent3_denied', password: 'AgentPassword3' },
     });
     assert.equal(ag2MkSub.statusCode, 403);
+  });
+
+  it('11. 审计回归：事务容错(C1)、价格与撤权级联(C2)、试用资源隔离与单次令牌(H3)、代理越界(H4/H5/H6)与重放防护(M5)', async () => {
+    // C1: 嵌套事务抛错回滚后，外层及后续新事务必须仍可正常写入
+    assert.throws(() => {
+      transaction(() => {
+        transaction(() => {
+          throw new Error('inner boom');
+        });
+      });
+    }, /inner boom/);
+    const afterTx = transaction(() => {
+      db.prepare("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('_tx_probe', 'ok', ?)").run(Date.now());
+      return db.prepare("SELECT value FROM settings WHERE key = '_tx_probe'").get() as { value: string };
+    });
+    assert.equal(afterTx.value, 'ok');
+
+    // 获取 agent1 与 agent2 信息及月卡 ID
+    const agList = await app.inject({
+      method: 'GET',
+      url: '/console/api/agents',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    const ag1 = agList.json().data.items.find((a: any) => a.username === 'agent1');
+    const ag2 = agList.json().data.items.find((a: any) => a.username === 'agent2');
+    assert.ok(ag1 && ag2);
+    const cts = (
+      await app.inject({
+        method: 'GET',
+        url: '/console/api/apps/demo/card-types',
+        headers: { authorization: `Bearer ${adminToken}` },
+      })
+    ).json().data;
+    const monthCt = cts.find((c: any) => c.name === '月卡');
+
+    // H4: 管理员封禁 agent2 名下卡密后，上级 agent1（虽有 ban 权限）不能越权解封管理员封禁的卡密
+    const ag2Cards = (
+      await app.inject({
+        method: 'GET',
+        url: `/console/api/cards?owner_agent_id=${ag2.id}`,
+        headers: { authorization: `Bearer ${adminToken}` },
+      })
+    ).json().data.items;
+    assert.ok(ag2Cards.length >= 1);
+    const targetCardId = ag2Cards[0].id as number;
+
+    const adminBan = await app.inject({
+      method: 'POST',
+      url: '/console/api/cards/batch',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { ids: [targetCardId, targetCardId], action: 'ban', ban_reason: 'admin_policy' },
+    });
+    assert.equal(adminBan.statusCode, 200);
+    assert.equal(adminBan.json().data.affected, 1); // H4: ids 自动去重
+
+    const ag1Login = await app.inject({
+      method: 'POST',
+      url: '/console/api/auth/login',
+      payload: { username: 'agent1', password: 'AgentPassword1' },
+    });
+    const ag1Token = ag1Login.json().data.token;
+
+    // agent1 没有 freeze 权限，尝试 ban_freeze: true 必须被 403 拒绝
+    const ag1BanFreeze = await app.inject({
+      method: 'POST',
+      url: '/console/api/cards/batch',
+      headers: { authorization: `Bearer ${ag1Token}` },
+      payload: { ids: [targetCardId], action: 'ban', ban_hours: 1, ban_freeze: true },
+    });
+    assert.equal(ag1BanFreeze.statusCode, 403);
+
+    // agent1 尝试解封管理员封禁的卡密 -> affected = 0
+    const ag1UnbanAdmin = await app.inject({
+      method: 'POST',
+      url: '/console/api/cards/batch',
+      headers: { authorization: `Bearer ${ag1Token}` },
+      payload: { ids: [targetCardId], action: 'unban' },
+    });
+    assert.equal(ag1UnbanAdmin.statusCode, 200);
+    assert.equal(ag1UnbanAdmin.json().data.affected, 0);
+
+    // C2: 管理员将 agent1 月卡拿货价从 3000 涨到 4500 -> 下级 agent2 自动从 3500 级联抬高至 4500
+    const raiseRes = await app.inject({
+      method: 'PUT',
+      url: `/console/api/agents/${ag1.id}`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { perms: [{ card_type_id: monthCt.id, price: 4500 }] },
+    });
+    assert.equal(raiseRes.statusCode, 200, raiseRes.body);
+    const agAfterRaise = (
+      await app.inject({ method: 'GET', url: '/console/api/agents', headers: { authorization: `Bearer ${adminToken}` } })
+    ).json().data.items.find((a: any) => a.id === ag2.id);
+    assert.equal(agAfterRaise.perms.find((p: any) => p.card_type_id === monthCt.id).effective_price, 4500);
+
+    // C2: 管理员撤销 agent1 的月卡授权 -> 下级 agent2 同步失去授权，制卡返回 403
+    const revokeRes = await app.inject({
+      method: 'PUT',
+      url: `/console/api/agents/${ag1.id}`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { perms: [] },
+    });
+    assert.equal(revokeRes.statusCode, 200);
+    const ag2Login = await app.inject({
+      method: 'POST',
+      url: '/console/api/auth/login',
+      payload: { username: 'agent2', password: 'AgentPassword2' },
+    });
+    const ag2Token = ag2Login.json().data.token;
+    const makeDenied = await app.inject({
+      method: 'POST',
+      url: '/console/api/cards/make',
+      headers: { authorization: `Bearer ${ag2Token}` },
+      payload: { card_type_id: monthCt.id, count: 1 },
+    });
+    assert.equal(makeDenied.statusCode, 403);
+
+    // H4: 管理员冻结上级 agent1 -> 下级 agent2 请求立刻被 403 拦截
+    const freezeAg1 = await app.inject({
+      method: 'PUT',
+      url: `/console/api/agents/${ag1.id}`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { status: 'frozen' },
+    });
+    assert.equal(freezeAg1.statusCode, 200);
+    const ag2Blocked = await app.inject({
+      method: 'GET',
+      url: '/console/api/dashboard',
+      headers: { authorization: `Bearer ${ag2Token}` },
+    });
+    assert.equal(ag2Blocked.statusCode, 403);
+
+    // H5: importCards 拒绝跨应用 card_type_id
+    const app2 = await app.inject({
+      method: 'POST',
+      url: '/console/api/apps',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { app_id: 'app2', name: 'Second App' },
+    });
+    assert.equal(app2.statusCode, 200);
+    const crossImport = await app.inject({
+      method: 'POST',
+      url: '/console/api/cards/import',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { app_id: 'app2', card_type_id: monthCt.id, keys: ['CROSS-APP-CARD-0001'] },
+    });
+    assert.equal(crossImport.statusCode, 400);
+
+    // H3: 试用会话不能列出/下载付费资源，且正式下载令牌单次消费；HWID 加黑后立即踢出并拒绝 /vars
+    const trialRes = await v2Call('/api/v1/trial', 'demo', demoPub, { hwid: 'HWID-TRIAL-SEC-1', version: '1.0.0' });
+    assert.equal(trialRes.code, E.OK);
+    const trialTok = trialRes.data.token as string;
+    const trialList = await v2Call('/api/v1/resources', 'demo', demoPub, {}, trialTok);
+    assert.equal(trialList.data.resources.length, 0);
+    const trialDlTok = await v2Call('/api/v1/resource-token', 'demo', demoPub, { name: 'sample.bin' }, trialTok);
+    assert.equal(trialDlTok.code, E.RESOURCE_NOT_FOUND);
+
+    // 正式卡登录申请单次下载令牌：第 1 次 200（含 X-Content-SHA256），第 2 次 404
+    const paidLogin = await v2Call('/api/v1/login', 'demo', demoPub, { card_key: demoCard, hwid: 'HWID-PAID-SEC-1', version: '1.0.0' });
+    assert.equal(paidLogin.code, E.OK);
+    const paidTok = paidLogin.data.token as string;
+    const rt = await v2Call('/api/v1/resource-token', 'demo', demoPub, { name: 'sample.bin' }, paidTok);
+    assert.equal(rt.code, E.OK);
+    assert.equal(rt.data.sha256.length, 64);
+    const dl1 = await app.inject({ method: 'GET', url: rt.data.url });
+    assert.equal(dl1.statusCode, 200);
+    assert.equal(dl1.headers['x-content-sha256'], rt.data.sha256);
+    const dl2 = await app.inject({ method: 'GET', url: rt.data.url });
+    assert.equal(dl2.statusCode, 404);
+
+    // M5: 写接口重复 X-Nonce 拦截
+    const fixedNonce = 'REPLAY_TEST_NONCE_12345';
+    const r1 = await app.inject({
+      method: 'POST',
+      url: '/api/v1/consume-points',
+      headers: { 'x-app-id': 'demo', 'x-nonce': fixedNonce, authorization: `Bearer ${paidTok}` },
+      payload: { amount: 1, reason: 'once' },
+    });
+    assert.equal(JSON.parse(r1.body).code, E.OK);
+    const r2 = await app.inject({
+      method: 'POST',
+      url: '/api/v1/consume-points',
+      headers: { 'x-app-id': 'demo', 'x-nonce': fixedNonce, authorization: `Bearer ${paidTok}` },
+      payload: { amount: 1, reason: 'replay' },
+    });
+    assert.equal(JSON.parse(r2.body).code, E.BAD_REQUEST);
+
+    // H3: 将试用设备 HWID 加入黑名单 -> 会话立即失效
+    const blAdd = await app.inject({
+      method: 'POST',
+      url: '/console/api/blacklist',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { app_id: 'demo', list: 'black', type: 'hwid', value: 'HWID-TRIAL-SEC-1' },
+    });
+    assert.equal(blAdd.statusCode, 200);
+    const varsAfterBl = await v2Call('/api/v1/vars', 'demo', demoPub, {}, trialTok);
+    assert.equal(varsAfterBl.code, E.BLACKLISTED);
   });
 });

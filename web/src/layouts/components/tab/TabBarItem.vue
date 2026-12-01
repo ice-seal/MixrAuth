@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import type { RouteLocationNormalized } from 'vue-router'
+import type { TabRecord } from '@/store/tab'
 
 const { route, value, closable = false } = defineProps<{
-  route: RouteLocationNormalized
+  route: TabRecord
   value: string
   closable?: boolean
 }>()
@@ -24,7 +24,7 @@ const emit = defineEmits<{
   >
     <div class="flex-center gap-2 text-nowrap">
       <nova-icon :icon="route.meta.icon" />
-      <span>{{ $t(`route.${String(route.name)}`, route.meta.title) }}</span>
+      <span>{{ $t(`route.${String(route.name)}`, route.meta.title ?? '') }}</span>
       <button
         v-if="closable"
         type="button"

@@ -88,17 +88,27 @@ const logPage = ref(1);
 const logQuery = ref('');
 
 async function loadRisk() {
-  if (!store.activeAppId) return;
-  const [hList, r] = await Promise.all([
-    consoleApi.get<any[]>(`/apps/${encodeURIComponent(store.activeAppId)}/hashes`),
-    consoleApi.get<{ total: number; items: any[] }>(`/risk-events?app_id=${encodeURIComponent(store.activeAppId)}&pageSize=30`),
-  ]);
-  hashes.value = hList;
-  risks.value = r.items;
-  riskTotal.value = r.total;
+  if (!store.activeAppId) {
+    hashes.value = [];
+    risks.value = [];
+    riskTotal.value = 0;
+    return;
+  }
+  try {
+    const [hList, r] = await Promise.all([
+      consoleApi.get<any[]>(`/apps/${encodeURIComponent(store.activeAppId)}/hashes`),
+      consoleApi.get<{ total: number; items: any[] }>(`/risk-events?app_id=${encodeURIComponent(store.activeAppId)}&pageSize=30`),
+    ]);
+    hashes.value = hList;
+    risks.value = r.items;
+    riskTotal.value = r.total;
+  } catch (e: any) {
+    notify.error(e.message || '加载风控数据失败');
+  }
 }
 
 async function addHash() {
+  if (!store.activeAppId) return notify.error('请先选择应用');
   if (!hashForm.sha256.trim()) return notify.error('请粘贴 64 位 SHA-256 指纹');
   try {
     await consoleApi.post(`/apps/${encodeURIComponent(store.activeAppId)}/hashes`, hashForm);
@@ -111,34 +121,55 @@ async function addHash() {
 }
 
 async function delHash(id: number) {
-  await consoleApi.del(`/hashes/${id}`);
-  notify.success('指纹已移除');
-  await loadRisk();
+  try {
+    await consoleApi.del(`/hashes/${id}`);
+    notify.success('指纹已移除');
+    await loadRisk();
+  } catch (e: any) {
+    notify.error(e.message);
+  }
 }
 
 async function loadTrials() {
-  if (!store.activeAppId) return;
-  const r = await consoleApi.get<{ total: number; items: any[] }>(
-    `/apps/${encodeURIComponent(store.activeAppId)}/trials?page=${trialPage.value}&pageSize=20`,
-  );
-  trials.value = r.items;
-  trialTotal.value = r.total;
+  if (!store.activeAppId) {
+    trials.value = [];
+    trialTotal.value = 0;
+    return;
+  }
+  try {
+    const r = await consoleApi.get<{ total: number; items: any[] }>(
+      `/apps/${encodeURIComponent(store.activeAppId)}/trials?page=${trialPage.value}&pageSize=20`,
+    );
+    trials.value = r.items;
+    trialTotal.value = r.total;
+  } catch (e: any) {
+    notify.error(e.message || '加载试用记录失败');
+  }
 }
 
 async function resetTrial(id: number) {
-  await consoleApi.del(`/trials/${id}`);
-  notify.success('已重置该设备试用资格');
-  await loadTrials();
+  try {
+    await consoleApi.del(`/trials/${id}`);
+    notify.success('已重置该设备试用资格');
+    await loadTrials();
+  } catch (e: any) {
+    notify.error(e.message);
+  }
 }
 
 async function loadBl() {
-  const r = await consoleApi.get<{ total: number; items: any[] }>(`/blacklist?page=${blPage.value}&pageSize=20`);
-  bl.value = r.items;
-  blTotal.value = r.total;
+  try {
+    const r = await consoleApi.get<{ total: number; items: any[] }>(`/blacklist?page=${blPage.value}&pageSize=20`);
+    bl.value = r.items;
+    blTotal.value = r.total;
+  } catch (e: any) {
+    notify.error(e.message || '加载黑白名单失败');
+  }
 }
 
 async function addBl() {
   if (!blForm.value.trim()) return notify.error('请输入目标 IP 或设备码');
+  if (!blForm.global && !store.activeAppId) return notify.error('请先选择应用，或开启全局生效');
   try {
     await consoleApi.post('/blacklist', {
       app_id: blForm.global ? null : store.activeAppId,
@@ -157,30 +188,46 @@ async function addBl() {
 }
 
 async function delBl(id: number) {
-  await consoleApi.del(`/blacklist/${id}`);
-  notify.success('规则已删除');
-  await loadBl();
+  try {
+    await consoleApi.del(`/blacklist/${id}`);
+    notify.success('规则已删除');
+    await loadBl();
+  } catch (e: any) {
+    notify.error(e.message);
+  }
 }
 
 async function loadLogs() {
-  const qs = new URLSearchParams({ page: String(logPage.value), pageSize: '25' });
-  if (store.activeAppId) qs.set('app_id', store.activeAppId);
-  if (logQuery.value.trim()) qs.set('q', logQuery.value.trim());
-  const r = await consoleApi.get<{ total: number; items: any[] }>(`/logs?${qs}`);
-  logs.value = r.items;
-  logTotal.value = r.total;
+  try {
+    const qs = new URLSearchParams({ page: String(logPage.value), pageSize: '25' });
+    if (store.activeAppId) qs.set('app_id', store.activeAppId);
+    if (logQuery.value.trim()) qs.set('q', logQuery.value.trim());
+    const r = await consoleApi.get<{ total: number; items: any[] }>(`/logs?${qs}`);
+    logs.value = r.items;
+    logTotal.value = r.total;
+  } catch (e: any) {
+    notify.error(e.message || '加载审计日志失败');
+  }
 }
 
 async function exportLogs() {
   const qs = store.activeAppId ? `?app_id=${encodeURIComponent(store.activeAppId)}` : '';
-  await consoleApi.download('GET', `/logs/export${qs}`, 'logs.csv');
+  try {
+    await consoleApi.download('GET', `/logs/export${qs}`, 'logs.csv');
+  } catch (e: any) {
+    notify.error(e.message || '导出日志失败');
+  }
 }
 
 async function loadAll() {
   await Promise.all([loadRisk(), loadTrials(), loadBl(), loadLogs()]);
 }
 
-watch(() => store.activeAppId, loadAll);
+watch(() => store.activeAppId, () => {
+  trialPage.value = 1;
+  logPage.value = 1;
+  void loadAll();
+});
 watch(tab, (next) => {
   if (next === 'risk') void loadRisk();
   else if (next === 'trials') void loadTrials();

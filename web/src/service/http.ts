@@ -53,7 +53,7 @@ async function request<T>(auth: boolean, method: string, url: string, body?: unk
     if (res.status === 401 && auth) {
       setConsoleToken('')
       local.remove('userInfo')
-      if (window.location.pathname !== '/login') {
+      if (!url.endsWith('/auth/me') && window.location.pathname !== '/login') {
         window.location.assign(`/login?redirect=${encodeURIComponent(window.location.pathname + window.location.search)}`)
       }
     }
@@ -74,8 +74,23 @@ export async function downloadConsoleFile(method: 'GET' | 'POST', url: string, f
     headers: tok ? { Authorization: `Bearer ${tok}` } : {},
   })
   if (!res.ok) {
+    if (res.status === 401) {
+      setConsoleToken('')
+      local.remove('userInfo')
+      if (window.location.pathname !== '/login') {
+        window.location.assign(`/login?redirect=${encodeURIComponent(window.location.pathname + window.location.search)}`)
+      }
+    }
     const text = await res.text().catch(() => '')
-    throw new Error(text || `下载失败 (HTTP ${res.status})`)
+    let msg = ''
+    try {
+      const parsed = text ? JSON.parse(text) as { msg?: string } : null
+      msg = parsed?.msg || ''
+    }
+    catch {
+      msg = text
+    }
+    throw new Error(msg || `下载失败 (HTTP ${res.status})`)
   }
   const disp = res.headers.get('Content-Disposition') || ''
   const match = disp.match(/filename\*?=(?:UTF-8''|"?)([^";]+)/i)

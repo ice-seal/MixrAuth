@@ -3,8 +3,8 @@
  */
 import { config } from './config.js';
 import { migrate, isInstalled } from './db/schema.js';
-import { tightenDataPermissions } from './db/index.js';
-import { pruneLogs, sweepScheduledVars } from './core/audit.js';
+import { db, tightenDataPermissions } from './db/index.js';
+import { pruneExpiredBlacklist, pruneLogs, sweepScheduledVars } from './core/audit.js';
 import { sweepSessions } from './modules/cards/sessions.js';
 import { pruneFunctionCalls } from './modules/apps/functions.js';
 import { sweepResourceBlobs } from './modules/apps/resources.js';
@@ -33,6 +33,7 @@ async function main() {
   const slowTimer = setInterval(() => {
     try {
       pruneLogs();
+      pruneExpiredBlacklist();
       pruneFunctionCalls();
       sweepResourceBlobs();
     } catch (err) {
@@ -48,6 +49,11 @@ async function main() {
     try {
       await app.close();
       await closeFunctionPool();
+      try {
+        db.close();
+      } catch {
+        /* already closed */
+      }
     } finally {
       process.exit(0);
     }

@@ -20,6 +20,7 @@ import { consoleApi } from '@/service';
 import { buildCppSnippet, fmtDuration, fmtTime } from '@/lib/format';
 import { auditActionLabel, auditActionTagType, auditTargetSummary } from '@/lib/audit';
 import { useAppStore, useAuthStore } from '@/store';
+import { notify } from '@/ui/toast';
 import EChartBox from '@/components/EChartBox.vue';
 import CopyBtn from '@/components/CopyBtn.vue';
 import AuditDetailDrawer, { type AuditLogItem } from '@/components/AuditDetailDrawer.vue';
@@ -101,6 +102,8 @@ async function load() {
   try {
     const q = store.activeAppId ? `?app_id=${encodeURIComponent(store.activeAppId)}` : '';
     data.value = await consoleApi.get(`/dashboard${q}`);
+  } catch (e: any) {
+    notify.error(e.message || '加载运行概览失败');
   } finally {
     loading.value = false;
   }

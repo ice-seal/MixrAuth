@@ -33,18 +33,30 @@ const form = reactive({
 const pwd = reactive({ old_password: '', new_password: '', confirm: '' });
 
 onMounted(async () => {
-  const s = await consoleApi.get<typeof form>('/settings');
-  Object.assign(form, s);
-  store.setBrandName(s.brand_name);
+  try {
+    const s = await consoleApi.get<typeof form>('/settings');
+    Object.assign(form, s);
+    store.setBrandName(s.brand_name);
+    store.setSiteUrl(s.site_url);
+  } catch (e: any) {
+    notify.error(e.message || '加载系统设置失败');
+  }
 });
 
 async function saveSettings() {
   if (!form.brand_name.trim()) return notify.error('品牌名称不能为空');
   saving.value = true;
   try {
-    const next = await consoleApi.put<typeof form>('/settings', form);
+    const payload = {
+      brand_name: form.brand_name.trim(),
+      site_url: form.site_url.trim(),
+      login_captcha: form.login_captcha,
+      log_retention_days: Math.max(0, Math.floor(form.log_retention_days ?? 0)),
+      log_retention_op_days: Math.max(0, Math.floor(form.log_retention_op_days ?? 0)),
+    };
+    const next = await consoleApi.put<typeof form>('/settings', payload);
     Object.assign(form, next);
-    store.siteUrl = next.site_url;
+    store.setSiteUrl(next.site_url);
     store.setBrandName(next.brand_name);
     notify.success('设置已保存并实时生效（无需重启服务）');
   } catch (e: any) {
@@ -67,13 +79,15 @@ async function downloadBackup() {
 }
 
 async function changePassword() {
+  if (!pwd.old_password) return notify.error('请输入原密码');
   if (pwd.new_password.length < 8) return notify.error('新密码至少 8 位');
   if (pwd.new_password !== pwd.confirm) return notify.error('两次输入的新密码不一致');
   changingPwd.value = true;
   try {
     await consoleApi.post('/auth/password', { old_password: pwd.old_password, new_password: pwd.new_password });
-    notify.success('密码修改成功，请重新登录');
+    notify.success('密码修改成功，请使用新密码重新登录');
     Object.assign(pwd, { old_password: '', new_password: '', confirm: '' });
+    await authStore.logout();
   } catch (e: any) {
     notify.error(e.message);
   } finally {
