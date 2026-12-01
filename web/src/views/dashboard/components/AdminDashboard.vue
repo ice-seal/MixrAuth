@@ -315,14 +315,12 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
     title: '使用中',
     key: 'active',
     width: 72,
-    align: 'right',
     render: (row) => h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, String(row.active)),
   },
   {
     title: '剩余可用',
     key: 'unused',
     width: 82,
-    align: 'right',
     render: (row) => {
       const cls = row.total > 0 && row.unused === 0 ? 'text-warning' : row.unused > 0 ? 'text-primary' : 'muted';
       return h('span', { class: `mono ${cls}`, style: 'font-size:12.5px;font-weight:600;' }, String(row.unused));

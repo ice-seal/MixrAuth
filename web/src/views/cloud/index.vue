@@ -286,24 +286,24 @@ const varColumns = computed<DataTableColumns<any>>(() => [
   {
     title: '键名',
     key: 'key',
-    width: 170,
+    minWidth: 170,
     render: (v) => h('span', { class: 'mono text-primary', style: 'font-weight:600;font-size:13px;' }, v.key),
   },
   {
     title: '变量值',
     key: 'value',
-    minWidth: 240,
+    minWidth: 260,
     ellipsis: { tooltip: true },
     render: (v) =>
       h('div', { style: 'display:flex;align-items:center;gap:4px;' }, [
-        h('span', { class: 'mono truncate', style: 'font-size:12.5px;max-width:320px;' }, v.value),
+        h('span', { class: 'mono truncate', style: 'font-size:12.5px;max-width:360px;' }, v.value),
         h(CopyBtn, { text: v.value, label: '已复制变量值' }),
       ]),
   },
   {
     title: '定时生效',
     key: 'start_at',
-    width: 152,
+    width: 158,
     render: (v) => {
       if (!v.start_at) return h('span', { class: 'muted', style: 'font-size:12px;' }, '立即生效');
       const pending = v.start_at > Date.now();
@@ -315,10 +315,10 @@ const varColumns = computed<DataTableColumns<any>>(() => [
   {
     title: '试用可见',
     key: 'trial_visible',
-    width: 100,
+    width: 104,
     render: (v) => h(NTag, { size: 'small', bordered: false, type: v.trial_visible ? 'success' : 'default' }, () => (v.trial_visible ? '试用可见' : '仅正式卡')),
   },
-  { title: '备注', key: 'remark', width: 170, ellipsis: { tooltip: true }, render: (v) => v.remark || '—' },
+  { title: '备注', key: 'remark', minWidth: 170, ellipsis: { tooltip: true }, render: (v) => v.remark || '—' },
   {
     title: '操作',
     key: 'actions',
@@ -346,14 +346,13 @@ const fnColumns = computed<DataTableColumns<any>>(() => [
   {
     title: '函数名',
     key: 'name',
-    width: 170,
+    minWidth: 170,
     render: (f) => h('span', { class: 'mono text-primary', style: 'font-weight:600;font-size:13px;' }, f.name),
   },
   {
     title: '单次扣点',
     key: 'cost',
-    width: 88,
-    align: 'right',
+    width: 92,
     render: (f) =>
       f.cost > 0
         ? h('span', { class: 'mono text-primary', style: 'font-size:12.5px;' }, `${f.cost} 点`)
@@ -362,8 +361,7 @@ const fnColumns = computed<DataTableColumns<any>>(() => [
   {
     title: '单卡日限',
     key: 'daily_limit',
-    width: 88,
-    align: 'right',
+    width: 92,
     render: (f) =>
       f.daily_limit > 0
         ? h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, `${f.daily_limit} 次`)
@@ -372,15 +370,13 @@ const fnColumns = computed<DataTableColumns<any>>(() => [
   {
     title: '超时上限',
     key: 'timeout_ms',
-    width: 88,
-    align: 'right',
+    width: 92,
     render: (f) => h('span', { class: 'mono text-secondary', style: 'font-size:12px;' }, `${f.timeout_ms ?? 1000}ms`),
   },
   {
     title: '累计调用',
     key: 'call_count',
-    width: 88,
-    align: 'right',
+    width: 92,
     render: (f) => h('span', { class: 'mono text-secondary' }, String(f.call_count)),
   },
   {
@@ -423,21 +419,20 @@ const resColumns = computed<DataTableColumns<any>>(() => [
   {
     title: '资源标识',
     key: 'name',
-    width: 168,
+    minWidth: 160,
     render: (r) => h('span', { class: 'mono', style: 'font-weight:600;' }, r.name),
   },
   {
     title: '文件名',
     key: 'filename',
-    width: 170,
+    minWidth: 160,
     ellipsis: { tooltip: true },
     render: (r) => h('span', null, r.filename || '—'),
   },
   {
     title: '大小',
     key: 'size',
-    width: 88,
-    align: 'right',
+    width: 92,
     render: (r) => h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, fmtBytes(r.size)),
   },
   {

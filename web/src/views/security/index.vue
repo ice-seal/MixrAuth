@@ -397,7 +397,7 @@ const riskColumns: DataTableColumns<any> = [
   {
     title: '事件类型',
     key: 'action',
-    width: 102,
+    width: 118,
     render: (r) =>
       h(
         NTag,
@@ -405,18 +405,19 @@ const riskColumns: DataTableColumns<any> = [
         () => auditActionLabel(r.action),
       ),
   },
-  { title: '卡密', key: 'card_key', width: 122, ellipsis: { tooltip: true }, render: (r) => h('span', { class: 'mono', style: 'font-size:12px;' }, r.card_key || '—') },
+  { title: '卡密', key: 'card_key', width: 144, ellipsis: { tooltip: true }, render: (r) => h('span', { class: 'mono', style: 'font-size:12px;' }, r.card_key || '—') },
   {
     title: '详情',
     key: 'detail',
+    minWidth: 160,
     ellipsis: { tooltip: true },
     render: (r) => h('span', { class: 'text-secondary', style: 'font-size:12px;' }, auditDetailSummary(r.detail, r.action)),
   },
-  { title: '时间', key: 'created_at', width: 136, align: 'right', render: (r) => h('span', { class: 'mono muted', style: 'font-size:11.5px;white-space:nowrap;' }, fmtTime(r.created_at)) },
+  { title: '时间', key: 'created_at', width: 140, render: (r) => h('span', { class: 'mono muted', style: 'font-size:11.5px;white-space:nowrap;' }, fmtTime(r.created_at)) },
   {
     title: '操作',
     key: 'inspect',
-    width: 60,
+    width: 62,
     align: 'right',
     render: (r) =>
       h(
@@ -436,10 +437,10 @@ const riskColumns: DataTableColumns<any> = [
 ];
 
 const trialColumns = computed<DataTableColumns<any>>(() => [
-  { title: '设备码 (HWID)', key: 'hwid', minWidth: 240, ellipsis: { tooltip: true }, render: (t) => h('span', { class: 'mono', style: 'font-size:12.5px;' }, t.hwid) },
-  { title: '到期时间', key: 'expire_at', width: 160, render: (t) => h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, fmtTime(t.expire_at)) },
-  { title: '最近 IP', key: 'last_ip', width: 140, render: (t) => h('span', { class: 'mono text-secondary' }, t.last_ip || '—') },
-  { title: '登录次数', key: 'login_count', width: 96, align: 'right', render: (t) => h('span', { class: 'mono' }, String(t.login_count)) },
+  { title: '设备码 (HWID)', key: 'hwid', minWidth: 260, ellipsis: { tooltip: true }, render: (t) => h('span', { class: 'mono', style: 'font-size:12.5px;' }, t.hwid) },
+  { title: '到期时间', key: 'expire_at', minWidth: 164, render: (t) => h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, fmtTime(t.expire_at)) },
+  { title: '最近 IP', key: 'last_ip', minWidth: 150, render: (t) => h('span', { class: 'mono text-secondary' }, t.last_ip || '—') },
+  { title: '登录次数', key: 'login_count', minWidth: 100, render: (t) => h('span', { class: 'mono' }, String(t.login_count)) },
   {
     title: '操作',
     key: 'actions',
@@ -464,29 +465,29 @@ const blColumns = computed<DataTableColumns<any>>(() => [
   {
     title: '名单',
     key: 'list',
-    width: 84,
+    width: 90,
     render: (item) =>
       h(NTag, { size: 'small', bordered: false, type: item.list === 'white' ? 'success' : 'error' }, () => (item.list === 'white' ? '白名单' : '黑名单')),
   },
   {
     title: '维度',
     key: 'type',
-    width: 78,
+    width: 84,
     render: (item) => h(NTag, { size: 'small', bordered: false, class: 'mono' }, () => item.type.toUpperCase()),
   },
-  { title: '目标值', key: 'value', minWidth: 200, ellipsis: { tooltip: true }, render: (item) => h('span', { class: 'mono', style: 'font-weight:500;' }, item.value) },
-  { title: '作用域', key: 'app_id', width: 112, render: (item) => h('span', { class: 'mono text-secondary' }, item.app_id || '全局') },
+  { title: '目标值', key: 'value', minWidth: 210, ellipsis: { tooltip: true }, render: (item) => h('span', { class: 'mono', style: 'font-weight:500;' }, item.value) },
+  { title: '作用域', key: 'app_id', width: 120, render: (item) => h('span', { class: 'mono text-secondary' }, item.app_id || '全局') },
   {
     title: '有效期',
     key: 'expire_at',
-    width: 150,
+    width: 156,
     render: (item) => h('span', { class: item.expire_at ? 'mono text-secondary' : 'muted', style: 'font-size:12px;' }, item.expire_at ? fmtTime(item.expire_at) : '永久生效'),
   },
-  { title: '备注', key: 'note', width: 180, ellipsis: { tooltip: true }, render: (item) => item.note || '—' },
+  { title: '备注', key: 'note', minWidth: 160, ellipsis: { tooltip: true }, render: (item) => item.note || '—' },
   {
     title: '操作',
     key: 'actions',
-    width: 78,
+    width: 80,
     align: 'right',
     fixed: 'right',
     render: (item) =>
@@ -504,11 +505,11 @@ const blColumns = computed<DataTableColumns<any>>(() => [
 ]);
 
 const logColumns: DataTableColumns<any> = [
-  { title: '时间', key: 'created_at', width: 148, render: (l) => h('span', { class: 'mono muted', style: 'font-size:12px;white-space:nowrap;' }, fmtTime(l.created_at)) },
+  { title: '时间', key: 'created_at', width: 154, render: (l) => h('span', { class: 'mono muted', style: 'font-size:12px;white-space:nowrap;' }, fmtTime(l.created_at)) },
   {
     title: '事件',
     key: 'action',
-    width: 116,
+    width: 124,
     render: (l) =>
       h(
         NTag,
@@ -516,8 +517,8 @@ const logColumns: DataTableColumns<any> = [
         () => auditActionLabel(l.action),
       ),
   },
-  { title: '关联主体', key: 'card_key', width: 196, ellipsis: { tooltip: true }, render: (l) => h('span', { class: 'mono', style: 'font-size:12.5px;' }, l.card_key || l.operator_name || (l.operator_type === 'client' ? '客户端' : l.operator_type)) },
-  { title: '来源 IP', key: 'ip', width: 132, render: (l) => h('span', { class: 'mono text-secondary', style: 'font-size:12px;' }, l.ip || '—') },
+  { title: '关联主体', key: 'card_key', minWidth: 160, ellipsis: { tooltip: true }, render: (l) => h('span', { class: 'mono', style: 'font-size:12.5px;' }, l.card_key || l.operator_name || (l.operator_type === 'client' ? '客户端' : l.operator_type)) },
+  { title: '来源 IP', key: 'ip', width: 140, render: (l) => h('span', { class: 'mono text-secondary', style: 'font-size:12px;' }, l.ip || '—') },
   { title: '详情', key: 'detail', minWidth: 240, ellipsis: { tooltip: true }, render: (l) => h('span', { class: 'text-secondary', style: 'font-size:12px;' }, auditDetailSummary(l.detail, l.action)) },
   {
     title: '操作',
@@ -720,31 +721,29 @@ const integrityLabel = computed(() => {
       </div>
     </template>
 
-    <!-- 2. 免费试用：一体化表格顶栏 -->
+    <!-- 2. 免费试用：一体化紧凑顶栏 -->
     <template v-else-if="tab === 'trials'">
       <NCard bordered class="table-card-fill">
         <div class="table-toolbar">
-          <div class="table-toolbar-left">
-            <NInput
-              v-model:value="trialQuery"
-              size="small"
-              clearable
-              placeholder="搜设备码 HWID / 来源 IP"
-              style="width: 240px;"
-              @keyup.enter="trialPage = 1; loadTrials()"
-              @clear="trialPage = 1; loadTrials()"
-            >
-              <template #prefix>
-                <NIcon :size="13" class="muted"><Search /></NIcon>
-              </template>
-            </NInput>
-            <NButton size="small" secondary @click="trialPage = 1; loadTrials()">查询</NButton>
-            <NButton v-if="trialQuery.trim()" size="small" quaternary @click="trialQuery = ''; trialPage = 1; loadTrials()">
-              <template #icon><NIcon :size="13"><RotateCcw /></NIcon></template>
-              重置
-            </NButton>
-          </div>
-          <span class="muted" style="font-size: 12px;">按硬件码防刷，支持单机重置试用资格</span>
+          <NInput
+            v-model:value="trialQuery"
+            size="small"
+            clearable
+            placeholder="搜设备码 HWID / 来源 IP"
+            style="width: 240px;"
+            @keyup.enter="trialPage = 1; loadTrials()"
+            @clear="trialPage = 1; loadTrials()"
+          >
+            <template #prefix>
+              <NIcon :size="13" class="muted"><Search /></NIcon>
+            </template>
+          </NInput>
+          <NButton size="small" secondary @click="trialPage = 1; loadTrials()">查询</NButton>
+          <NButton v-if="trialQuery.trim()" size="small" quaternary @click="trialQuery = ''; trialPage = 1; loadTrials()">
+            <template #icon><NIcon :size="13"><RotateCcw /></NIcon></template>
+            重置
+          </NButton>
+          <span class="table-toolbar-meta">按硬件码防刷，支持单机重置试用资格</span>
         </div>
         <NDataTable :columns="trialColumns" :data="trials" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="800" flex-height remote />
         <div class="table-card-footer">
@@ -754,57 +753,53 @@ const integrityLabel = computed(() => {
       </NCard>
     </template>
 
-    <!-- 3. 黑白名单：一体化表格顶栏（新增通过页头「添加规则」弹窗） -->
+    <!-- 3. 黑白名单：紧凑流式顶栏（新增通过页头「添加规则」弹窗） -->
     <template v-else-if="tab === 'blacklist'">
       <NCard bordered class="table-card-fill">
         <div class="table-toolbar">
-          <div class="table-toolbar-left">
-            <NSelect
-              v-model:value="blScope"
-              size="small"
-              :options="[
-                { label: '当前应用 + 全局', value: 'app' },
-                { label: '仅全局规则', value: 'global' },
-                { label: '全部应用规则', value: 'all' },
-              ]"
-              style="width: 146px;"
-              @update:value="blPage = 1; loadBl()"
-            />
-            <NSelect
-              v-model:value="blListFilter"
-              size="small"
-              :options="[{ label: '全部名单', value: 'all' }, { label: '黑名单', value: 'black' }, { label: '白名单', value: 'white' }]"
-              style="width: 106px;"
-              @update:value="blPage = 1; loadBl()"
-            />
-            <NSelect
-              v-model:value="blTypeFilter"
-              size="small"
-              :options="[{ label: '全部维度', value: 'all' }, { label: 'IP', value: 'ip' }, { label: 'HWID', value: 'hwid' }]"
-              style="width: 106px;"
-              @update:value="blPage = 1; loadBl()"
-            />
-          </div>
-          <div class="table-toolbar-right">
-            <NInput
-              v-model:value="blQuery"
-              size="small"
-              clearable
-              placeholder="搜目标值 / 备注"
-              style="width: 200px;"
-              @keyup.enter="blPage = 1; loadBl()"
-              @clear="blPage = 1; loadBl()"
-            >
-              <template #prefix>
-                <NIcon :size="13" class="muted"><Search /></NIcon>
-              </template>
-            </NInput>
-            <NButton size="small" secondary @click="blPage = 1; loadBl()">查询</NButton>
-            <NButton v-if="hasBlFilters" size="small" quaternary @click="resetBlFilters">
-              <template #icon><NIcon :size="13"><RotateCcw /></NIcon></template>
-              重置
-            </NButton>
-          </div>
+          <NSelect
+            v-model:value="blScope"
+            size="small"
+            :options="[
+              { label: '当前应用 + 全局', value: 'app' },
+              { label: '仅全局规则', value: 'global' },
+              { label: '全部应用规则', value: 'all' },
+            ]"
+            style="width: 146px;"
+            @update:value="blPage = 1; loadBl()"
+          />
+          <NSelect
+            v-model:value="blListFilter"
+            size="small"
+            :options="[{ label: '全部名单', value: 'all' }, { label: '黑名单', value: 'black' }, { label: '白名单', value: 'white' }]"
+            style="width: 106px;"
+            @update:value="blPage = 1; loadBl()"
+          />
+          <NSelect
+            v-model:value="blTypeFilter"
+            size="small"
+            :options="[{ label: '全部维度', value: 'all' }, { label: 'IP', value: 'ip' }, { label: 'HWID', value: 'hwid' }]"
+            style="width: 106px;"
+            @update:value="blPage = 1; loadBl()"
+          />
+          <NInput
+            v-model:value="blQuery"
+            size="small"
+            clearable
+            placeholder="搜目标值 / 备注"
+            style="width: 210px;"
+            @keyup.enter="blPage = 1; loadBl()"
+            @clear="blPage = 1; loadBl()"
+          >
+            <template #prefix>
+              <NIcon :size="13" class="muted"><Search /></NIcon>
+            </template>
+          </NInput>
+          <NButton size="small" secondary @click="blPage = 1; loadBl()">查询</NButton>
+          <NButton v-if="hasBlFilters" size="small" quaternary @click="resetBlFilters">
+            <template #icon><NIcon :size="13"><RotateCcw /></NIcon></template>
+            重置
+          </NButton>
         </div>
         <NDataTable :columns="blColumns" :data="bl" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="920" flex-height remote />
         <div class="table-card-footer">
@@ -814,50 +809,46 @@ const integrityLabel = computed(() => {
       </NCard>
     </template>
 
-    <!-- 4. 审计日志：一体化表格顶栏 -->
+    <!-- 4. 审计日志：紧凑流式顶栏 -->
     <template v-else>
       <NCard bordered class="table-card-fill">
         <div class="table-toolbar">
-          <div class="table-toolbar-left">
-            <NSelect
-              v-model:value="logScope"
-              size="small"
-              :options="[
-                { label: '全部日志（含平台级）', value: 'all' },
-                { label: '仅平台级（登录/代理/设置）', value: 'platform' },
-                { label: '仅当前应用', value: 'app' },
-              ]"
-              style="width: 204px;"
-              @update:value="logPage = 1; loadLogs()"
-            />
-            <NSelect
-              v-model:value="logAction"
-              size="small"
-              :options="logActionOptions"
-              style="width: 142px;"
-              @update:value="logPage = 1; loadLogs()"
-            />
-          </div>
-          <div class="table-toolbar-right">
-            <NInput
-              v-model:value="logQuery"
-              size="small"
-              clearable
-              placeholder="搜卡密 / IP / 操作人 / 详情"
-              style="width: 224px;"
-              @keyup.enter="logPage = 1; loadLogs()"
-              @clear="logPage = 1; loadLogs()"
-            >
-              <template #prefix>
-                <NIcon :size="13" class="muted"><Search /></NIcon>
-              </template>
-            </NInput>
-            <NButton size="small" secondary @click="logPage = 1; loadLogs()">查询</NButton>
-            <NButton v-if="hasLogFilters" size="small" quaternary @click="resetLogFilters">
-              <template #icon><NIcon :size="13"><RotateCcw /></NIcon></template>
-              重置
-            </NButton>
-          </div>
+          <NSelect
+            v-model:value="logScope"
+            size="small"
+            :options="[
+              { label: '全部日志（含平台级）', value: 'all' },
+              { label: '仅平台级（登录/代理/设置）', value: 'platform' },
+              { label: '仅当前应用', value: 'app' },
+            ]"
+            style="width: 204px;"
+            @update:value="logPage = 1; loadLogs()"
+          />
+          <NSelect
+            v-model:value="logAction"
+            size="small"
+            :options="logActionOptions"
+            style="width: 142px;"
+            @update:value="logPage = 1; loadLogs()"
+          />
+          <NInput
+            v-model:value="logQuery"
+            size="small"
+            clearable
+            placeholder="搜卡密 / IP / 操作人 / 详情"
+            style="width: 230px;"
+            @keyup.enter="logPage = 1; loadLogs()"
+            @clear="logPage = 1; loadLogs()"
+          >
+            <template #prefix>
+              <NIcon :size="13" class="muted"><Search /></NIcon>
+            </template>
+          </NInput>
+          <NButton size="small" secondary @click="logPage = 1; loadLogs()">查询</NButton>
+          <NButton v-if="hasLogFilters" size="small" quaternary @click="resetLogFilters">
+            <template #icon><NIcon :size="13"><RotateCcw /></NIcon></template>
+            重置
+          </NButton>
         </div>
         <NDataTable
           :columns="logColumns"

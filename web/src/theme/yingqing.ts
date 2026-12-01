@@ -129,10 +129,13 @@ export const YINGQING_LIGHT: GlobalThemeOverrides = {
     borderRadius: '8px',
   },
   Tag: {
-    borderRadius: '4px',
-    heightSmall: '22px',
-    heightMedium: '24px',
+    borderRadius: '5px',
+    heightTiny: '20px',
+    heightSmall: '24px',
+    heightMedium: '26px',
+    fontSizeTiny: '11.5px',
     fontSizeSmall: '12px',
+    padding: '0 8px',
   },
   Tabs: {
     tabFontSizeMedium: '14px',
@@ -262,10 +265,13 @@ export const YINGQING_DARK: GlobalThemeOverrides = {
     borderRadius: '8px',
   },
   Tag: {
-    borderRadius: '4px',
-    heightSmall: '22px',
-    heightMedium: '24px',
+    borderRadius: '5px',
+    heightTiny: '20px',
+    heightSmall: '24px',
+    heightMedium: '26px',
+    fontSizeTiny: '11.5px',
     fontSizeSmall: '12px',
+    padding: '0 8px',
   },
   Tabs: {
     tabFontSizeMedium: '14px',

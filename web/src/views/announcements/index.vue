@@ -420,8 +420,7 @@ function buildColumns(scope: AnnScope): DataTableColumns<any> {
     {
       title: '排序',
       key: 'sort',
-      width: 68,
-      align: 'right',
+      width: 72,
       render: r => h('span', { class: 'mono text-secondary', style: 'font-size: 12.5px;' }, String(r.sort ?? 0)),
     },
     {

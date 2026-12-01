@@ -143,21 +143,22 @@ pre,
   gap: 8px;
 }
 
-/* 表格卡片内置一体化顶栏（全站列表页唯一标准，统一 28px small 控件基线） */
+/* 表格卡片内置一体化顶栏（默认紧凑左对齐流式排列，避免宽屏撕裂大空白；带 Tab 时左右分离） */
 .table-toolbar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   flex-wrap: wrap;
-  gap: 8px 12px;
-  min-height: 48px;
-  padding: 8px 16px;
+  gap: 8px;
+  min-height: 46px;
+  padding: 9px 16px;
   border-bottom: 1px solid var(--yq-divider);
   background-color: var(--yq-surface);
   flex-shrink: 0;
 }
 
 .table-toolbar.has-tabs {
+  justify-content: space-between;
   padding-top: 0;
   padding-bottom: 0;
 }
@@ -171,8 +172,79 @@ pre,
   min-width: 0;
 }
 
+.table-toolbar-meta {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--yq-ink-3);
+  white-space: nowrap;
+}
+
+.toolbar-sep {
+  width: 1px;
+  height: 16px;
+  background-color: var(--yq-border);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
 .table-toolbar.has-tabs .table-toolbar-right {
   padding: 6px 0;
+}
+
+/* 全站 NTag 视觉精修：修正 Windows 微软雅黑 CJK 光学偏下、加细腻内描边、防窄列切半 */
+.n-tag {
+  max-width: 100%;
+  vertical-align: middle;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+.n-tag .n-tag__content {
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transform: translateY(-0.5px);
+}
+
+.n-tag.n-tag--info-type,
+.n-tag.n-tag--primary-type {
+  box-shadow: inset 0 0 0 1px rgba(43, 122, 140, 0.16);
+}
+
+.n-tag.n-tag--success-type {
+  box-shadow: inset 0 0 0 1px rgba(24, 160, 88, 0.18);
+}
+
+.n-tag.n-tag--warning-type {
+  box-shadow: inset 0 0 0 1px rgba(217, 119, 6, 0.2);
+}
+
+.n-tag.n-tag--error-type {
+  box-shadow: inset 0 0 0 1px rgba(208, 48, 80, 0.18);
+}
+
+.n-tag.n-tag--default-type {
+  box-shadow: inset 0 0 0 1px var(--yq-border);
+}
+
+.dark .n-tag.n-tag--info-type,
+.dark .n-tag.n-tag--primary-type {
+  box-shadow: inset 0 0 0 1px rgba(91, 184, 201, 0.24);
+}
+
+.dark .n-tag.n-tag--success-type {
+  box-shadow: inset 0 0 0 1px rgba(99, 226, 183, 0.22);
+}
+
+.dark .n-tag.n-tag--warning-type {
+  box-shadow: inset 0 0 0 1px rgba(242, 201, 125, 0.24);
+}
+
+.dark .n-tag.n-tag--error-type {
+  box-shadow: inset 0 0 0 1px rgba(232, 128, 128, 0.24);
 }
 
 .table-toolbar-tabs {

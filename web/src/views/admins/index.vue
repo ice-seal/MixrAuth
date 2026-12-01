@@ -109,7 +109,7 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '管理员账号',
     key: 'username',
-    width: 220,
+    minWidth: 200,
     render: (a) =>
       h('span', { style: 'font-weight:500;' }, [
         a.username,
@@ -119,7 +119,7 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '权限角色',
     key: 'role',
-    width: 150,
+    minWidth: 150,
     render: (a) => {
       const m = roleMeta(a.role);
       return h(NTag, { size: 'small', bordered: false, type: m.type }, () => m.label);
@@ -128,13 +128,13 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '最后登录',
     key: 'last_login_at',
-    width: 180,
+    minWidth: 180,
     render: (a) => h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, fmtTime(a.last_login_at)),
   },
   {
     title: '创建时间',
     key: 'created_at',
-    width: 180,
+    minWidth: 180,
     render: (a) => h('span', { class: 'mono muted', style: 'font-size:12.5px;' }, fmtTime(a.created_at)),
   },
   {

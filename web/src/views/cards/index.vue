@@ -461,7 +461,7 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '卡密凭证',
     key: 'card_key',
-    width: 210,
+    width: 220,
     render: (c) =>
       h('div', { style: 'display:flex;flex-direction:column;gap:2px;' }, [
         h('div', { style: 'display:flex;align-items:center;gap:4px;white-space:nowrap;' }, [
@@ -481,13 +481,13 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '卡种',
     key: 'card_type',
-    width: 106,
+    minWidth: 118,
     ellipsis: { tooltip: true },
   },
   {
     title: '状态',
     key: 'display_status',
-    width: 74,
+    width: 84,
     render: (c) => {
       const m = CARD_STATUS_TAG[c.display_status] ?? { label: c.display_status, type: 'default' as const };
       return h(NTag, { size: 'small', bordered: false, type: m.type }, () => m.label);
@@ -496,7 +496,7 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '激活时间',
     key: 'activated_at',
-    width: 132,
+    width: 146,
     render: (c) =>
       c.activated_at
         ? h('span', { class: 'mono text-secondary', style: 'font-size:12px;white-space:nowrap;' }, fmtTime(c.activated_at))
@@ -505,8 +505,7 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '剩余时长',
     key: 'remaining',
-    width: 92,
-    align: 'right',
+    width: 96,
     render: (c) =>
       h(
         'span',
@@ -517,8 +516,7 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '剩余点数',
     key: 'points',
-    width: 88,
-    align: 'right',
+    width: 96,
     render: (c) =>
       c.points !== null
         ? h(
@@ -531,14 +529,13 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '已绑设备',
     key: 'bound_devices',
-    width: 76,
-    align: 'right',
+    width: 88,
     render: (c) => h('span', { class: 'mono text-secondary', style: 'font-size:12px;white-space:nowrap;' }, `${c.bound_devices} / ${c.max_devices}`),
   },
   {
     title: '归属代理',
     key: 'owner_name',
-    width: 88,
+    minWidth: 96,
     ellipsis: { tooltip: true },
     render: (c) =>
       c.owner_name
@@ -548,14 +545,14 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '备注',
     key: 'note',
-    minWidth: 94,
+    minWidth: 128,
     ellipsis: { tooltip: true },
     render: (c) => h('span', { style: 'font-size:12px;', class: c.note ? 'text-secondary' : 'muted' }, c.note || '—'),
   },
   {
     title: '操作',
     key: 'actions',
-    width: 162,
+    width: 168,
     align: 'right',
     fixed: 'right',
     render: (c) => {
@@ -674,44 +671,42 @@ const columns = computed<DataTableColumns<any>>(() => [
     <!-- 一体化表格工作区：顶部 28px 筛选条 + 内部滚动表格 + 底部分页 -->
     <NCard bordered class="table-card-fill">
       <div class="table-toolbar">
-        <div class="table-toolbar-left">
-          <NRadioGroup
-            :value="filterStatus"
-            size="small"
-            @update:value="(v: string) => { filterStatus = v; page = 1; load(); }"
-          >
-            <NRadioButton v-for="t in statusTabs" :key="t.v" :value="t.v" :label="t.label" />
-          </NRadioGroup>
-        </div>
+        <NRadioGroup
+          :value="filterStatus"
+          size="small"
+          @update:value="(v: string) => { filterStatus = v; page = 1; load(); }"
+        >
+          <NRadioButton v-for="t in statusTabs" :key="t.v" :value="t.v" :label="t.label" />
+        </NRadioGroup>
 
-        <div class="table-toolbar-right">
-          <NSelect
-            :value="filterCardType"
-            :options="cardTypeFilterOptions"
-            size="small"
-            filterable
-            style="width: 136px;"
-            @update:value="(v: string) => { filterCardType = v; page = 1; load(); }"
-          />
-          <NInput
-            v-model:value="search"
-            size="small"
-            clearable
-            placeholder="搜索卡密 / 硬件码 / 备注"
-            style="width: 210px;"
-            @keyup.enter="page = 1; load()"
-            @clear="page = 1; load()"
-          >
-            <template #prefix>
-              <NIcon :size="13" class="muted"><Search /></NIcon>
-            </template>
-          </NInput>
-          <NButton secondary size="small" @click="page = 1; load()">查询</NButton>
-          <NButton v-if="hasActiveFilters" quaternary size="small" @click="resetFilters">
-            <template #icon><NIcon :size="13"><RotateCcw /></NIcon></template>
-            重置
-          </NButton>
-        </div>
+        <span class="toolbar-sep" />
+
+        <NSelect
+          :value="filterCardType"
+          :options="cardTypeFilterOptions"
+          size="small"
+          filterable
+          style="width: 140px;"
+          @update:value="(v: string) => { filterCardType = v; page = 1; load(); }"
+        />
+        <NInput
+          v-model:value="search"
+          size="small"
+          clearable
+          placeholder="搜索卡密 / 硬件码 / 备注"
+          style="width: 220px;"
+          @keyup.enter="page = 1; load()"
+          @clear="page = 1; load()"
+        >
+          <template #prefix>
+            <NIcon :size="13" class="muted"><Search /></NIcon>
+          </template>
+        </NInput>
+        <NButton secondary size="small" @click="page = 1; load()">查询</NButton>
+        <NButton v-if="hasActiveFilters" quaternary size="small" @click="resetFilters">
+          <template #icon><NIcon :size="13"><RotateCcw /></NIcon></template>
+          重置
+        </NButton>
       </div>
 
       <NDataTable
@@ -722,7 +717,7 @@ const columns = computed<DataTableColumns<any>>(() => [
         :loading="loading"
         :row-key="(r: any) => r.id"
         :bordered="false"
-        :scroll-x="1164"
+        :scroll-x="1280"
         flex-height
         remote
       />
@@ -1104,7 +1099,7 @@ const columns = computed<DataTableColumns<any>>(() => [
 <style scoped>
 .cards-main-table :deep(.n-data-table-th),
 .cards-main-table :deep(.n-data-table-td) {
-  padding-left: 8px;
-  padding-right: 8px;
+  padding-left: 12px;
+  padding-right: 12px;
 }
 </style>

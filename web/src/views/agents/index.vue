@@ -747,7 +747,7 @@ const ledgerColumns = computed<DataTableColumns<any>>(() => [
   {
     title: '类型',
     key: 'reason',
-    width: 102,
+    width: 116,
     render: (l) => {
       const m = REASON_LABEL[l.reason] ?? { label: l.reason, type: 'default' as const }
       return h(NTag, { size: 'small', bordered: false, type: m.type }, () => m.label)
@@ -756,8 +756,7 @@ const ledgerColumns = computed<DataTableColumns<any>>(() => [
   {
     title: '变动金额',
     key: 'delta',
-    width: 110,
-    align: 'right',
+    width: 118,
     render: l =>
       h(
         'span',
@@ -768,8 +767,7 @@ const ledgerColumns = computed<DataTableColumns<any>>(() => [
   {
     title: '变动后余额',
     key: 'balance_after',
-    width: 110,
-    align: 'right',
+    width: 118,
     render: l => h('span', { class: 'mono', style: 'font-size:12px;' }, fmtYuan(l.balance_after)),
   },
   {

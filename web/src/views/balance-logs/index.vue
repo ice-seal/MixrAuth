@@ -77,7 +77,7 @@ const columns = computed<DataTableColumns<any>>(() => [
         {
           title: '代理账号',
           key: 'username',
-          width: 130,
+          minWidth: 130,
           render: (l: any) => h('span', { class: 'mono', style: 'font-size:12.5px;' }, l.username || `#${l.agent_id}`),
         },
       ]
@@ -85,7 +85,7 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '类型',
     key: 'reason',
-    width: 112,
+    width: 118,
     render: (l) => {
       const m = REASON_LABEL[l.reason] ?? { label: l.reason, type: 'default' as const }
       return h(NTag, { size: 'small', bordered: false, type: m.type }, () => m.label)
@@ -94,8 +94,7 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '变动金额',
     key: 'delta',
-    width: 120,
-    align: 'right',
+    minWidth: 120,
     render: l =>
       h(
         'span',
@@ -109,14 +108,13 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '变动后余额',
     key: 'balance_after',
-    width: 120,
-    align: 'right',
+    minWidth: 120,
     render: l => h('span', { class: 'mono', style: 'font-size:12.5px;' }, fmtYuan(l.balance_after)),
   },
   {
     title: '操作人',
     key: 'operator_name',
-    width: 120,
+    minWidth: 120,
     render: l => h('span', { class: 'text-secondary', style: 'font-size:12.5px;' }, l.operator_name || '—'),
   },
   {
@@ -153,20 +151,18 @@ const columns = computed<DataTableColumns<any>>(() => [
 
     <n-card bordered class="table-card-fill">
       <div v-if="authStore.isAdmin" class="table-toolbar">
-        <div class="table-toolbar-left">
-          <n-select
-            v-model:value="selectedAgentId"
-            :options="agentOptions"
-            size="small"
-            filterable
-            clearable
-            placeholder="筛选代理账号"
-            style="width: 200px;"
-            @update:value="page = 1; load()"
-          />
-          <n-button v-if="selectedAgentId !== null" size="small" quaternary @click="selectedAgentId = null; page = 1; load()">重置</n-button>
-        </div>
-        <span class="mono muted" style="font-size: 12px;">共 {{ total }} 条流水记录</span>
+        <n-select
+          v-model:value="selectedAgentId"
+          :options="agentOptions"
+          size="small"
+          filterable
+          clearable
+          placeholder="筛选代理账号"
+          style="width: 200px;"
+          @update:value="page = 1; load()"
+        />
+        <n-button v-if="selectedAgentId !== null" size="small" quaternary @click="selectedAgentId = null; page = 1; load()">重置</n-button>
+        <span class="table-toolbar-meta mono">共 {{ total }} 条流水记录</span>
       </div>
       <n-data-table
         :columns="columns"

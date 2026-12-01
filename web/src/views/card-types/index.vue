@@ -330,22 +330,20 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '卡种名称',
     key: 'name',
-    width: 164,
+    minWidth: 160,
     ellipsis: { tooltip: true },
     render: (ct) => h('span', { style: 'font-weight:500;' }, ct.name),
   },
   {
     title: '有效时长',
     key: 'duration_seconds',
-    width: 84,
-    align: 'right',
+    minWidth: 92,
     render: (ct) => h('span', { class: 'mono', style: 'font-size:12.5px;' }, fmtDuration(ct.duration_seconds)),
   },
   {
     title: '附带点数',
     key: 'points',
-    width: 84,
-    align: 'right',
+    minWidth: 90,
     render: (ct) =>
       ct.points > 0
         ? h('span', { class: 'mono text-primary', style: 'font-size:12.5px;' }, `${ct.points} 点`)
@@ -354,15 +352,13 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '代理基准价',
     key: 'price',
-    width: 98,
-    align: 'right',
+    minWidth: 104,
     render: (ct) => h('span', { class: 'mono', style: 'font-size:13px;' }, fmtYuan(ct.price)),
   },
   {
     title: '设备上限',
     key: 'max_devices',
-    width: 84,
-    align: 'right',
+    minWidth: 90,
     render: (ct) => h('span', { class: 'mono text-secondary' }, `${ct.max_devices} 台`),
   },
   {
@@ -373,7 +369,7 @@ const columns = computed<DataTableColumns<any>>(() => [
       {
         title: '次数',
         key: 'free_unbinds',
-        width: 62,
+        width: 68,
         render: (ct) =>
           ct.free_unbinds > 0
             ? h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, `${ct.free_unbinds} 次`)
@@ -382,7 +378,7 @@ const columns = computed<DataTableColumns<any>>(() => [
       {
         title: '周期',
         key: 'free_unbind_period_days',
-        width: 64,
+        width: 68,
         render: (ct) =>
           ct.free_unbinds > 0
             ? h(
@@ -402,7 +398,7 @@ const columns = computed<DataTableColumns<any>>(() => [
       {
         title: '次数',
         key: 'hwid_use_limit',
-        width: 62,
+        width: 68,
         render: (ct) =>
           ct.hwid_use_limit > 0
             ? h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, `${ct.hwid_use_limit} 次`)
@@ -411,7 +407,7 @@ const columns = computed<DataTableColumns<any>>(() => [
       {
         title: '周期',
         key: 'hwid_use_period_days',
-        width: 64,
+        width: 68,
         render: (ct) =>
           ct.hwid_use_limit > 0
             ? h(
@@ -426,20 +422,20 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '前缀',
     key: 'prefix',
-    width: 68,
+    width: 78,
     render: (ct) => h('span', { class: 'mono muted' }, ct.prefix || '—'),
   },
   {
     title: '状态',
     key: 'enabled',
-    width: 64,
+    width: 78,
     render: (ct) =>
       h(NTag, { size: 'small', bordered: false, type: ct.enabled ? 'success' : 'default' }, () => (ct.enabled ? '启用' : '停用')),
   },
   {
     title: '代理制卡',
     key: 'agent_allowed',
-    width: 84,
+    width: 88,
     render: (ct) =>
       h(NTag, { size: 'small', bordered: false, type: ct.agent_allowed ? 'info' : 'default' }, () =>
         ct.agent_allowed ? '允许' : '禁止',
@@ -448,7 +444,7 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '操作',
     key: 'actions',
-    width: 152,
+    width: 158,
     align: 'right',
     fixed: 'right',
     render: (ct) =>
@@ -499,7 +495,7 @@ const columns = computed<DataTableColumns<any>>(() => [
         :row-key="(r: any) => r.id"
         :bordered="false"
         :single-line="false"
-        :scroll-x="1134"
+        :scroll-x="1200"
         flex-height
       />
     </NCard>

@@ -185,11 +185,11 @@ const hasAnyRowAction = computed(() => allowFreeze.value || allowBan.value || al
 
 const tableScrollX = computed(
   () =>
-    580
-    + (showAppCol.value ? 86 : 0)
-    + (showCost.value ? 74 : 0)
-    + (showOwnerCol.value ? 78 : 0)
-    + (hasAnyRowAction.value ? 168 : 0),
+    670
+    + (showAppCol.value ? 136 : 0)
+    + (showCost.value ? 92 : 0)
+    + (showOwnerCol.value ? 96 : 0)
+    + (hasAnyRowAction.value ? 174 : 0),
 )
 
 const hasActiveFilters = computed(
@@ -435,7 +435,7 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '卡密凭证',
     key: 'card_key',
-    minWidth: 186,
+    width: 224,
     render: c =>
       h('div', { style: 'display:flex;flex-direction:column;gap:2px;' }, [
         h('div', { style: 'display:flex;align-items:center;gap:4px;white-space:nowrap;' }, [
@@ -443,7 +443,7 @@ const columns = computed<DataTableColumns<any>>(() => [
             'span',
             {
               class: 'mono',
-              style: `font-size:12px;font-weight:500;${c.status === 'banned' ? 'text-decoration:line-through;opacity:0.55;' : ''}`,
+              style: `font-size:12.5px;font-weight:500;${c.status === 'banned' ? 'text-decoration:line-through;opacity:0.55;' : ''}`,
             },
             c.card_key,
           ),
@@ -457,7 +457,7 @@ const columns = computed<DataTableColumns<any>>(() => [
         {
           title: '所属应用',
           key: 'app_id',
-          width: 86,
+          minWidth: 136,
           ellipsis: { tooltip: true },
           render: (c: any) => h(NTag, { size: 'small', bordered: false }, () => agentAppNameMap.value.get(c.app_id) || c.app_id),
         },
@@ -466,13 +466,13 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '卡种',
     key: 'card_type',
-    width: 72,
+    minWidth: 120,
     ellipsis: { tooltip: true },
   },
   {
     title: '状态',
     key: 'display_status',
-    width: 68,
+    width: 84,
     render: (c) => {
       const m = CARD_STATUS_TAG[c.display_status] ?? { label: c.display_status, type: 'default' as const }
       return h(NTag, { size: 'small', bordered: false, type: m.type }, () => m.label)
@@ -481,17 +481,16 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '激活时间',
     key: 'activated_at',
-    width: 126,
+    width: 146,
     render: c =>
       c.activated_at
-        ? h('span', { class: 'mono text-secondary', style: 'font-size:11.5px;white-space:nowrap;' }, fmtTime(c.activated_at))
+        ? h('span', { class: 'mono text-secondary', style: 'font-size:12px;white-space:nowrap;' }, fmtTime(c.activated_at))
         : h('span', { class: 'mono muted' }, '—'),
   },
   {
     title: '剩余时长',
     key: 'remaining',
-    width: 88,
-    align: 'right',
+    width: 96,
     render: c =>
       h(
         'span',
@@ -504,8 +503,7 @@ const columns = computed<DataTableColumns<any>>(() => [
         {
           title: '拿货成本',
           key: 'cost',
-          width: 74,
-          align: 'right' as const,
+          width: 92,
           render: (c: any) =>
             h('span', { class: 'mono text-secondary', style: 'font-size:12px;white-space:nowrap;' }, fmtYuan(c.cost)),
         },
@@ -516,7 +514,7 @@ const columns = computed<DataTableColumns<any>>(() => [
         {
           title: '归属代理',
           key: 'owner_name',
-          width: 78,
+          minWidth: 96,
           ellipsis: { tooltip: true },
           render: (c: any) =>
             c.owner_agent_id && c.owner_name
@@ -540,7 +538,7 @@ const columns = computed<DataTableColumns<any>>(() => [
         {
           title: '操作',
           key: 'actions',
-          width: 168,
+          width: 174,
           align: 'right' as const,
           fixed: 'right' as const,
           render: (c: any) => {
@@ -635,32 +633,30 @@ defineExpose({
 
 <template>
   <div class="acp-wrap">
-    <!-- 筛选条：时间范围左右齐平 + 条件筛选与搜索 -->
+    <!-- 统一紧凑流式筛选条：宽屏单行一气呵成，窄屏按「时间组 / 属性检索组」自然换行左对齐 -->
     <div class="acp-toolbar">
-      <div class="acp-toolbar-row acp-row-between">
-        <div class="acp-toolbar-group">
-          <NRadioGroup
-            v-if="showScopeToggle && !hideScopeToggle"
-            :value="scope"
-            size="small"
-            @update:value="(v: 'mine' | 'subtree') => { scope = v; emit('update:scope', v); reloadFromFirstPage(); }"
-          >
-            <NRadioButton value="mine">仅本人</NRadioButton>
-            <NRadioButton value="subtree">含下级</NRadioButton>
-          </NRadioGroup>
+      <div class="acp-toolbar-group">
+        <NRadioGroup
+          v-if="showScopeToggle && !hideScopeToggle"
+          :value="scope"
+          size="small"
+          @update:value="(v: 'mine' | 'subtree') => { scope = v; emit('update:scope', v); reloadFromFirstPage(); }"
+        >
+          <NRadioButton value="mine">仅本人</NRadioButton>
+          <NRadioButton value="subtree">含下级</NRadioButton>
+        </NRadioGroup>
 
-          <NRadioGroup
-            :value="timePreset === 'custom' ? '' : timePreset"
-            size="small"
-            @update:value="(v: TimePreset) => selectPreset(v)"
-          >
-            <NRadioButton value="all">全部</NRadioButton>
-            <NRadioButton value="today">今日</NRadioButton>
-            <NRadioButton value="7d">近 7 天</NRadioButton>
-            <NRadioButton value="30d">近 30 天</NRadioButton>
-            <NRadioButton value="month">本月</NRadioButton>
-          </NRadioGroup>
-        </div>
+        <NRadioGroup
+          :value="timePreset === 'custom' ? '' : timePreset"
+          size="small"
+          @update:value="(v: TimePreset) => selectPreset(v)"
+        >
+          <NRadioButton value="all">全部</NRadioButton>
+          <NRadioButton value="today">今日</NRadioButton>
+          <NRadioButton value="7d">近 7 天</NRadioButton>
+          <NRadioButton value="30d">近 30 天</NRadioButton>
+          <NRadioButton value="month">本月</NRadioButton>
+        </NRadioGroup>
 
         <NDatePicker
           :value="customRange"
@@ -670,25 +666,27 @@ defineExpose({
           format="yyyy/MM/dd HH:mm"
           start-placeholder="开始日期"
           end-placeholder="结束日期"
-          style="width: 288px; max-width: 100%;"
+          style="width: 262px; max-width: 100%;"
           @update:value="onCustomRangeChange"
         />
       </div>
 
-      <div class="acp-toolbar-row">
+      <span class="toolbar-sep acp-sep" />
+
+      <div class="acp-toolbar-group">
         <NSelect
           v-if="showAppCol"
           :value="selectedAppId"
           :options="appOptions"
           size="small"
-          style="width: 116px;"
+          style="width: 118px;"
           @update:value="(v: string) => { selectedAppId = v; selectedCardType = ''; reloadFromFirstPage(); }"
         />
         <NSelect
           :value="activationState"
           :options="activationStateOptions"
           size="small"
-          style="width: 106px;"
+          style="width: 102px;"
           @update:value="(v: ActivationState) => { activationState = v; reloadFromFirstPage(); }"
         />
         <NSelect
@@ -696,7 +694,7 @@ defineExpose({
           :options="cardTypeOptions"
           size="small"
           filterable
-          style="width: 136px;"
+          style="width: 132px;"
           @update:value="(v: string) => { selectedCardType = v; reloadFromFirstPage(); }"
         />
         <NInput
@@ -704,7 +702,7 @@ defineExpose({
           size="small"
           clearable
           placeholder="搜卡密 / 备注 / 批次"
-          style="flex: 1; min-width: 168px; max-width: 260px;"
+          style="width: 192px;"
           @keyup.enter="reloadFromFirstPage"
           @clear="reloadFromFirstPage"
         >
@@ -868,22 +866,12 @@ defineExpose({
 
 .acp-toolbar {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 9px 14px;
-  border-bottom: 1px solid var(--yq-divider);
-  flex-shrink: 0;
-}
-
-.acp-toolbar-row {
-  display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-}
-
-.acp-row-between {
-  justify-content: space-between;
+  padding: 9px 16px;
+  border-bottom: 1px solid var(--yq-divider);
+  flex-shrink: 0;
 }
 
 .acp-toolbar-group {
@@ -893,10 +881,16 @@ defineExpose({
   gap: 8px;
 }
 
+@media (max-width: 1560px) {
+  .acp-sep {
+    display: none;
+  }
+}
+
 .acp-stats-strip {
   display: flex;
   align-items: center;
-  padding: 8px 14px;
+  padding: 8px 16px;
   background-color: var(--yq-surface-soft);
   border-bottom: 1px solid var(--yq-divider);
   flex-shrink: 0;
@@ -939,7 +933,7 @@ defineExpose({
 
 .acp-table :deep(.n-data-table-th),
 .acp-table :deep(.n-data-table-td) {
-  padding-left: 8px;
-  padding-right: 8px;
+  padding-left: 12px;
+  padding-right: 12px;
 }
 </style>

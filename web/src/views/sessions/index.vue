@@ -93,7 +93,7 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '登录凭证',
     key: 'card_key',
-    width: 240,
+    width: 224,
     render: s =>
       s.is_trial
         ? h(NTag, { size: 'small', bordered: false, type: 'info' }, () => '免费试用')
@@ -106,7 +106,7 @@ const columns = computed<DataTableColumns<any>>(() => [
     ? [{
         title: '所属应用',
         key: 'app_id',
-        width: 136,
+        minWidth: 128,
         ellipsis: { tooltip: true },
         render: (s: any) => h('span', { style: 'font-size:12.5px;' }, s.app_name || s.app_id),
       }]
@@ -114,7 +114,7 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '卡种 / 归属',
     key: 'card_type',
-    width: 148,
+    minWidth: 148,
     ellipsis: { tooltip: true },
     render: s =>
       s.is_trial
@@ -127,11 +127,11 @@ const columns = computed<DataTableColumns<any>>(() => [
   {
     title: '设备码 (HWID)',
     key: 'hwid',
-    minWidth: 200,
+    minWidth: 210,
     ellipsis: { tooltip: true },
     render: s =>
-      h('div', { style: 'display:flex;align-items:center;gap:4px;' }, [
-        h('span', { class: 'mono text-secondary truncate', style: 'font-size:12.5px;max-width:200px;' }, s.hwid),
+      h('div', { style: 'display:flex;align-items:center;gap:4px;min-width:0;' }, [
+        h('span', { class: 'mono text-secondary truncate', style: 'font-size:12.5px;' }, s.hwid),
         h(CopyBtn, { text: s.hwid, label: '已复制设备码', tooltip: '复制 HWID' }),
       ]),
   },
@@ -250,24 +250,22 @@ const columns = computed<DataTableColumns<any>>(() => [
 
     <n-card bordered class="table-card-fill">
       <div class="table-toolbar">
-        <div class="table-toolbar-left">
-          <n-input
-            v-model:value="search"
-            size="small"
-            clearable
-            placeholder="搜索卡密 / 设备码 / IP"
-            style="width: 240px;"
-            @keyup.enter="page = 1; load()"
-            @clear="page = 1; load()"
-          >
-            <template #prefix>
-              <n-icon :size="13" class="muted"><Search /></n-icon>
-            </template>
-          </n-input>
-          <n-button size="small" secondary @click="page = 1; load()">查询</n-button>
-          <n-button v-if="search.trim()" size="small" quaternary @click="search = ''; page = 1; load()">重置</n-button>
-        </div>
-        <span class="mono muted" style="font-size: 12px;">共 {{ total }} 个在线会话</span>
+        <n-input
+          v-model:value="search"
+          size="small"
+          clearable
+          placeholder="搜索卡密 / 设备码 / IP"
+          style="width: 240px;"
+          @keyup.enter="page = 1; load()"
+          @clear="page = 1; load()"
+        >
+          <template #prefix>
+            <n-icon :size="13" class="muted"><Search /></n-icon>
+          </template>
+        </n-input>
+        <n-button size="small" secondary @click="page = 1; load()">查询</n-button>
+        <n-button v-if="search.trim()" size="small" quaternary @click="search = ''; page = 1; load()">重置</n-button>
+        <span class="table-toolbar-meta mono">共 {{ total }} 个在线会话</span>
       </div>
       <n-data-table
         :columns="columns"
