@@ -95,7 +95,7 @@ export function registerAgentRoutes(app: FastifyInstance): void {
   // ================= 管理员侧代理管理 =================
   app.get('/admin/api/agents', { preHandler: requireAdmin() }, async (req, reply) => {
     const q = (req.query ?? {}) as Record<string, string | undefined>;
-    const p = paging(q);
+    const p = paging(q, 1000);
     return ok(reply, listAgents({ q: q.q, page: p.page, pageSize: p.pageSize }));
   });
 

@@ -251,7 +251,7 @@ export function listAgents(opts: { parentId?: number; subtreeOf?: AgentRow; q?: 
      FROM agents a
      LEFT JOIN agents p ON p.id = a.parent_id
      WHERE ${sqlWhere}
-     ORDER BY a.level ASC, a.id DESC
+     ORDER BY a.path ASC, a.id ASC
      LIMIT ? OFFSET ?`,
     ...params,
     opts.pageSize,

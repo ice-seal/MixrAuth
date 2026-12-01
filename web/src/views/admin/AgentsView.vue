@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, h, onMounted, reactive, ref } from 'vue';
+import { computed, h, onMounted, reactive, ref, watch } from 'vue';
 import {
   NCard,
   NTabs,
@@ -22,19 +22,40 @@ import {
   NEmpty,
   NTooltip,
   type DataTableColumns,
+  type DataTableRowKey,
 } from 'naive-ui';
-import { Plus } from 'lucide-vue-next';
+import { Plus, Search, ChevronsUpDown } from 'lucide-vue-next';
 import { adminApi } from '@/lib/http';
 import { AGENT_CAP_LABELS, fmtTime, fmtYuan } from '@/lib/format';
 import { useAppStore } from '@/stores/app';
 import { confirmAction, notify } from '@/ui/toast';
 
+interface AgentTreeNode {
+  id: number;
+  username: string;
+  nickname: string;
+  status: string;
+  parent_id: number | null;
+  parent_username?: string | null;
+  level: number;
+  balance: number;
+  max_sub_agents: number;
+  note: string;
+  caps: string[];
+  perms: any[];
+  card_count: number;
+  sub_agent_count: number;
+  created_at: number;
+  children?: AgentTreeNode[];
+}
+
 const store = useAppStore();
 const tab = ref<'agents' | 'ledger' | 'notices'>('agents');
 
-const agents = ref<any[]>([]);
+const agents = ref<AgentTreeNode[]>([]);
 const agentTotal = ref(0);
-const agentPage = ref(1);
+const agentSearch = ref('');
+const expandedKeys = ref<DataTableRowKey[]>([]);
 const allCardTypes = ref<Array<{ id: number; app_id: string; name: string; price: number }>>([]);
 
 const ledger = ref<any[]>([]);
@@ -52,10 +73,85 @@ async function loadAllCardTypes() {
   allCardTypes.value = res;
 }
 
+function collectParentKeys(nodes: AgentTreeNode[], out: DataTableRowKey[] = []): DataTableRowKey[] {
+  for (const n of nodes) {
+    if (n.children && n.children.length > 0) {
+      out.push(n.id);
+      collectParentKeys(n.children, out);
+    }
+  }
+  return out;
+}
+
+const agentTree = computed<AgentTreeNode[]>(() => {
+  const map = new Map<number, AgentTreeNode>();
+  for (const a of agents.value) {
+    map.set(a.id, { ...a });
+  }
+  const roots: AgentTreeNode[] = [];
+  for (const a of agents.value) {
+    const node = map.get(a.id)!;
+    if (node.parent_id && map.has(node.parent_id)) {
+      const parent = map.get(node.parent_id)!;
+      if (!parent.children) parent.children = [];
+      parent.children.push(node);
+    } else {
+      roots.push(node);
+    }
+  }
+  return roots;
+});
+
+const filteredAgentTree = computed<AgentTreeNode[]>(() => {
+  const q = agentSearch.value.trim().toLowerCase();
+  if (!q) return agentTree.value;
+  function filterNodes(nodes: AgentTreeNode[]): AgentTreeNode[] {
+    const out: AgentTreeNode[] = [];
+    for (const n of nodes) {
+      const selfHit =
+        n.username.toLowerCase().includes(q) ||
+        (n.nickname || '').toLowerCase().includes(q) ||
+        (n.note || '').toLowerCase().includes(q) ||
+        (n.parent_username || '').toLowerCase().includes(q);
+      const childHits = n.children ? filterNodes(n.children) : [];
+      if (selfHit || childHits.length > 0) {
+        out.push(childHits.length > 0 ? { ...n, children: childHits } : { ...n, children: undefined });
+      }
+    }
+    return out;
+  }
+  return filterNodes(agentTree.value);
+});
+
+const allParentKeys = computed(() => collectParentKeys(filteredAgentTree.value));
+const isAllExpanded = computed(
+  () => allParentKeys.value.length > 0 && allParentKeys.value.every((k) => expandedKeys.value.includes(k)),
+);
+
+function toggleExpandAll() {
+  expandedKeys.value = isAllExpanded.value ? [] : [...allParentKeys.value];
+}
+
+watch(agentSearch, () => {
+  if (agentSearch.value.trim()) {
+    expandedKeys.value = [...allParentKeys.value];
+  }
+});
+
+const levelStats = computed(() => {
+  const counts: Record<number, number> = { 1: 0, 2: 0, 3: 0 };
+  for (const a of agents.value) {
+    const lv = Math.min(3, Math.max(1, a.level || 1));
+    counts[lv] = (counts[lv] ?? 0) + 1;
+  }
+  return counts;
+});
+
 async function loadAgents() {
-  const r = await adminApi.get<{ total: number; items: any[] }>(`/agents?page=${agentPage.value}&pageSize=20`);
+  const r = await adminApi.get<{ total: number; items: AgentTreeNode[] }>('/agents?page=1&pageSize=1000');
   agents.value = r.items;
   agentTotal.value = r.total;
+  expandedKeys.value = collectParentKeys(agentTree.value);
 }
 
 async function loadLedger() {
@@ -77,6 +173,7 @@ const modalOpen = ref(false);
 const saving = ref(false);
 const editingId = ref<number | null>(null);
 const agForm = reactive({
+  parent_id: null as number | null,
   username: '',
   password: '',
   nickname: '',
@@ -88,21 +185,75 @@ const agForm = reactive({
   permMap: {} as Record<number, { enabled: boolean; price_yuan: number }>,
 });
 
-function openCreate() {
-  editingId.value = null;
+const parentOptions = computed(() => [
+  { label: '直属（一级代理）', value: 0 },
+  ...agents.value
+    .filter((a) => a.level < 3 && a.status === 'enabled')
+    .map((a) => ({
+      label: `${'　'.repeat(Math.max(0, a.level - 1))}${a.level > 1 ? '└ ' : ''}${a.username}${a.nickname ? ` (${a.nickname})` : ''} · L${a.level}`,
+      value: a.id,
+    })),
+]);
+
+const selectedParent = computed(() =>
+  agForm.parent_id ? agents.value.find((a) => a.id === agForm.parent_id) ?? null : null,
+);
+
+const modalCardTypes = computed(() => {
+  const p = selectedParent.value;
+  if (!editingId.value && p) {
+    const allowed = new Map<number, number>(p.perms.map((x: any) => [x.card_type_id, x.effective_price]));
+    return allCardTypes.value
+      .filter((ct) => allowed.has(ct.id))
+      .map((ct) => ({ ...ct, min_yuan: (allowed.get(ct.id) ?? ct.price) / 100 }));
+  }
+  return allCardTypes.value.map((ct) => ({ ...ct, min_yuan: 0 }));
+});
+
+const modalCapsEntries = computed(() => {
+  const p = selectedParent.value;
+  if (!editingId.value && p) {
+    const allowed = new Set(p.caps);
+    return Object.entries(AGENT_CAP_LABELS).filter(([k]) => allowed.has(k));
+  }
+  return Object.entries(AGENT_CAP_LABELS);
+});
+
+function applyParentDefaults(parentId: number | null) {
+  agForm.parent_id = parentId;
+  const p = parentId ? agents.value.find((a) => a.id === parentId) ?? null : null;
   const pm: Record<number, { enabled: boolean; price_yuan: number }> = {};
-  for (const ct of allCardTypes.value) pm[ct.id] = { enabled: false, price_yuan: ct.price / 100 };
+  if (p) {
+    const parentPriceMap = new Map<number, number>(p.perms.map((x: any) => [x.card_type_id, x.effective_price]));
+    for (const ct of allCardTypes.value) {
+      const floor = parentPriceMap.get(ct.id);
+      pm[ct.id] = { enabled: floor !== undefined, price_yuan: (floor !== undefined ? floor : ct.price) / 100 };
+    }
+    agForm.caps = [...p.caps.filter((c) => p.level < 2 || c !== 'sub_agent')];
+    agForm.max_sub_agents = p.level >= 2 ? 0 : 3;
+  } else {
+    for (const ct of allCardTypes.value) pm[ct.id] = { enabled: false, price_yuan: ct.price / 100 };
+    agForm.caps = ['unbind', 'sub_agent'];
+    agForm.max_sub_agents = 3;
+  }
+  agForm.permMap = pm;
+}
+
+function openCreate(parent?: AgentTreeNode) {
+  editingId.value = null;
   Object.assign(agForm, {
+    parent_id: parent?.id ?? null,
     username: '',
     password: '',
     nickname: '',
     balance_yuan: 0,
-    max_sub_agents: 3,
+    max_sub_agents: parent && parent.level >= 2 ? 0 : 3,
     status: 'enabled',
     note: '',
     caps: ['unbind', 'sub_agent'],
-    permMap: pm,
+    permMap: {},
   });
+  applyParentDefaults(parent?.id ?? null);
   modalOpen.value = true;
 }
 
@@ -115,6 +266,7 @@ function openEdit(ag: any) {
     pm[ct.id] = { enabled: p !== undefined, price_yuan: (p !== undefined ? p : ct.price) / 100 };
   }
   Object.assign(agForm, {
+    parent_id: ag.parent_id ?? null,
     username: ag.username,
     password: '',
     nickname: ag.nickname,
@@ -129,8 +281,9 @@ function openEdit(ag: any) {
 }
 
 async function saveAgent() {
+  const allowedIds = new Set(modalCardTypes.value.map((ct) => ct.id));
   const perms = Object.entries(agForm.permMap)
-    .filter(([, v]) => v.enabled)
+    .filter(([id, v]) => v.enabled && allowedIds.has(Number(id)))
     .map(([id, v]) => ({ card_type_id: Number(id), price: Math.max(0, Math.round(v.price_yuan * 100)) }));
   saving.value = true;
   try {
@@ -147,6 +300,7 @@ async function saveAgent() {
       notify.success('代理信息已更新');
     } else {
       await adminApi.post('/agents', {
+        parent_id: agForm.parent_id || null,
         username: agForm.username.trim(),
         password: agForm.password,
         nickname: agForm.nickname,
@@ -228,25 +382,46 @@ async function delNotice(id: number) {
   await loadNotices();
 }
 
-const agentColumns = computed<DataTableColumns<any>>(() => [
+function levelTagMeta(level: number): { label: string; type: 'info' | 'warning' | 'default' } {
+  if (level <= 1) return { label: '一级 · L1', type: 'info' };
+  if (level === 2) return { label: '二级 · L2', type: 'warning' };
+  return { label: `三级 · L${level}`, type: 'default' };
+}
+
+function agentRowClass(row: AgentTreeNode): string {
+  if (row.level === 2) return 'agent-row-l2';
+  if (row.level >= 3) return 'agent-row-l3';
+  return '';
+}
+
+const agentColumns = computed<DataTableColumns<AgentTreeNode>>(() => [
   {
     title: '代理账号',
     key: 'username',
-    width: 210,
+    width: 320,
     render: (ag) =>
-      h('div', null, [
-        h('div', { style: 'font-weight:500;' }, [
-          ag.username,
-          ag.nickname ? h('span', { class: 'muted', style: 'margin-left:6px;font-weight:400;font-size:12px;' }, `(${ag.nickname})`) : null,
+      h('div', { class: 'agent-tree-cell' }, [
+        ag.level > 1 ? h('span', { class: 'agent-tree-branch', 'aria-hidden': 'true' }) : null,
+        h('div', { style: 'min-width: 0;' }, [
+          h('div', { style: 'display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;font-weight:500;' }, [
+            h('span', null, ag.username),
+            ag.nickname ? h('span', { class: 'muted', style: 'font-weight:400;font-size:12px;' }, `(${ag.nickname})`) : null,
+            ag.sub_agent_count > 0
+              ? h(NTag, { size: 'tiny', bordered: false, type: 'info', class: 'mono' }, () => `${ag.sub_agent_count} 下级`)
+              : null,
+          ]),
+          h('div', { class: 'muted', style: 'font-size:11.5px;' }, ag.note || fmtTime(ag.created_at)),
         ]),
-        h('div', { class: 'muted', style: 'font-size:11.5px;' }, ag.note || fmtTime(ag.created_at)),
       ]),
   },
   {
     title: '层级',
     key: 'level',
-    width: 72,
-    render: (ag) => h('span', { class: 'mono', style: 'font-size:12.5px;' }, `L${ag.level}`),
+    width: 96,
+    render: (ag) => {
+      const m = levelTagMeta(ag.level);
+      return h(NTag, { size: 'small', bordered: false, type: m.type, class: 'mono' }, () => m.label);
+    },
   },
   {
     title: '上级代理',
@@ -267,25 +442,25 @@ const agentColumns = computed<DataTableColumns<any>>(() => [
   {
     title: '授权卡种',
     key: 'perms',
-    width: 92,
+    width: 88,
     render: (ag) => h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, `${ag.perms.length} 种`),
   },
   {
     title: '累计制卡',
     key: 'card_count',
-    width: 92,
+    width: 88,
     render: (ag) => h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, `${ag.card_count} 张`),
   },
   {
     title: '状态',
     key: 'status',
-    width: 82,
+    width: 80,
     render: (ag) => h(NTag, { size: 'small', bordered: false, type: ag.status === 'enabled' ? 'success' : 'error' }, () => (ag.status === 'enabled' ? '正常' : '冻结')),
   },
   {
     title: '操作',
     key: 'actions',
-    width: 150,
+    width: 196,
     fixed: 'right',
     render: (ag) =>
       store.canWrite
@@ -303,6 +478,9 @@ const agentColumns = computed<DataTableColumns<any>>(() => [
               },
               () => '充扣',
             ),
+            ag.level < 3
+              ? h(NButton, { text: true, size: 'small', type: 'primary', onClick: () => openCreate(ag) }, () => '加下级')
+              : null,
             h(NButton, { text: true, size: 'small', onClick: () => openEdit(ag) }, () => '编辑'),
             h(NButton, { text: true, size: 'small', type: 'error', onClick: () => removeAgent(ag) }, () => '删除'),
           ])
@@ -340,7 +518,7 @@ const ledgerColumns: DataTableColumns<any> = [
       <div>
         <NTooltip v-if="tab === 'agents'" :disabled="store.canWrite">
           <template #trigger>
-            <NButton type="primary" :disabled="!store.canWrite" @click="openCreate">
+            <NButton type="primary" :disabled="!store.canWrite" @click="openCreate()">
               <template #icon><NIcon :size="15"><Plus /></NIcon></template>
               新增代理
             </NButton>
@@ -366,10 +544,39 @@ const ledgerColumns: DataTableColumns<any> = [
     </NTabs>
 
     <NCard v-if="tab === 'agents'" bordered class="table-card-fill">
-      <NDataTable :columns="agentColumns" :data="agents" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="960" flex-height remote />
+      <div class="agent-tree-toolbar">
+        <NInput
+          v-model:value="agentSearch"
+          clearable
+          placeholder="搜索代理账号 / 昵称 / 备注"
+          style="width: 260px;"
+        >
+          <template #prefix>
+            <NIcon :size="14" class="muted"><Search /></NIcon>
+          </template>
+        </NInput>
+        <NButton v-if="allParentKeys.length > 0" secondary size="small" @click="toggleExpandAll">
+          <template #icon><NIcon :size="14"><ChevronsUpDown /></NIcon></template>
+          {{ isAllExpanded ? '全部折叠' : '全部展开' }}
+        </NButton>
+      </div>
+      <NDataTable
+        v-model:expanded-row-keys="expandedKeys"
+        class="agent-tree-table"
+        :columns="agentColumns"
+        :data="filteredAgentTree"
+        :row-key="(r: AgentTreeNode) => r.id"
+        :row-class-name="agentRowClass"
+        :indent="24"
+        :bordered="false"
+        :scroll-x="1100"
+        flex-height
+      />
       <div class="table-card-footer">
-        <span class="muted" style="font-size: 12.5px;">共 {{ agentTotal }} 位代理商</span>
-        <NPagination :page="agentPage" :page-size="20" :item-count="agentTotal" size="small" @update:page="(p: number) => { agentPage = p; loadAgents(); }" />
+        <span class="muted" style="font-size: 12.5px;">
+          共 {{ agentTotal }} 位代理商（一级 {{ levelStats[1] }} · 二级 {{ levelStats[2] }} · 三级 {{ levelStats[3] }}）
+        </span>
+        <span class="muted" style="font-size: 12px;">树形层级展示，点击账号左侧箭头可折叠或展开下级分支</span>
       </div>
     </NCard>
 
@@ -403,8 +610,20 @@ const ledgerColumns: DataTableColumns<any> = [
     </NCard>
 
     <!-- 新增/编辑代理 Modal（680px） -->
-    <NModal v-model:show="modalOpen" preset="card" :title="editingId ? `编辑代理 · ${agForm.username}` : '新增一级代理'" style="width: 680px;">
+    <NModal
+      v-model:show="modalOpen"
+      preset="card"
+      :title="editingId ? `编辑代理 · ${agForm.username}` : selectedParent ? `新增下级代理（上级：${selectedParent.username}）` : '新增一级代理'"
+      style="width: 680px;"
+    >
       <NForm label-placement="top">
+        <NFormItem v-if="!editingId" label="所属上级代理">
+          <NSelect
+            :value="agForm.parent_id ?? 0"
+            :options="parentOptions"
+            @update:value="(v: number) => applyParentDefaults(v || null)"
+          />
+        </NFormItem>
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px;">
           <NFormItem label="代理用户名">
             <NInput v-model:value="agForm.username" :disabled="!!editingId" class="mono" />
@@ -433,16 +652,21 @@ const ledgerColumns: DataTableColumns<any> = [
           <div style="font-size: 13px; font-weight: 500; margin-bottom: 10px;">代理能力权限</div>
           <NCheckboxGroup v-model:value="agForm.caps">
             <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;">
-              <NCheckbox v-for="(label, key) in AGENT_CAP_LABELS" :key="key" :value="key" :label="label" />
+              <NCheckbox v-for="[key, label] in modalCapsEntries" :key="key" :value="key" :label="label" />
             </div>
           </NCheckboxGroup>
         </div>
 
         <div>
-          <div style="font-size: 13px; font-weight: 500; margin-bottom: 8px;">授权卡种与拿货价（元）</div>
+          <div style="font-size: 13px; font-weight: 500; margin-bottom: 8px;">
+            授权卡种与拿货价（元）
+            <span v-if="!editingId && selectedParent" class="muted" style="font-weight: 400; font-size: 12px; margin-left: 6px;">
+              不能低于上级「{{ selectedParent.username }}」的拿货价
+            </span>
+          </div>
           <div class="soft-panel" style="max-height: 200px; overflow-y: auto; padding: 8px 12px;">
             <div
-              v-for="ct in allCardTypes"
+              v-for="ct in modalCardTypes"
               :key="ct.id"
               class="flex-between"
               style="padding: 6px 0; border-bottom: 1px solid var(--yq-divider);"
@@ -450,17 +674,20 @@ const ledgerColumns: DataTableColumns<any> = [
               <NCheckbox v-model:checked="agForm.permMap[ct.id]!.enabled">
                 <NTag size="small" :bordered="false" class="mono" style="margin-right: 6px;">{{ ct.app_id }}</NTag>
                 <span>{{ ct.name }}</span>
+                <span v-if="!editingId && selectedParent" class="mono muted" style="margin-left: 6px; font-size: 11.5px;">
+                  (底价 ¥{{ ct.min_yuan.toFixed(2) }})
+                </span>
               </NCheckbox>
               <NInputNumber
                 v-if="agForm.permMap[ct.id]?.enabled"
                 v-model:value="agForm.permMap[ct.id]!.price_yuan"
                 size="small"
-                :min="0"
+                :min="ct.min_yuan"
                 :precision="2"
                 style="width: 116px;"
               />
             </div>
-            <NEmpty v-if="allCardTypes.length === 0" size="small" description="暂无允许代理制卡的卡种" />
+            <NEmpty v-if="modalCardTypes.length === 0" size="small" description="暂无允许授权的卡种" />
           </div>
         </div>
       </NForm>
@@ -509,3 +736,60 @@ const ledgerColumns: DataTableColumns<any> = [
     </NModal>
   </div>
 </template>
+
+<style scoped>
+.agent-tree-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--yq-divider);
+  flex-shrink: 0;
+}
+
+.agent-tree-table :deep(.n-data-table-td:first-child) {
+  white-space: nowrap;
+}
+
+.agent-tree-table :deep(.n-data-table-expand-trigger),
+.agent-tree-table :deep(.n-data-table-expand-placeholder) {
+  vertical-align: middle;
+}
+
+.agent-tree-table :deep(.agent-tree-cell) {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  vertical-align: middle;
+  white-space: normal;
+}
+
+.agent-tree-table :deep(.agent-tree-branch) {
+  display: inline-block;
+  width: 14px;
+  height: 16px;
+  margin-top: -8px;
+  border-left: 1.5px solid var(--yq-primary);
+  border-bottom: 1.5px solid var(--yq-primary);
+  border-bottom-left-radius: 4px;
+  opacity: 0.5;
+  flex-shrink: 0;
+}
+
+.agent-tree-table :deep(.n-data-table-tr.agent-row-l2:not(:hover) td) {
+  background-color: rgba(43, 122, 140, 0.032);
+}
+
+.agent-tree-table :deep(.n-data-table-tr.agent-row-l3:not(:hover) td) {
+  background-color: rgba(43, 122, 140, 0.068);
+}
+
+:global(.dark) .agent-tree-table :deep(.n-data-table-tr.agent-row-l2:not(:hover) td) {
+  background-color: rgba(91, 184, 201, 0.05);
+}
+
+:global(.dark) .agent-tree-table :deep(.n-data-table-tr.agent-row-l3:not(:hover) td) {
+  background-color: rgba(91, 184, 201, 0.095);
+}
+</style>
