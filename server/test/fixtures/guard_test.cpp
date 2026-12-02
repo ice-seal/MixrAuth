@@ -14,6 +14,11 @@
 using namespace mixr::guard;
 
 MIXR_GUARD_INSTALL_TLS()
+MIXR_GUARD_DEFINE_SEAL(true)
+
+static int g_dispatch_hit = 0;
+static void test_real_handler(int v) noexcept { g_dispatch_hit = v + 100; }
+static void test_poison_handler(int v) noexcept { g_dispatch_hit = -(v + 1); }
 
 static int fail(const char* tag, const char* detail) {
   std::fprintf(stderr, "[GUARD_FAIL] %s: %s\n", tag, detail ? detail : "");
@@ -63,6 +68,32 @@ int main(int argc, char** argv) {
       return fail("harden_rwx_not_blocked", "VirtualAlloc(RWX) should have been blocked by OS kernel");
     }
     std::printf("GUARD_STRICT_DYN_OK\n");
+    return 0;
+  }
+
+  /* 独立子模式：在被外部测试静态篡改 .text 1 字节后运行，验证构建后静态封签与 GuardEngine 静默毒化精准捕获 */
+  if (argc >= 2 && std::strcmp(argv[1], "--expect-seal-tamper") == 0) {
+    if (!seal::is_sealed()) {
+      return fail("seal_tamper_not_sealed", "expected sealed binary");
+    }
+    if (seal::verify_all_slices_delta<0x7777u>(true) == 0ULL) {
+      return fail("seal_tamper_missed", "static 1-byte .text patch was NOT detected by binary_seal");
+    }
+    GuardEngine eng;
+    GuardConfig ecfg{};
+    ecfg.policy          = POLICY_BALANCED;
+    ecfg.harden_on_start = false;
+    ecfg.hide_main_thread = false;
+    ecfg.enable_watchdog = false;
+    ecfg.exit_on_enforce = false;
+    eng.start(ecfg);
+    bool     poisoned = eng.is_poisoned();
+    uint32_t acc      = eng.accumulated_flags();
+    eng.stop();
+    if (!poisoned || (acc & THREAT_CODE_TAMPER) == 0u) {
+      return fail("seal_tamper_engine", "GuardEngine did not poison on static .text patch");
+    }
+    std::printf("GUARD_STATIC_PATCH_CAUGHT_OK\n");
     return 0;
   }
 
@@ -429,6 +460,11 @@ int main(int argc, char** argv) {
         eng.stop();
         return fail("engine_gate_healthy", "MIXR_GUARD_GATE failed on healthy process");
       }
+      uint64_t inline_d = 0ULL;
+      if (!MIXR_GUARD_INLINE_GATE(eng, 0x4101u, 2u, &inline_d) || inline_d != eng.baseline_digest() || eng.is_poisoned()) {
+        eng.stop();
+        return fail("engine_inline_gate_healthy", "MIXR_GUARD_INLINE_GATE failed on healthy process");
+      }
 
       /* 模拟活体 CE-MCP 管道，验证独立后台隐藏守护线程在无主线程操作时自动捕获并延迟触发 on_enforce */
       auto   pipe_nm = MIXR_WSTR(L"\\\\.\\pipe\\ce_mcp_engine_e2e_88");
@@ -450,6 +486,80 @@ int main(int argc, char** argv) {
       if (InterlockedCompareExchange(&st.enforce_hits, 0, 0) != 1 || (st.enforce_flags & THREAT_MCP_PIPE) == 0u) {
         return fail("engine_auto_enforce", "watchdog did not fire delayed on_enforce for live MCP pipe");
       }
+    }
+
+    /* 7a-4. 阶段 5：静态封签完好核验 + anti_net 零误报防环回 IP 别名劫持 + obf_flow (ObfCall/KeyedDispatch/CFF/HoneyTrap) */
+    {
+      if (!seal::is_sealed()) {
+        return fail("seal_not_applied", "guard_test.exe should have been sealed by mixr_seal");
+      }
+      if (seal::verify_slice_delta<0x3100u, 0u>(true) != 0ULL ||
+          seal::verify_slice_delta<0x3101u, 5u>(true) != 0ULL ||
+          seal::verify_all_slices_delta<0x3102u>(true) != 0ULL) {
+        return fail("seal_clean_verify", "clean sealed binary failed verify_slice_delta");
+      }
+
+      /* anti_net：本地开发地址豁免（零误伤）、远端非本机公网 IP 放行、本机非环回网卡 IP 伪装远端立即触发 THREAT_NET_HIJACK */
+      if (net::check_endpoint_hijack("http://127.0.0.1:8080", true) != THREAT_NONE ||
+          net::check_endpoint_hijack("http://localhost:3000", true) != THREAT_NONE ||
+          net::check_endpoint_hijack("http://203.0.113.99:80", true) != THREAT_NONE) {
+        return fail("anti_net_clean", "false positive in check_endpoint_hijack");
+      }
+      /* 枚举当前主机真实存在的任一非 127.x 本机网卡 IP，模拟远端 IP 被绑到本机环回/网卡别名的场景 */
+      {
+        auto pGetIp = MIXR_LOAD_SYS_API(L"iphlpapi.dll", "GetIpAddrTable", net::detail::PfnGetIpAddrTable);
+        if (pGetIp) {
+          alignas(8) uint8_t buf[4096];
+          ULONG              sz = static_cast<ULONG>(sizeof(buf));
+          if (pGetIp(reinterpret_cast<net::detail::MibIpAddrTableMini*>(buf), &sz, FALSE) == NO_ERROR) {
+            const auto* tbl = reinterpret_cast<const net::detail::MibIpAddrTableMini*>(buf);
+            for (DWORD i = 0; i < tbl->dwNumEntries; ++i) {
+              uint32_t ip = tbl->table[i].dwAddr;
+              uint8_t  a  = static_cast<uint8_t>(ip & 0xFFu);
+              uint8_t  b  = static_cast<uint8_t>((ip >> 8) & 0xFFu);
+              uint8_t  c  = static_cast<uint8_t>((ip >> 16) & 0xFFu);
+              uint8_t  d  = static_cast<uint8_t>((ip >> 24) & 0xFFu);
+              if (a != 0u && a != 127u) {
+                char fake_remote[64];
+                std::snprintf(fake_remote, sizeof(fake_remote), "http://%u.%u.%u.%u:80", a, b, c, d);
+                if (net::check_endpoint_hijack(fake_remote, true) != THREAT_NET_HIJACK) {
+                  return fail("anti_net_local_alias", "failed to detect local-adapter IP alias hijack");
+                }
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      /* obf_flow：MIXR_OBF_CALL + KeyedDispatchEntry 无分支切换 + MIXR_CFF 状态机 + HoneyTrapU64 蜜罐捕获 */
+      if (MIXR_OBF_CALL(&patchable_target_fn, 0x1122334455667788ULL)(5) != patchable_target_fn(5)) {
+        return fail("obf_call_roundtrip", "MIXR_OBF_CALL mismatch");
+      }
+      using TestFn = void (*)(int) noexcept;
+      flow::KeyedDispatchEntry<TestFn> disp;
+      disp.bind(&test_real_handler, &test_poison_handler, 0xCAFEBABE12345678ULL);
+      g_dispatch_hit = 0;
+      disp.resolve(0xCAFEBABE12345678ULL)(7);
+      if (g_dispatch_hit != 107) return fail("keyed_dispatch_real", "expected real handler on matching key");
+      disp.resolve(0xCAFEBABE12345679ULL)(7);
+      if (g_dispatch_hit != -8) return fail("keyed_dispatch_poison", "expected poison handler on mismatched key");
+
+      int cff_acc = 0;
+      MIXR_CFF_BEGIN(0x51A7E1C3u, 10u)
+        MIXR_CFF_CASE(10u) { cff_acc += 3; MIXR_CFF_NEXT(0x51A7E1C3u, 20u); }
+        MIXR_CFF_CASE(20u) { cff_acc *= 4; MIXR_CFF_NEXT(0x51A7E1C3u, 30u); }
+        MIXR_CFF_CASE(30u) { cff_acc += 5; MIXR_CFF_BREAK(0x51A7E1C3u); }
+      MIXR_CFF_END()
+      if (cff_acc != 17) return fail("obf_cff_machine", "MIXR_CFF state machine produced wrong value");
+
+      flow::HoneyTrapU64 honey(0ULL);
+      if (honey.check() != THREAT_NONE) return fail("honey_clean", "clean HoneyTrap flagged");
+      volatile uint64_t* raw_honey = reinterpret_cast<volatile uint64_t*>(&honey);
+      *raw_honey = 1ULL;
+      if (honey.check() != THREAT_HONEY_TRIGGERED) return fail("honey_tamper", "tampered HoneyTrap missed");
+      honey.reset(0ULL);
+      if (honey.check() != THREAT_NONE) return fail("honey_reset", "reset HoneyTrap still flagged");
     }
 
     hook::ClockWatchdog cw;

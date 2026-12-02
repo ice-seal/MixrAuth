@@ -71,6 +71,10 @@
       <DataExecutionPrevention>true</DataExecutionPrevention>
       <CETCompat>true</CETCompat>
     </Link>
+    <PostBuildEvent>
+      <Command>"$(OutDir)mixr_seal.exe" "$(TargetPath)"</Command>
+      <Message>Sealing Release PE binary (.text 8-slice + EntryPoint/TLS RVA) with mixr_seal...</Message>
+    </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\mixrauth.cpp" />
@@ -93,6 +97,16 @@
     <ClInclude Include="..\guard\anti_hook.hpp" />
     <ClInclude Include="..\guard\anti_tooling.hpp" />
     <ClInclude Include="..\guard\anti_ai.hpp" />
+    <ClInclude Include="..\guard\binary_seal.hpp" />
+    <ClInclude Include="..\guard\anti_net.hpp" />
+    <ClInclude Include="..\guard\obf_flow.hpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="mixr_seal.vcxproj">
+      <Project>{A1B2C3D4-0004-4A5B-9C6D-0123456789AC}</Project>
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <LinkLibraryDependencies>false</LinkLibraryDependencies>
+    </ProjectReference>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

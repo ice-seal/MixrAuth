@@ -4,6 +4,11 @@ Microsoft Visual Studio Solution File, Format Version 12.00
 VisualStudioVersion = 17.0.31903.59
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "mixrauth_demo", "mixrauth_demo.vcxproj", "{A1B2C3D4-0003-4A5B-9C6D-0123456789AB}"
+	ProjectSection(ProjectDependencies) = postProject
+		{A1B2C3D4-0004-4A5B-9C6D-0123456789AC} = {A1B2C3D4-0004-4A5B-9C6D-0123456789AC}
+	EndProjectSection
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "mixr_seal", "mixr_seal.vcxproj", "{A1B2C3D4-0004-4A5B-9C6D-0123456789AC}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -15,6 +20,10 @@ Global
 		{A1B2C3D4-0003-4A5B-9C6D-0123456789AB}.Debug|x64.Build.0 = Debug|x64
 		{A1B2C3D4-0003-4A5B-9C6D-0123456789AB}.Release|x64.ActiveCfg = Release|x64
 		{A1B2C3D4-0003-4A5B-9C6D-0123456789AB}.Release|x64.Build.0 = Release|x64
+		{A1B2C3D4-0004-4A5B-9C6D-0123456789AC}.Debug|x64.ActiveCfg = Debug|x64
+		{A1B2C3D4-0004-4A5B-9C6D-0123456789AC}.Debug|x64.Build.0 = Debug|x64
+		{A1B2C3D4-0004-4A5B-9C6D-0123456789AC}.Release|x64.ActiveCfg = Release|x64
+		{A1B2C3D4-0004-4A5B-9C6D-0123456789AC}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

@@ -21,6 +21,9 @@
 | `anti_hook.hpp` | 函数头 Inline Hook 检测、**全 `.text` 写时复制（CoW）批扫描**（即使改完还原仍留痕捕获）、系统 API 磁盘原件只读比对、IAT 合法性、防变速时钟、调用者 `_ReturnAddress()` 校验、线程起始地址审计与 Manual-Map 扫描 |
 | `anti_tooling.hpp` | 只读枚举 `\\.\pipe\*` 捕获 AI-MCP（CE-MCP / IDA-MCP / Frida）桥接管道、已加载注入模块审计、分析驱动与工具进程探针 |
 | `anti_ai.hpp` | 可选合规商业版权 / EULA / 标准 PE `VS_VERSION_INFO` 元数据宏（`MIXR_GUARD_PE_VERSION_INFO` / `MIXR_GUARD_AI_DRM_NOTICE` / `MIXR_GUARD_AI_SEAL`，无提示词痕迹，杀软零误报） |
+| `binary_seal.hpp` | **构建后 PE 静态完整性封签 + 去中心化多点内联分片互检**（配合 `tools/mixr_seal.cpp` 给 `.text` 8 分片 + PE EntryPoint/TLS 目录 RVA 加密封签，封死静态 patch 导出新 EXE） |
+| `anti_net.hpp` | **零误报网络劫持检测**（动态调 `iphlpapi.dll!GetIpAddrTable` / `ws2_32.dll!getaddrinfo`，专打环回 IP 别名劫持与 hosts 重定向 mock server，不扫第三方端口、本地开发地址自动豁免） |
+| `obf_flow.hpp` | **抗静态反汇编结构混淆与主动蜜罐**（CFG 兼容间接加密调用 `MIXR_OBF_CALL`、无分支密钥解锁派发槽 `KeyedDispatchEntry`、MBA 控制流平坦化 `MIXR_CFF_*`、主动蜜罐诱饵 `HoneyTrapU64`） |
 
 ---
 
@@ -141,6 +144,29 @@ bool check_license_core() {
   MIXR_GUARD_AI_SEAL(); // 运行期永不执行，仅在反编译伪代码中保留简洁的商业模块版权标识
   // ...
 }
+```
+
+### 5. 抗静态 Patch 与去中心化门控（封死“静态改字节导出新 EXE”与“单点门控”）
+
+```cpp
+// 1. 全局作用域声明构建后封签槽（Release 强制校验 mixr_seal.exe 封签，Debug 自动放行）
+#ifdef _DEBUG
+MIXR_GUARD_DEFINE_SEAL(false)
+#else
+MIXR_GUARD_DEFINE_SEAL(true)
+#endif
+
+// 2. 启动时注册受保护远端端点（防环回 IP 别名劫持 mock.py，绝不扫无关端口）与主动蜜罐
+static flow::HoneyTrapU64 g_decoy_vip(0ULL);
+MIXR_GUARD_WATCH_ENDPOINT(g_guard, "https://api.yourcompany.com");
+g_guard.watch_honey_trap(&g_decoy_vip);
+
+// 3. 在每个业务函数内部使用去中心化多态内联门控（每个函数不同 site_id 与 .text 分片 0..7，无单点校验函数）
+uint64_t live_digest = 0ULL;
+MIXR_GUARD_INLINE_GATE(g_guard, 0x2101u, 1u, &live_digest);
+
+// 4. Release 构建后执行一行零依赖封签（tools/mixr_seal.cpp）：
+//    mixr_seal.exe YourApp.exe
 ```
 
 ---

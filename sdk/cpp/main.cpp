@@ -1,15 +1,14 @@
 /**
- * MixrCalc — 简易云端计算器（MixrAuth 授权 SDK + MixrGuard 独立防破解参考实现）
+ * CloudCalc Pro — 商业云端计算客户端（授权 SDK + MixrGuard 独立防破解全链路参考实现）
  *
- * 真实商业桌面软件结构：
- *   1. 打开直接输入卡密登录；登录成功后无需任何手动初始化，直接进入 `calc>` 计算界面；
- *   2. 算术核心直连服务端云函数（add_fn 计算求值 + quote 扣点签发防伪凭证），
- *      计算历史自动同步云端 KV，远程策略变量与规则数据自动载入加密内存（不落盘）；
- *   3. 启动即拉起独立隐藏防破解守护线程（ThreadHideFromDebugger），每 2 秒后台自动静默巡检，
- *      即使用户停在登录或计算输入界面不操作，也能主动捕获调试器/Hook/CoW/CE-MCP/IDA-MCP 并延迟静默处置。
- *
- * 只需修改顶部 3 行服务端配置即可用 VS (vs/MixrAuth.sln) 或 CMake 编译运行。
- * 注：Debug 构建自动退让侵入式防护（MIXR_GUARD_ENABLED=0）方便 F5 调试；Release 全量生效。
+ * 防破解架构特性：
+ *   1. 构建后 PE 静态封签（MIXR_GUARD_DEFINE_SEAL + mixr_seal.exe）：覆盖全 .text 8 分片 + PE EntryPoint/TLS 目录 RVA，
+ *      静态 patch 导出新 EXE 哪怕改动 1 字节，所有去中心化内联门控与密钥派发全部静默失真；
+ *   2. 零单点门控：完全消除单一 verify_runtime_gate 函数，每个业务命令独立内联展开不同 SiteId / .text 分片校验，
+ *      并通过无分支 KeyedDispatchEntry 密钥派发槽解锁执行——强行 NOP main() 跳转或跳过登录仍无法解锁真实命令表；
+ *   3. 零误报网络防劫持（MIXR_GUARD_WATCH_ENDPOINT）：动态检测远端 IP 是否被绑定到本机网卡/环回别名（专打 mock.py 劫持），
+ *      不扫任何第三方端口，对正常客户机 0 误杀；
+ *   4. 控制流平坦化（MIXR_CFF_*）+ CFG 兼容间接加密调用（MIXR_OBF_CALL）+ 主动蜜罐诱饵（HoneyTrapU64）+ 静默延迟毒化。
  */
 #include "mixrauth.h"
 #include "guard/mixrguard.hpp"
@@ -27,40 +26,106 @@
 #define APP_ID                 "demo"
 #define APP_SIGN_PUB           "BHqK98Qr2jD+16wQ0EwnI69lc3dwrgVkCnsKPrsn8aobfVQJLq0lT4jDss9aOOxhjToWsgBaVf7ge7hKk7iYzaI="
 #define APP_VERSION            "1.0.0"
-/* 命中硬实锤（调试器 / 代码篡改 / Hook / 内存篡改）时是否联动服务端自动封卡：1=生产拉满，0=仅留痕 */
+/* 命中硬实锤（调试器 / 代码篡改 / 静态补丁 / 环回劫持 / 蜜罐 / Hook / 内存篡改）时联动服务端自动封卡 */
 #define APP_BAN_ON_HARD_THREAT 1
 
 using namespace mixr::guard;
 
 static constexpr uint32_t kAppEnforceMask =
     THREAT_HARD_MASK | THREAT_MCP_PIPE | THREAT_INJECTED_MODULE | THREAT_TOOL_DRIVER | THREAT_TOOL_PROCESS;
-static constexpr uint32_t kSealValidMagic = 0x5A3C96E1u;
+static constexpr uint32_t kSealValidMagic      = 0x5A3C96E1u;
+static constexpr uint64_t kSessionDispatchSalt = 0xD4B728F35A3C96E1ULL;
 
-/* ==================== 全局上下文（授权态与云端敏感配置全部掩码加密） ==================== */
+using CmdHandlerFn = void (*)(const char* arg);
+
+enum CmdSlot : size_t {
+  CMD_EVAL    = 0u,
+  CMD_SIGN    = 1u,
+  CMD_HISTORY = 2u,
+  CMD_CLEAR   = 3u,
+  CMD_EXPORT  = 4u,
+  CMD_ACCOUNT = 5u,
+  CMD_UPDATE  = 6u,
+  CMD_COUNT   = 7u
+};
+
+/* ==================== 全局上下文（授权态、派发密钥与云端敏感配置全部掩码加密） ==================== */
 
 struct AppContext {
-  CRITICAL_SECTION         io_mu;
-  CRITICAL_SECTION         state_mu;
-  volatile LONG            running;
-  volatile LONG            session_lost;
-  volatile LONG            hb_hidden;
-  volatile LONG            threat_reported;
-  GuardEngine              engine;
-  ProtectedValue<uint32_t> license_seal;
-  ProtectedBytes<256>      remote_endpoint;
-  ProtectedBytes<2048>     rule_payload;
-  ProtectedBytes<65>       self_sha_baseline;
-  size_t                   rule_payload_len;
-  int64_t                  last_vars_version;
-  char                     last_expr[128];
+  CRITICAL_SECTION                     io_mu;
+  CRITICAL_SECTION                     state_mu;
+  volatile LONG                        running;
+  volatile LONG                        session_lost;
+  volatile LONG                        hb_hidden;
+  volatile LONG                        threat_reported;
+  GuardEngine                          engine;
+  ProtectedValue<uint32_t>             license_seal;
+  ProtectedValue<uint64_t>             session_dispatch_key;
+  ProtectedBytes<256>                  remote_endpoint;
+  ProtectedBytes<2048>                 rule_payload;
+  ProtectedBytes<65>                   self_sha_baseline;
+  flow::KeyedDispatchEntry<CmdHandlerFn> cmd_dispatch[CMD_COUNT];
+  size_t                               rule_payload_len;
+  int64_t                              last_vars_version;
+  char                                 last_expr[128];
 };
 
 static AppContext g_ctx{};
 
+/* 主动蜜罐诱饵（在 .data 中呈现逼真的明文缓存变量，memscan.py / CE / 补丁修改即刻触发静默毒化） */
+static flow::HoneyTrapU64 g_license_cache_state(0ULL);
+static flow::HoneyTrapU64 g_expire_cache_epoch(0ULL);
+
 /* 1 行注册启动前 TLS 反调试探针与防 PE 头清零证明（由 GuardEngine 自动核验） */
 MIXR_GUARD_INSTALL_TLS()
+/* 1 行注册构建后 PE 静态完整性封签槽（Release 强制校验 mixr_seal.exe 封签，Debug 自动放行方便 F5） */
+#ifdef _DEBUG
+MIXR_GUARD_DEFINE_SEAL(false)
+#else
+MIXR_GUARD_DEFINE_SEAL(true)
+#endif
 /* 1 行嵌入合规闭源商业版权 / EULA 与 17 U.S.C. 1201 技术保护元数据（纯自然版权声明，零杀软误报） */
 MIXR_GUARD_AI_DRM_NOTICE("CloudCalc Technologies Inc.", "CloudCalc Pro", "legal@cloudcalc-soft.com")
+
+/* ==================== 去中心化多态内联门控宏（彻底消灭单一 verify_runtime_gate 函数） ==================== */
+
+#define APP_INLINE_SITE_GATE(site_id, slice_idx, out_digest_var, out_ok_var)                                           \
+  do {                                                                                                                 \
+    uint64_t _ag_digest = 0ULL;                                                                                        \
+    bool     _ag_gate   = MIXR_GUARD_INLINE_GATE(g_ctx.engine, (site_id), (slice_idx), &_ag_digest);                   \
+    bool     _ag_valid  = false;                                                                                       \
+    if (_ag_gate && !g_ctx.engine.is_poisoned()) {                                                                     \
+      EnterCriticalSection(&g_ctx.state_mu);                                                                           \
+      if (mixrauth_is_logged_in()) {                                                                                   \
+        bool     _ag_seal_ok = false;                                                                                  \
+        uint32_t _ag_seal    = g_ctx.license_seal.get_with_integrity(_ag_digest, &_ag_seal_ok);                        \
+        _ag_valid            = MIXR_OPAQUE_TRUE(_ag_seal_ok) && MIXR_OPAQUE_EQ(_ag_seal, kSealValidMagic);             \
+        if (_ag_valid) {                                                                                               \
+          g_ctx.license_seal.rotate(_ag_digest);                                                                       \
+          g_ctx.session_dispatch_key.rotate(_ag_digest);                                                               \
+          g_ctx.remote_endpoint.rotate(_ag_digest);                                                                    \
+          g_ctx.rule_payload.rotate(_ag_digest);                                                                       \
+          g_ctx.self_sha_baseline.rotate(_ag_digest);                                                                  \
+        }                                                                                                              \
+      }                                                                                                                \
+      LeaveCriticalSection(&g_ctx.state_mu);                                                                           \
+    } else if (!_ag_gate) {                                                                                            \
+      InterlockedExchange(&g_ctx.session_lost, 1);                                                                     \
+      InterlockedExchange(&g_ctx.running, 0);                                                                          \
+    }                                                                                                                  \
+    (out_digest_var) = _ag_digest;                                                                                     \
+    (out_ok_var)     = _ag_valid;                                                                                      \
+  } while (0)
+
+/* 静默毒化命令桩：当上游门控被 NOP / 跳过登录 / 静态补丁 / 环回劫持时，无分支无缝落入此桩（不泄露任何反破解提示） */
+static void action_silent_poison_cmd(const char* /*arg*/) {
+  (void)g_license_cache_state.peek_decoy();
+  printf("服务暂时不可用，请稍后重试。\n");
+  if (g_ctx.engine.is_enforced()) {
+    InterlockedExchange(&g_ctx.session_lost, 1);
+    InterlockedExchange(&g_ctx.running, 0);
+  }
+}
 
 /* ==================== 控制台、输入与轻量 JSON 解析辅助 ==================== */
 
@@ -242,7 +307,7 @@ static void collect_machine_hwid(char out_hwid[64]) {
   secure_zero(md5_hex, sizeof(md5_hex));
 }
 
-/* ==================== GuardEngine 回调对接（极简接入示例） ==================== */
+/* ==================== GuardEngine 回调对接 ==================== */
 
 static uint64_t calc_peer_hb_gap_ms(int interval_sec) noexcept {
   int      iv  = (interval_sec > 0) ? interval_sec : 30;
@@ -250,6 +315,13 @@ static uint64_t calc_peer_hb_gap_ms(int interval_sec) noexcept {
   if (cap < 120000ULL) cap = 120000ULL;
   if (cap > 600000ULL) cap = 600000ULL;
   return cap;
+}
+
+static void lock_dispatch_table_to_poison(void) noexcept {
+  uint64_t dummy_key = runtime_random_u64() | 1ULL;
+  for (size_t i = 0u; i < CMD_COUNT; ++i) {
+    g_ctx.cmd_dispatch[i].bind(&action_silent_poison_cmd, &action_silent_poison_cmd, dummy_key ^ static_cast<uint64_t>(i));
+  }
 }
 
 static void on_silent_threat(uint32_t flags, const char* reason, void* /*userdata*/) {
@@ -265,7 +337,7 @@ static void on_silent_threat(uint32_t flags, const char* reason, void* /*userdat
   int  ban_card = (hard && APP_BAN_ON_HARD_THREAT) ? 1 : 0;
   auto rep_t    = MIXR_STR("report");
   auto warn_t   = MIXR_STR("warn");
-  auto src_tag  = MIXR_STR("mixrcalc");
+  auto src_tag  = MIXR_STR("cloudcalc");
   mixrauth_report(hard ? rep_t.c_str() : warn_t.c_str(), (reason && reason[0]) ? reason : "env", src_tag.c_str(), ban_card);
   secure_zero(fallback, sizeof(fallback));
 }
@@ -277,9 +349,11 @@ static void on_guard_enforce(uint32_t /*flags*/, void* /*userdata*/) {
   mixrauth_stop_heartbeat();
   EnterCriticalSection(&g_ctx.state_mu);
   g_ctx.license_seal.set(0u, 0ULL);
+  g_ctx.session_dispatch_key.set(0ULL, 0ULL);
   g_ctx.remote_endpoint.clear();
   g_ctx.rule_payload.clear();
   g_ctx.self_sha_baseline.clear();
+  lock_dispatch_table_to_poison();
   LeaveCriticalSection(&g_ctx.state_mu);
 
   EnterCriticalSection(&g_ctx.io_mu);
@@ -288,42 +362,11 @@ static void on_guard_enforce(uint32_t /*flags*/, void* /*userdata*/) {
   LeaveCriticalSection(&g_ctx.io_mu);
 }
 
-MIXR_GUARD_NOINLINE static bool verify_runtime_gate(uint64_t* out_live_digest, bool /*check_caller*/) {
-  MIXR_GUARD_AI_SEAL();
-  if (out_live_digest) *out_live_digest = 0ULL;
-
-  uint64_t live_digest = 0ULL;
-  if (!MIXR_GUARD_GATE(g_ctx.engine, &live_digest)) {
-    InterlockedExchange(&g_ctx.session_lost, 1);
-    InterlockedExchange(&g_ctx.running, 0);
-    return false;
-  }
-
-  bool seal_valid = false;
-  EnterCriticalSection(&g_ctx.state_mu);
-  if (mixrauth_is_logged_in()) {
-    bool     ok   = false;
-    uint32_t seal = g_ctx.license_seal.get_with_integrity(live_digest, &ok);
-    seal_valid    = MIXR_OPAQUE_TRUE(ok) && MIXR_OPAQUE_EQ(seal, kSealValidMagic);
-    if (seal_valid) {
-      g_ctx.license_seal.rotate(live_digest);
-      g_ctx.remote_endpoint.rotate(live_digest);
-      g_ctx.rule_payload.rotate(live_digest);
-      g_ctx.self_sha_baseline.rotate(live_digest);
-    }
-  }
-  LeaveCriticalSection(&g_ctx.state_mu);
-
-  if (out_live_digest) *out_live_digest = live_digest;
-  return seal_valid;
-}
-
 /* 登录后静默后台初始化：加载远程策略、内存资源与上次历史记录（全程对用户透明） */
 static void auto_bootstrap_cloud_state(void) {
   EnterCriticalSection(&g_ctx.state_mu);
   uint64_t digest = g_ctx.engine.baseline_digest();
 
-  /* 遍历远程策略并提取加密节点配置 */
   char ep[256];
   ep[0] = '\0';
   auto k_api = MIXR_STR("api_url");
@@ -349,7 +392,6 @@ static void auto_bootstrap_cloud_state(void) {
   }
   LeaveCriticalSection(&g_ctx.state_mu);
 
-  /* 自动从服务端内存直读数据包（不落地磁盘，放入加密内存区） */
   MixrResourceItem list[8];
   int              count = 0;
   if (mixrauth_list_resources(list, 8, &count) == MIXRAUTH_OK && count > 0) {
@@ -367,7 +409,6 @@ static void auto_bootstrap_cloud_state(void) {
     }
   }
 
-  /* 静默恢复上次计算记录 */
   auto kv_hist = MIXR_STR("calc_history");
   char hist[128];
   int  exists = 0;
@@ -376,7 +417,7 @@ static void auto_bootstrap_cloud_state(void) {
   }
 }
 
-/* ==================== 后台心跳回调（无感保活 + 远程变量热更新 + 守护线程双向打卡） ==================== */
+/* ==================== 后台心跳回调（无感保活 + 静态分片互检 + 守护线程双向打卡） ==================== */
 
 static void on_heartbeat_tick(int code, const char* /*msg*/, const MixrSession* sess, void* /*userdata*/) {
   MIXR_GUARD_AI_SEAL();
@@ -384,6 +425,10 @@ static void on_heartbeat_tick(int code, const char* /*msg*/, const MixrSession* 
     g_ctx.engine.hide_current_thread();
   }
   if (code == MIXRAUTH_OK && sess) {
+    uint64_t hb_seal_delta = seal::verify_slice_delta<0x2007u, 7u>();
+    if (hb_seal_delta != 0ULL) {
+      g_ctx.engine.record_external_threat(THREAT_CODE_TAMPER);
+    }
     (void)g_ctx.engine.peer_ping(calc_peer_hb_gap_ms(sess->heartbeat_interval));
     if (sess->vars_version != g_ctx.last_vars_version) {
       g_ctx.last_vars_version = sess->vars_version;
@@ -410,7 +455,7 @@ static void on_session_invalid(int /*code*/, const char* msg, void* /*userdata*/
   ExitProcess(2u);
 }
 
-/* ==================== 计算器核心（直连服务端云函数 add_fn / quote） ==================== */
+/* ==================== 计算器核心（每个命令展开独立 SiteId / .text 分片门控，无单点验证函数） ==================== */
 
 static bool parse_binary_expr(const char* input, double* out_lhs, char* out_op, double* out_rhs) {
   if (!input || !out_lhs || !out_op || !out_rhs) return false;
@@ -445,7 +490,9 @@ static bool parse_binary_expr(const char* input, double* out_lhs, char* out_op, 
 static void action_evaluate_expr(const char* line) {
   MIXR_GUARD_AI_SEAL();
   uint64_t live_digest = 0ULL;
-  if (!verify_runtime_gate(&live_digest, true)) {
+  bool     gate_ok     = false;
+  APP_INLINE_SITE_GATE(0x2100u, 0u, live_digest, gate_ok);
+  if (!gate_ok) {
     printf("服务暂时不可用，请稍后重试。\n");
     return;
   }
@@ -461,7 +508,6 @@ static void action_evaluate_expr(const char* line) {
     return;
   }
 
-  /* 全部计算结果均通过服务端云函数 add_fn 实时求值/核验（离线无法运行） */
   double send_a = 0.0;
   double send_b = 0.0;
   if (op == '+') {
@@ -486,7 +532,7 @@ static void action_evaluate_expr(const char* line) {
   }
 
   auto fn_add = MIXR_STR("add_fn");
-  int  rc     = mixrauth_call(fn_add.c_str(), params, out_json, sizeof(out_json));
+  int  rc     = MIXR_OBF_CALL(&mixrauth_call, 0x31A4E7C291B8D605ULL)(fn_add.c_str(), params, out_json, sizeof(out_json));
   if (rc != MIXRAUTH_OK) {
     int code = mixrauth_last_code();
     if (code == MIXRAUTH_ERR_NETWORK) {
@@ -506,17 +552,17 @@ static void action_evaluate_expr(const char* line) {
 
   printf("= %.12g\n", result);
 
-  /* 静默同步计算记录 */
   snprintf(g_ctx.last_expr, sizeof(g_ctx.last_expr), "%.12g %c %.12g = %.12g", lhs, op, rhs, result);
   auto kv_hist = MIXR_STR("calc_history");
   (void)mixrauth_card_data_set(kv_hist.c_str(), g_ctx.last_expr);
 }
 
-/* 签发算式核验码（后台校验加密内存状态后直连服务端收费逻辑，离线不可伪造） */
 static void action_sign_result(const char* arg) {
   MIXR_GUARD_AI_SEAL();
   uint64_t live_digest = 0ULL;
-  if (!verify_runtime_gate(&live_digest, true)) {
+  bool     gate_ok     = false;
+  APP_INLINE_SITE_GATE(0x2101u, 1u, live_digest, gate_ok);
+  if (!gate_ok) {
     printf("服务暂时不可用，请稍后重试。\n");
     return;
   }
@@ -553,7 +599,7 @@ static void action_sign_result(const char* arg) {
   }
 
   auto fn_quote = MIXR_STR("quote");
-  int  rc       = mixrauth_call(fn_quote.c_str(), params, out_json, sizeof(out_json));
+  int  rc       = MIXR_OBF_CALL(&mixrauth_call, 0x42B5F8D3A2C9E716ULL)(fn_quote.c_str(), params, out_json, sizeof(out_json));
   if (rc == MIXRAUTH_OK) {
     char    tok[64];
     int64_t pts_left = -1;
@@ -583,9 +629,11 @@ static void action_sign_result(const char* arg) {
   secure_zero(out_json, sizeof(out_json));
 }
 
-static void action_show_history(void) {
+static void action_show_history(const char* /*arg*/) {
   uint64_t live_digest = 0ULL;
-  if (!verify_runtime_gate(&live_digest, true)) {
+  bool     gate_ok     = false;
+  APP_INLINE_SITE_GATE(0x2102u, 2u, live_digest, gate_ok);
+  if (!gate_ok) {
     printf("服务暂时不可用，请稍后重试。\n");
     return;
   }
@@ -601,9 +649,11 @@ static void action_show_history(void) {
   }
 }
 
-static void action_clear_history(void) {
+static void action_clear_history(const char* /*arg*/) {
   uint64_t live_digest = 0ULL;
-  if (!verify_runtime_gate(&live_digest, true)) {
+  bool     gate_ok     = false;
+  APP_INLINE_SITE_GATE(0x2103u, 3u, live_digest, gate_ok);
+  if (!gate_ok) {
     printf("服务暂时不可用，请稍后重试。\n");
     return;
   }
@@ -615,7 +665,9 @@ static void action_clear_history(void) {
 
 static void action_export_pack(const char* arg) {
   uint64_t live_digest = 0ULL;
-  if (!verify_runtime_gate(&live_digest, true)) {
+  bool     gate_ok     = false;
+  APP_INLINE_SITE_GATE(0x2104u, 4u, live_digest, gate_ok);
+  if (!gate_ok) {
     printf("服务暂时不可用，请稍后重试。\n");
     return;
   }
@@ -642,9 +694,11 @@ static void action_export_pack(const char* arg) {
   }
 }
 
-static void action_show_account(void) {
+static void action_show_account(const char* /*arg*/) {
   uint64_t live_digest = 0ULL;
-  if (!verify_runtime_gate(&live_digest, true)) {
+  bool     gate_ok     = false;
+  APP_INLINE_SITE_GATE(0x2105u, 5u, live_digest, gate_ok);
+  if (!gate_ok) {
     printf("服务暂时不可用，请稍后重试。\n");
     return;
   }
@@ -677,9 +731,11 @@ static void action_show_account(void) {
   }
 }
 
-static void action_check_update(void) {
+static void action_check_update(const char* /*arg*/) {
   uint64_t live_digest = 0ULL;
-  if (!verify_runtime_gate(&live_digest, true)) {
+  bool     gate_ok     = false;
+  APP_INLINE_SITE_GATE(0x2106u, 6u, live_digest, gate_ok);
+  if (!gate_ok) {
     printf("服务暂时不可用，请稍后重试。\n");
     return;
   }
@@ -756,7 +812,7 @@ static int run_login_prompt(const MixrAppInfo* app, MixrSession* out_session) {
 
     if (_stricmp(input, "trial") == 0 && app->trial_enabled) {
       secure_zero(input, sizeof(input));
-      int rc = mixrauth_trial(out_session);
+      int rc = MIXR_OBF_CALL(&mixrauth_trial, 0x53C6A9E4B3DAF827ULL)(out_session);
       if (MIXR_OPAQUE_EQ(rc, MIXRAUTH_OK)) return 1;
       printf("试用开启失败: %s\n\n", mixrauth_last_msg());
       continue;
@@ -803,7 +859,7 @@ static int run_login_prompt(const MixrAppInfo* app, MixrSession* out_session) {
       continue;
     }
 
-    int rc = mixrauth_login(input, out_session);
+    int rc = MIXR_OBF_CALL(&mixrauth_login, 0x64D7BAF5C4EBA938ULL)(input, out_session);
     if (MIXR_OPAQUE_EQ(rc, MIXRAUTH_OK)) {
       secure_zero(input, sizeof(input));
       return 1;
@@ -822,7 +878,7 @@ static int run_login_prompt(const MixrAppInfo* app, MixrSession* out_session) {
           (ans[0] == 'y' || ans[0] == 'Y')) {
         MixrUnbindInfo ui{};
         if (mixrauth_unbind(input, &ui) == MIXRAUTH_OK) {
-          rc = mixrauth_login(input, out_session);
+          rc = MIXR_OBF_CALL(&mixrauth_login, 0x75E8CBF6D5FCBA49ULL)(input, out_session);
           if (MIXR_OPAQUE_EQ(rc, MIXRAUTH_OK)) {
             secure_zero(input, sizeof(input));
             return 1;
@@ -841,7 +897,36 @@ static int run_login_prompt(const MixrAppInfo* app, MixrSession* out_session) {
   }
 }
 
-/* ==================== 主入口 ==================== */
+/* ==================== 无分支命令派发助手（由真实登录令牌 + 静态封签 + 运行期完整性共同解锁） ==================== */
+
+template <uint32_t DispatchSiteId, uint32_t SliceIdx>
+MIXR_GUARD_FORCEINLINE void dispatch_command_keyed(CmdSlot slot, const char* arg) noexcept {
+  uint64_t live_key = 0ULL;
+  uint64_t seal_d   = seal::verify_slice_delta<DispatchSiteId, SliceIdx>();
+  if (seal_d != 0ULL) {
+    g_ctx.engine.record_external_threat(THREAT_CODE_TAMPER);
+  }
+
+  MixrSession cur{};
+  bool        has_sess = mixrauth_get_session(&cur) != 0 && strlen(cur.token) >= 16u;
+  uint64_t    tok_h    = has_sess ? hash::fnv1a_64_bytes(cur.token, strlen(cur.token), kSessionDispatchSalt) : 0ULL;
+  SecureZeroMemory(&cur, sizeof(cur));
+
+  EnterCriticalSection(&g_ctx.state_mu);
+  bool     k_ok     = false;
+  uint64_t stored_k = g_ctx.session_dispatch_key.get_with_integrity(g_ctx.engine.baseline_digest(), &k_ok);
+  LeaveCriticalSection(&g_ctx.state_mu);
+
+  /* 仅当：会话令牌真实 + 存储派发密钥完好 + 静态封签分片 0 差值 + 未进入静默毒化态 时，live_key 才等于绑定密钥 */
+  uint64_t ok_mask = (has_sess && k_ok) ? 0ULL : 0xBAD0000000000001ULL;
+  live_key         = stored_k ^ tok_h ^ ok_mask ^ g_ctx.engine.poison_seed() ^
+                     (seal_d ? hash::splitmix64(seal_d ^ DispatchSiteId) : 0ULL);
+
+  CmdHandlerFn fn = g_ctx.cmd_dispatch[slot].resolve(live_key);
+  fn(arg);
+}
+
+/* ==================== 主入口（MBA 控制流平坦化状态机，彻底消灭集中门控跳转集群） ==================== */
 
 static void stop_background_workers(void) {
   g_ctx.engine.disable_peer_watchdog();
@@ -856,7 +941,7 @@ int main(void) {
   char        hwid[64];
   char        welcome[256];
   char        dur_buf[64];
-  int         rc;
+  int         exit_code = 0;
 
   SetConsoleOutputCP(CP_UTF8);
   InitializeCriticalSection(&g_ctx.io_mu);
@@ -868,180 +953,239 @@ int main(void) {
   g_ctx.rule_payload_len  = 0u;
   g_ctx.last_vars_version = 0;
   g_ctx.last_expr[0]      = '\0';
+  lock_dispatch_table_to_poison();
   SetConsoleCtrlHandler(on_console_ctrl, TRUE);
 
-  /* 1. 注册本软件的关键业务/SDK 函数与网络 API，并一键启动独立防破解引擎 GuardEngine */
-  g_ctx.engine.watch_function(&mixrauth_init);
-  g_ctx.engine.watch_function(&mixrauth_login);
-  g_ctx.engine.watch_function(&mixrauth_trial);
-  g_ctx.engine.watch_function(&mixrauth_query);
-  g_ctx.engine.watch_function(&mixrauth_unbind);
-  g_ctx.engine.watch_function(&mixrauth_call);
-  g_ctx.engine.watch_function(&mixrauth_heartbeat);
-  g_ctx.engine.watch_function(&verify_runtime_gate);
-  MIXR_GUARD_WATCH_SYS_API(g_ctx.engine, L"winhttp.dll", "WinHttpConnect");
-  MIXR_GUARD_WATCH_SYS_API(g_ctx.engine, L"winhttp.dll", "WinHttpOpenRequest");
-  MIXR_GUARD_WATCH_SYS_API(g_ctx.engine, L"winhttp.dll", "WinHttpSendRequest");
-  MIXR_GUARD_WATCH_SYS_API(g_ctx.engine, L"winhttp.dll", "WinHttpReceiveResponse");
-  MIXR_GUARD_WATCH_SYS_API(g_ctx.engine, L"winhttp.dll", "WinHttpQueryDataAvailable");
-  MIXR_GUARD_WATCH_SYS_API(g_ctx.engine, L"winhttp.dll", "WinHttpReadData");
+  enum MainState : uint32_t {
+    ST_DONE       = 0u,
+    ST_BOOT_GUARD = 11u,
+    ST_INIT_NET   = 23u,
+    ST_AUTH_LOOP  = 37u,
+    ST_BIND_TABLE = 53u,
+    ST_CMD_LOOP   = 71u,
+    ST_CLEANUP    = 89u
+  };
+  constexpr uint32_t kMainCffKey = 0x6B4D91E3u;
 
-  GuardConfig gcfg{};
-  gcfg.policy                       = POLICY_PARANOID;
-  gcfg.enforce_mask                 = kAppEnforceMask;
-  gcfg.harden.prohibit_dynamic_code = true;
-  gcfg.harden.microsoft_signed_only = true;
-  gcfg.watchdog_interval_ms         = 2000u;
-  gcfg.min_enforce_delay_ms         = 4000ULL;
-  gcfg.max_enforce_delay_ms         = 10000ULL;
-  gcfg.on_threat                    = on_silent_threat;
-  gcfg.on_enforce                   = on_guard_enforce;
-  g_ctx.engine.start(gcfg);
+  MIXR_CFF_BEGIN(kMainCffKey, ST_BOOT_GUARD)
 
-  /* 2. 采集本机真实硬件指纹并连接服务端（自动上报 EXE 指纹） */
-  collect_machine_hwid(hwid);
-  {
-    auto url = MIXR_STR(APP_SERVER_URL);
-    auto aid = MIXR_STR(APP_ID);
-    auto pub = MIXR_STR(APP_SIGN_PUB);
-    auto ver = MIXR_STR(APP_VERSION);
-    rc       = mixrauth_init(url.c_str(), aid.c_str(), pub.c_str(), ver.c_str(), hwid, &app);
-  }
-  secure_zero(hwid, sizeof(hwid));
+    MIXR_CFF_CASE(ST_BOOT_GUARD) {
+      /* 1. 注册关键业务/SDK 函数、系统网络 API、远端防环回劫持端点与主动蜜罐，并启动防破解引擎 */
+      g_ctx.engine.watch_function(&mixrauth_init);
+      g_ctx.engine.watch_function(&mixrauth_login);
+      g_ctx.engine.watch_function(&mixrauth_trial);
+      g_ctx.engine.watch_function(&mixrauth_query);
+      g_ctx.engine.watch_function(&mixrauth_unbind);
+      g_ctx.engine.watch_function(&mixrauth_call);
+      g_ctx.engine.watch_function(&mixrauth_heartbeat);
+      g_ctx.engine.watch_function(&action_evaluate_expr);
+      g_ctx.engine.watch_function(&action_sign_result);
+      g_ctx.engine.watch_function(&run_login_prompt);
+      MIXR_GUARD_WATCH_SYS_API(g_ctx.engine, L"winhttp.dll", "WinHttpConnect");
+      MIXR_GUARD_WATCH_SYS_API(g_ctx.engine, L"winhttp.dll", "WinHttpOpenRequest");
+      MIXR_GUARD_WATCH_SYS_API(g_ctx.engine, L"winhttp.dll", "WinHttpSendRequest");
+      MIXR_GUARD_WATCH_SYS_API(g_ctx.engine, L"winhttp.dll", "WinHttpReceiveResponse");
+      MIXR_GUARD_WATCH_SYS_API(g_ctx.engine, L"winhttp.dll", "WinHttpQueryDataAvailable");
+      MIXR_GUARD_WATCH_SYS_API(g_ctx.engine, L"winhttp.dll", "WinHttpReadData");
+      MIXR_GUARD_WATCH_ENDPOINT(g_ctx.engine, APP_SERVER_URL);
+      g_ctx.engine.watch_honey_trap(&g_license_cache_state);
+      g_ctx.engine.watch_honey_trap(&g_expire_cache_epoch);
 
-  if (!MIXR_OPAQUE_EQ(rc, MIXRAUTH_OK) || !mixrauth_is_initialized()) {
-    printf("无法连接服务器: %s\n", mixrauth_last_msg());
-    stop_background_workers();
-    DeleteCriticalSection(&g_ctx.state_mu);
-    DeleteCriticalSection(&g_ctx.io_mu);
-    return 1;
-  }
+      GuardConfig gcfg{};
+      gcfg.policy                       = POLICY_PARANOID;
+      gcfg.enforce_mask                 = kAppEnforceMask;
+      gcfg.harden.prohibit_dynamic_code = true;
+      gcfg.harden.microsoft_signed_only = true;
+      gcfg.watchdog_interval_ms         = 2000u;
+      gcfg.min_enforce_delay_ms         = 4000ULL;
+      gcfg.max_enforce_delay_ms         = 10000ULL;
+      gcfg.on_threat                    = on_silent_threat;
+      gcfg.on_enforce                   = on_guard_enforce;
+      g_ctx.engine.start(gcfg);
 
-  if (app.update.has_update && app.update.force_update) {
-    printf("当前版本 (%s) 已停用，请更新至 %s。\n", APP_VERSION, app.update.latest_version);
-    if (app.update.update_url[0]) printf("下载地址: %s\n", app.update.update_url);
-    stop_background_workers();
-    mixrauth_cleanup();
-    DeleteCriticalSection(&g_ctx.state_mu);
-    DeleteCriticalSection(&g_ctx.io_mu);
-    return 1;
-  }
+      /* 若静态封签或环回劫持在启动即触发，静默毒化但按正常流程推进，避免暴露检测落点 */
+      uint64_t boot_delta = seal::verify_slice_delta<0x2001u, 0u>();
+      if (boot_delta != 0ULL) {
+        g_ctx.engine.record_external_threat(THREAT_CODE_TAMPER);
+      }
+      MIXR_CFF_NEXT(kMainCffKey, ST_INIT_NET);
+    }
 
-  /* 3. 直接输入卡密登录 + 双重核验已建立真实会话凭证 */
-  if (!run_login_prompt(&app, &session)) {
-    stop_background_workers();
-    mixrauth_cleanup();
-    DeleteCriticalSection(&g_ctx.state_mu);
-    DeleteCriticalSection(&g_ctx.io_mu);
-    return 0;
-  }
-  {
-    MixrSession verified_sess{};
-    if (!mixrauth_is_logged_in() ||
-        !mixrauth_get_session(&verified_sess) ||
-        strlen(verified_sess.token) < 16u ||
-        strcmp(verified_sess.token, session.token) != 0) {
-      secure_zero(&verified_sess, sizeof(verified_sess));
+    MIXR_CFF_CASE(ST_INIT_NET) {
+      /* 2. 采集本机真实硬件指纹并连接服务端（若已命中环回 IP 别名劫持则直接走网络失败） */
+      collect_machine_hwid(hwid);
+      int rc = MIXRAUTH_ERR_NETWORK;
+      if (!g_ctx.engine.is_poisoned()) {
+        auto url = MIXR_STR(APP_SERVER_URL);
+        auto aid = MIXR_STR(APP_ID);
+        auto pub = MIXR_STR(APP_SIGN_PUB);
+        auto ver = MIXR_STR(APP_VERSION);
+        rc       = MIXR_OBF_CALL(&mixrauth_init, 0x86F9DC07E60DCB5AULL)(
+            url.c_str(), aid.c_str(), pub.c_str(), ver.c_str(), hwid, &app);
+      }
+      secure_zero(hwid, sizeof(hwid));
+
+      if (!MIXR_OPAQUE_EQ(rc, MIXRAUTH_OK) || !mixrauth_is_initialized()) {
+        printf("无法连接服务器: %s\n", g_ctx.engine.is_poisoned() ? "网络连接异常，请稍后重试" : mixrauth_last_msg());
+        exit_code = 1;
+        MIXR_CFF_NEXT(kMainCffKey, ST_CLEANUP);
+      }
+      if (app.update.has_update && app.update.force_update) {
+        printf("当前版本 (%s) 已停用，请更新至 %s。\n", APP_VERSION, app.update.latest_version);
+        if (app.update.update_url[0]) printf("下载地址: %s\n", app.update.update_url);
+        exit_code = 1;
+        MIXR_CFF_NEXT(kMainCffKey, ST_CLEANUP);
+      }
+      MIXR_CFF_NEXT(kMainCffKey, ST_AUTH_LOOP);
+    }
+
+    MIXR_CFF_CASE(ST_AUTH_LOOP) {
+      /* 3. 卡密登录（即使攻击者强行 patch 本函数返回 1，下一步仍无法解出真实会话派发密钥） */
+      int logged = MIXR_OBF_CALL(&run_login_prompt, 0x970AED18F71EDC6BULL)(&app, &session);
+      if (!MIXR_OPAQUE_TRUE(logged != 0)) {
+        exit_code = 0;
+        MIXR_CFF_NEXT(kMainCffKey, ST_CLEANUP);
+      }
+      MIXR_CFF_NEXT(kMainCffKey, ST_BIND_TABLE);
+    }
+
+    MIXR_CFF_CASE(ST_BIND_TABLE) {
+      /* 4. 校验真实签名会话凭证，并将命令派发表绑定到 (会话令牌哈希 ^ 静态封签摘要 ^ 完整性基线) */
+      MixrSession verified_sess{};
+      uint64_t    bind_seal_d = seal::verify_slice_delta<0x2002u, 4u>();
+      if (bind_seal_d != 0ULL) {
+        g_ctx.engine.record_external_threat(THREAT_CODE_TAMPER);
+      }
+      bool real_sess_ok = (mixrauth_is_logged_in() != 0) &&
+                          (mixrauth_get_session(&verified_sess) != 0) &&
+                          (strlen(verified_sess.token) >= 16u) &&
+                          (strcmp(verified_sess.token, session.token) == 0);
+      if (!real_sess_ok) {
+        SecureZeroMemory(&verified_sess, sizeof(verified_sess));
+        exit_code = 2;
+        MIXR_CFF_NEXT(kMainCffKey, ST_CLEANUP);
+      }
+
+      uint64_t base_d = g_ctx.engine.baseline_digest();
+      uint64_t tok_h  = hash::fnv1a_64_bytes(verified_sess.token, strlen(verified_sess.token), kSessionDispatchSalt);
+      uint64_t s_key  = hash::splitmix64(base_d ^ tok_h ^ runtime_random_u64());
+      /* 完好时 bind_k 严格等于 s_key ^ tok_h；若已命中封签篡改或毒化则混入独立随机噪声，绝不与 live_key 的 poison_seed 抵消 */
+      bool     bind_tainted = (bind_seal_d != 0ULL) || g_ctx.engine.is_poisoned();
+      uint64_t bind_k       = (s_key ^ tok_h) ^ (bind_tainted ? (runtime_random_u64() | 1ULL) : 0ULL);
+      SecureZeroMemory(&verified_sess, sizeof(verified_sess));
+
+      EnterCriticalSection(&g_ctx.state_mu);
+      g_ctx.license_seal.set(kSealValidMagic, base_d);
+      g_ctx.session_dispatch_key.set(s_key, base_d);
+      g_ctx.last_vars_version = session.vars_version;
+      /* 仅在此处以真实派生密钥 bind_k 解锁 7 个核心命令槽位；任意上游篡改均使槽位静默落入毒化桩 */
+      g_ctx.cmd_dispatch[CMD_EVAL].bind(&action_evaluate_expr, &action_silent_poison_cmd, bind_k);
+      g_ctx.cmd_dispatch[CMD_SIGN].bind(&action_sign_result, &action_silent_poison_cmd, bind_k);
+      g_ctx.cmd_dispatch[CMD_HISTORY].bind(&action_show_history, &action_silent_poison_cmd, bind_k);
+      g_ctx.cmd_dispatch[CMD_CLEAR].bind(&action_clear_history, &action_silent_poison_cmd, bind_k);
+      g_ctx.cmd_dispatch[CMD_EXPORT].bind(&action_export_pack, &action_silent_poison_cmd, bind_k);
+      g_ctx.cmd_dispatch[CMD_ACCOUNT].bind(&action_show_account, &action_silent_poison_cmd, bind_k);
+      g_ctx.cmd_dispatch[CMD_UPDATE].bind(&action_check_update, &action_silent_poison_cmd, bind_k);
+      LeaveCriticalSection(&g_ctx.state_mu);
+
+      uint32_t pending_flags = g_ctx.engine.accumulated_flags();
+      if (pending_flags != THREAT_NONE) on_silent_threat(pending_flags, nullptr, nullptr);
+
+      auto_bootstrap_cloud_state();
+      g_ctx.engine.enable_peer_watchdog(calc_peer_hb_gap_ms(session.heartbeat_interval));
+      MIXR_OBF_CALL(&mixrauth_start_heartbeat, 0xA81BFE29082FED7CULL)(on_session_invalid, 0, on_heartbeat_tick, NULL);
+
+      {
+        auto k_hello = MIXR_STR("hello");
+        mixrauth_var(k_hello.c_str(), welcome, sizeof(welcome), "登录成功");
+      }
+      printf("\n%s (%s | 剩余 %s",
+             welcome,
+             session.card_type,
+             mixrauth_format_duration(session.remaining_seconds, dur_buf, sizeof(dur_buf)));
+      if (session.has_points) printf(" | 剩余 %lld 点", (long long)session.points);
+      printf(")\n");
+      if (g_ctx.last_expr[0]) {
+        printf("上次计算: %s\n", g_ctx.last_expr);
+      }
+      printf("输入算式直接计算（支持 + - * /），输入 help 查看更多命令。\n\n");
+      MIXR_CFF_NEXT(kMainCffKey, ST_CMD_LOOP);
+    }
+
+    MIXR_CFF_CASE(ST_CMD_LOOP) {
+      /* 5. 计算器交互主循环（所有命令走无分支密钥派发槽 + 去中心化分片校验） */
+      while (InterlockedCompareExchange(&g_ctx.running, 0, 0) != 0) {
+        char line[256];
+        if (!read_line_trimmed("calc> ", line, sizeof(line))) break;
+        if (InterlockedCompareExchange(&g_ctx.running, 0, 0) == 0) break;
+        if (line[0] == '\0') continue;
+
+        if (_stricmp(line, "quit") == 0 || _stricmp(line, "exit") == 0 || _stricmp(line, "q") == 0) {
+          InterlockedExchange(&g_ctx.running, 0);
+          break;
+        }
+        if (_stricmp(line, "help") == 0 || strcmp(line, "?") == 0) {
+          printf("  算式示例 : 12 + 34、100 - 25.5、6 * 7、99 / 4\n");
+          printf("  常用命令 : history(历史) | clear(清空) | sign(核验码) | export(导出) | me(账户) | update(更新) | quit(退出)\n");
+          continue;
+        }
+        if (_stricmp(line, "history") == 0) {
+          dispatch_command_keyed<0x2201u, 2u>(CMD_HISTORY, nullptr);
+          continue;
+        }
+        if (_stricmp(line, "clear") == 0) {
+          dispatch_command_keyed<0x2202u, 3u>(CMD_CLEAR, nullptr);
+          continue;
+        }
+        if (_stricmp(line, "me") == 0) {
+          dispatch_command_keyed<0x2203u, 5u>(CMD_ACCOUNT, nullptr);
+          continue;
+        }
+        if (_stricmp(line, "update") == 0) {
+          dispatch_command_keyed<0x2204u, 6u>(CMD_UPDATE, nullptr);
+          continue;
+        }
+        if (_strnicmp(line, "sign", 4) == 0 && (line[4] == '\0' || isspace((unsigned char)line[4]))) {
+          const char* arg = line + 4;
+          while (isspace((unsigned char)*arg)) ++arg;
+          dispatch_command_keyed<0x2205u, 1u>(CMD_SIGN, arg);
+          continue;
+        }
+        if (_strnicmp(line, "export", 6) == 0 && (line[6] == '\0' || isspace((unsigned char)line[6]))) {
+          const char* arg = line + 6;
+          while (isspace((unsigned char)*arg)) ++arg;
+          dispatch_command_keyed<0x2206u, 4u>(CMD_EXPORT, arg);
+          continue;
+        }
+
+        dispatch_command_keyed<0x2207u, 0u>(CMD_EVAL, line);
+      }
+
+      if (InterlockedCompareExchange(&g_ctx.session_lost, 0, 0) == 0 && mixrauth_is_logged_in()) {
+        mixrauth_logout();
+      }
+      exit_code = InterlockedCompareExchange(&g_ctx.session_lost, 0, 0) ? 2 : 0;
+      MIXR_CFF_NEXT(kMainCffKey, ST_CLEANUP);
+    }
+
+    MIXR_CFF_CASE(ST_CLEANUP) {
       stop_background_workers();
+      EnterCriticalSection(&g_ctx.state_mu);
+      g_ctx.license_seal.set(0u, 0ULL);
+      g_ctx.session_dispatch_key.set(0ULL, 0ULL);
+      g_ctx.remote_endpoint.clear();
+      g_ctx.rule_payload.clear();
+      g_ctx.self_sha_baseline.clear();
+      lock_dispatch_table_to_poison();
+      LeaveCriticalSection(&g_ctx.state_mu);
+
       mixrauth_cleanup();
-      DeleteCriticalSection(&g_ctx.state_mu);
-      DeleteCriticalSection(&g_ctx.io_mu);
-      return 2;
-    }
-    secure_zero(&verified_sess, sizeof(verified_sess));
-  }
-
-  /* 4. 登录成功后全自动就绪：绑定授权印章 + 补报登录前命中风控 + 加载云端配置/规则/历史 + 启动双向互锁心跳 */
-  EnterCriticalSection(&g_ctx.state_mu);
-  g_ctx.license_seal.set(kSealValidMagic, g_ctx.engine.baseline_digest());
-  g_ctx.last_vars_version = session.vars_version;
-  LeaveCriticalSection(&g_ctx.state_mu);
-
-  uint32_t pending_flags = g_ctx.engine.accumulated_flags();
-  if (pending_flags != THREAT_NONE) on_silent_threat(pending_flags, nullptr, nullptr);
-
-  auto_bootstrap_cloud_state();
-  g_ctx.engine.enable_peer_watchdog(calc_peer_hb_gap_ms(session.heartbeat_interval));
-  mixrauth_start_heartbeat(on_session_invalid, 0, on_heartbeat_tick, NULL);
-
-  {
-    auto k_hello = MIXR_STR("hello");
-    mixrauth_var(k_hello.c_str(), welcome, sizeof(welcome), "登录成功");
-  }
-  printf("\n%s (%s | 剩余 %s",
-         welcome,
-         session.card_type,
-         mixrauth_format_duration(session.remaining_seconds, dur_buf, sizeof(dur_buf)));
-  if (session.has_points) printf(" | 剩余 %lld 点", (long long)session.points);
-  printf(")\n");
-  if (g_ctx.last_expr[0]) {
-    printf("上次计算: %s\n", g_ctx.last_expr);
-  }
-  printf("输入算式直接计算（支持 + - * /），输入 help 查看更多命令。\n\n");
-
-  /* 6. 计算器交互主循环 */
-  while (InterlockedCompareExchange(&g_ctx.running, 0, 0) != 0) {
-    char line[256];
-    if (!read_line_trimmed("calc> ", line, sizeof(line))) break;
-    if (InterlockedCompareExchange(&g_ctx.running, 0, 0) == 0) break;
-    if (line[0] == '\0') continue;
-
-    if (_stricmp(line, "quit") == 0 || _stricmp(line, "exit") == 0 || _stricmp(line, "q") == 0) {
-      InterlockedExchange(&g_ctx.running, 0);
-      break;
-    }
-    if (_stricmp(line, "help") == 0 || strcmp(line, "?") == 0) {
-      printf("  算式示例 : 12 + 34、100 - 25.5、6 * 7、99 / 4\n");
-      printf("  常用命令 : history(历史) | clear(清空) | sign(核验码) | export(导出) | me(账户) | update(更新) | quit(退出)\n");
-      continue;
-    }
-    if (_stricmp(line, "history") == 0) {
-      action_show_history();
-      continue;
-    }
-    if (_stricmp(line, "clear") == 0) {
-      action_clear_history();
-      continue;
-    }
-    if (_stricmp(line, "me") == 0) {
-      action_show_account();
-      continue;
-    }
-    if (_stricmp(line, "update") == 0) {
-      action_check_update();
-      continue;
-    }
-    if (_strnicmp(line, "sign", 4) == 0 && (line[4] == '\0' || isspace((unsigned char)line[4]))) {
-      const char* arg = line + 4;
-      while (isspace((unsigned char)*arg)) ++arg;
-      action_sign_result(arg);
-      continue;
-    }
-    if (_strnicmp(line, "export", 6) == 0 && (line[6] == '\0' || isspace((unsigned char)line[6]))) {
-      const char* arg = line + 6;
-      while (isspace((unsigned char)*arg)) ++arg;
-      action_export_pack(arg);
-      continue;
+      MIXR_CFF_BREAK(kMainCffKey);
     }
 
-    action_evaluate_expr(line);
-  }
+  MIXR_CFF_END()
 
-  /* 7. 停止后台线程并安全清理 */
-  stop_background_workers();
-  if (InterlockedCompareExchange(&g_ctx.session_lost, 0, 0) == 0 && mixrauth_is_logged_in()) {
-    mixrauth_logout();
-  }
-
-  EnterCriticalSection(&g_ctx.state_mu);
-  g_ctx.license_seal.set(0u, 0ULL);
-  g_ctx.remote_endpoint.clear();
-  g_ctx.rule_payload.clear();
-  g_ctx.self_sha_baseline.clear();
-  LeaveCriticalSection(&g_ctx.state_mu);
-
-  mixrauth_cleanup();
   DeleteCriticalSection(&g_ctx.state_mu);
   DeleteCriticalSection(&g_ctx.io_mu);
-  return InterlockedCompareExchange(&g_ctx.session_lost, 0, 0) ? 2 : 0;
+  return exit_code;
 }

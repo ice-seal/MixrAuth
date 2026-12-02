@@ -41,19 +41,25 @@ describe('MixrGuard 独立防破解模块测试', { skip: !vcvars }, () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('全 4 阶段：/O2 /W4 /WX 独立编译，验证零明文、零敏感 IAT、反调试、防 Hook/注入、AI-MCP 管道与互锁延迟处置', async () => {
+  it('全 5 阶段：/O2 /W4 /WX 独立编译与构建后封签，验证零明文、零敏感 IAT、静态 1 字节补丁捕获、防环回劫持、结构混淆与互锁延迟处置', async () => {
+    const sealerPath = path.join(tmpDir, 'mixr_seal.exe');
+    const sealerCpp = path.join(sdkDir, 'tools', 'mixr_seal.cpp');
     const buildBat = path.join(tmpDir, 'build_guard.cmd');
     fs.writeFileSync(
       buildBat,
-      `@echo off\r\ncall "${vcvars}" >nul || exit /b 1\r\ncd /d "${tmpDir}"\r\ncl /nologo /std:c++17 /EHsc /utf-8 /O2 /W4 /WX /I"${sdkDir}" "${fixtureCpp}" /Fe:"${exePath}" || exit /b 1\r\n`,
+      `@echo off\r\ncall "${vcvars}" >nul || exit /b 1\r\ncd /d "${tmpDir}"\r\n` +
+        `cl /nologo /std:c++17 /EHsc /utf-8 /O2 /W4 /WX "${sealerCpp}" /Fe:"${sealerPath}" || exit /b 1\r\n` +
+        `cl /nologo /std:c++17 /EHsc /utf-8 /O2 /W4 /WX /guard:cf /I"${sdkDir}" "${fixtureCpp}" /Fe:"${exePath}" /link /GUARD:CF || exit /b 1\r\n` +
+        `"${sealerPath}" "${exePath}" || exit /b 1\r\n`,
       'utf8',
     );
     const comp = spawnSync('cmd.exe', ['/c', buildBat], { encoding: 'utf8', windowsHide: true });
-    assert.equal(comp.status, 0, `MSVC 编译失败:\n${comp.stdout}\n${comp.stderr}`);
+    assert.equal(comp.status, 0, `MSVC 编译或封签失败:\n${comp.stdout}\n${comp.stderr}`);
 
-    // 1. 扫描 /O2 编译出的 .exe 原始字节：所有加密字符串、特征名、原因标签与动态 API 名不得留明文或进入 IAT
+    // 1. 扫描 /O2 编译并封签后的 .exe 原始字节：所有加密字符串、占位魔数、特征名与动态 API 名不得留明文或进入 IAT
     const exeBytes = fs.readFileSync(exePath);
     const forbiddenAscii = [
+      'MXSEAL01',
       'SECRET_MIXR_URL_998172',
       'SUPER_SECRET_PUBKEY_XYZ',
       'DEMO-SECRET-TOKEN-4421',
@@ -70,7 +76,10 @@ describe('MixrGuard 独立防破解模块测试', { skip: !vcvars }, () => {
       'Module32FirstW',
       'Process32FirstW',
       'OpenThread',
+      'GetIpAddrTable',
+      'getaddrinfo',
       'code_tamper',
+      'net_hijack',
       'mcp_pipe',
       'foreign_caller',
       'mixrauth_init',
@@ -82,6 +91,8 @@ describe('MixrGuard 独立防破解模块测试', { skip: !vcvars }, () => {
       'SECRET_WIDE_PATH_7741',
       'ntdll.dll',
       'advapi32.dll',
+      'iphlpapi.dll',
+      'ws2_32.dll',
       'ce_mcp',
       'ida_mcp',
       'frida-agent',
@@ -92,12 +103,44 @@ describe('MixrGuard 独立防破解模块测试', { skip: !vcvars }, () => {
       assert.equal(exeBytes.includes(Buffer.from(w, 'utf16le')), false, `二进制中不应出现明文 UTF-16LE: ${w}`);
     }
 
-    // 2. 运行常规主模式（验证 TLS 抢跑 + 全部 4 个阶段真实模拟攻击检测均通过且零误报）
+    // 2. 运行常规主模式（验证 TLS 抢跑 + 静态封签 + 环回劫持 + 结构混淆 + 蜜罐 + 全部防破解维度零误报通过）
     const out = (await execFileAsync(exePath, [], { encoding: 'utf8' })).stdout;
     assert.match(out, /GUARD_ALL_PHASES_OK/);
 
     // 3. 运行强力动态代码禁令子模式（验证内核直接拒绝 VirtualAlloc(RWX)）
     const outStrict = (await execFileAsync(exePath, ['--strict-dyn'], { encoding: 'utf8' })).stdout;
     assert.match(outStrict, /GUARD_STRICT_DYN_OK/);
+
+    // 4. 模拟攻击者静态改写磁盘 EXE 的 .text 仅 1 字节（0xCC 填充字节 -> 0x90 NOP），验证构建后封签与静默毒化精准捕获
+    const patchedPath = path.join(tmpDir, 'guard_test_patched.exe');
+    const patchedBuf = Buffer.from(exeBytes);
+    const peOff = patchedBuf.readInt32LE(0x3c);
+    const numSecs = patchedBuf.readUInt16LE(peOff + 6);
+    const optSize = patchedBuf.readUInt16LE(peOff + 20);
+    const secStart = peOff + 24 + optSize;
+    let textRaw = 0;
+    let textLen = 0;
+    for (let i = 0; i < numSecs; i++) {
+      const off = secStart + i * 40;
+      const chars = patchedBuf.readUInt32LE(off + 36);
+      if ((chars & 0x20000000) !== 0 && (chars & 0x80000000) === 0) {
+        textLen = Math.min(patchedBuf.readUInt32LE(off + 8) || patchedBuf.readUInt32LE(off + 16), patchedBuf.readUInt32LE(off + 16));
+        textRaw = patchedBuf.readUInt32LE(off + 20);
+        break;
+      }
+    }
+    assert.ok(textRaw > 0 && textLen > 0x1000, '未能解析 .text 节范围');
+    let flipped = false;
+    for (let p = textRaw + 0x400; p + 4 < textRaw + textLen; p++) {
+      if (patchedBuf[p] === 0xcc && patchedBuf[p + 1] === 0xcc && patchedBuf[p + 2] === 0xcc && patchedBuf[p + 3] === 0xcc) {
+        patchedBuf[p + 1] = 0x90;
+        flipped = true;
+        break;
+      }
+    }
+    assert.ok(flipped, '未在 .text 中找到用于模拟 1 字节静态补丁的对齐填充字节');
+    fs.writeFileSync(patchedPath, patchedBuf);
+    const outPatched = (await execFileAsync(patchedPath, ['--expect-seal-tamper'], { encoding: 'utf8' })).stdout;
+    assert.match(outPatched, /GUARD_STATIC_PATCH_CAUGHT_OK/);
   });
 });

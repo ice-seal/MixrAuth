@@ -63,7 +63,9 @@ enum ThreatFlag : uint32_t {
   THREAT_DLL_HIJACK      = 1u << 10,  /* 关键系统 DLL 未从 System32/SysWOW64 加载 */
   THREAT_SPEEDHACK       = 1u << 11,  /* Win32 时钟与内核 KUSER_SHARED_DATA 偏差超限 */
   THREAT_FOREIGN_CALLER  = 1u << 12,  /* 返回地址/线程入口落于未背书内存或 Manual-Map */
-  THREAT_THREAD_UNHIDDEN = 1u << 13,  /* ThreadHideFromDebugger 反向核验被 Hook 假吞 */
+  THREAT_THREAD_UNHIDDEN = 1u << 13,  /* ThreadHideFromDebugger 反向核验被 Hook 假吞或工作线程失活 */
+  THREAT_NET_HIJACK      = 1u << 14,  /* 远端服务器 IP 被绑定到本机网卡/环回别名或 hosts 劫持 */
+  THREAT_HONEY_TRIGGERED = 1u << 15,  /* 主动蜜罐诱饵变量被内存扫描器或静态补丁篡改 */
   THREAT_HARD_MASK       = 0x0000FFFFu,
 
   /* 软告警 / 启发式标志（0x00010000 ~ 0x80000000） */

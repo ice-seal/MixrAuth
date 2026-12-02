@@ -76,6 +76,16 @@ MIXR_GUARD_FORCEINLINE bool opaque_false() noexcept {
   return !opaque_true<Seed>();
 }
 
+/* 轻量环境绑定恒零值（3 条指令零开销，阻止编译器折叠与跨调用点 COMDAT 合并） */
+template <uint64_t Seed>
+MIXR_GUARD_FORCEINLINE uint64_t opaque_zero() noexcept {
+  uint32_t maj = kuser::nt_major_version();
+  uint64_t x   = opaque_barrier(static_cast<uint64_t>(maj) ^ Seed);
+  uint64_t z1  = (x * (x + 1ULL)) & 1ULL;
+  uint64_t z2  = (maj == 0u) ? (Seed | 1ULL) : 0ULL;
+  return z1 | z2;
+}
+
 /* ==================== 抗单点折叠的混淆比较原语 ==================== */
 
 template <uint64_t Seed, typename T, typename U>

@@ -2926,12 +2926,16 @@ static uint64_t       g_rt_login_seed = 0ULL;
 static const uint8_t* g_sdk_text_lo   = NULL;
 static const uint8_t* g_sdk_text_hi   = NULL;
 
-/* 无锁心跳线程活性追踪（防 Hook CreateThread 阻止启动或 patch 入口提前返回） */
-static volatile LONG64 g_hb_epoch    = 0;
-static volatile LONG   g_hb_expected = 0;
-static volatile LONG   g_hb_entered  = 0;
-static volatile LONG   g_hb_exited   = 0;
-static volatile LONG64 g_hb_start_ms = 0;
+/* 无锁心跳线程活性与加密启动证明追踪（防 Hook CreateThread、挂起或 patch 入口提前返回） */
+static volatile LONG64 g_hb_epoch      = 0;
+static volatile LONG   g_hb_expected   = 0;
+static volatile LONG   g_hb_entered    = 0;
+static volatile LONG   g_hb_exited     = 0;
+static volatile LONG   g_hb_in_http    = 0;
+static volatile LONG64 g_hb_start_ms   = 0;
+static volatile LONG64 g_hb_pulse_ms   = 0;
+static volatile LONG64 g_hb_boot_proof = 0;
+static volatile LONG64 g_hb_expect_prf = 0;
 
 static void sdk_discover_text_bounds(void) {
   HMODULE mod = NULL;
@@ -2961,8 +2965,8 @@ static void sdk_discover_text_bounds(void) {
   }
 }
 
-static __forceinline uint64_t sdk_hash_fn_slice(const uint8_t* p, uint64_t h, uint64_t salt) {
-  if (!g_sdk_text_lo || !g_sdk_text_hi || p < g_sdk_text_lo || p >= g_sdk_text_hi) return h;
+static __forceinline uint64_t sdk_hash_fn_slice_one(const uint8_t* p, uint64_t seed) {
+  if (!g_sdk_text_lo || !g_sdk_text_hi || p < g_sdk_text_lo || p >= g_sdk_text_hi) return seed;
   /* 若命中增量链接跳转桩，跟踪至同段函数本体 */
   if (p + 5 <= g_sdk_text_hi && p[0] == 0xE9u) {
     int32_t rel = 0;
@@ -2970,37 +2974,60 @@ static __forceinline uint64_t sdk_hash_fn_slice(const uint8_t* p, uint64_t h, ui
     const uint8_t* dst = p + 5 + (intptr_t)rel;
     if (dst >= g_sdk_text_lo && dst < g_sdk_text_hi) p = dst;
   }
-  size_t avail = (size_t)(g_sdk_text_hi - p);
-  size_t take  = avail > 4096u ? 4096u : avail;
-  size_t i;
-  for (i = 0; i < take; ++i) {
+  size_t   avail = (size_t)(g_sdk_text_hi - p);
+  size_t   take  = avail > 4096u ? 4096u : avail;
+  uint64_t h     = sdk_obf::splitmix(seed ^ 0xCBF29CE484222325ULL);
+  for (size_t i = 0; i < take; ++i) {
     h ^= (uint64_t)p[i];
     h *= 1099511628211ULL;
   }
-  return sdk_obf::splitmix(h ^ salt);
+  return sdk_obf::splitmix(h ^ seed);
 }
 
-/** 实时计算 13 个关键 SDK 函数 .text 机器码的动态加盐指纹（每次提交轮换盐，无法 dump 单一静态值硬编码） */
-static __forceinline uint64_t sdk_code_fp(uint64_t fp_salt) {
+/**
+ * 去中心化多态可交换加盐代码指纹（消除单一 13 函数完整性检查器）：
+ * - 每个调用点实例化独立 SiteId，按与质数 13 互素的步长 kStep 与偏移 kOff 以不同顺序遍历 13 个函数；
+ * - 以异或可交换聚合保证所有站点得出数学一致的指纹值，同时引入站点专属运行期不透明零噪声阻止 COMDAT 合并。
+ */
+template <uint32_t SiteId>
+static __forceinline uint64_t sdk_code_fp_site(uint64_t fp_salt) {
 #ifdef _DEBUG
   return sdk_obf::splitmix(fp_salt ^ 0x6C62272E07BB0142ULL);
 #else
   if (!g_sdk_text_lo || g_sdk_text_hi <= g_sdk_text_lo) return sdk_obf::splitmix(fp_salt ^ 0x6C62272E07BB0142ULL);
-  uint64_t h = sdk_obf::splitmix(fp_salt ^ 0xCBF29CE484222325ULL);
-  h = sdk_hash_fn_slice(reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&verify_signature)), h, fp_salt);
-  h = sdk_hash_fn_slice(reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&post_signed_with_cfg_ex)), h, fp_salt);
-  h = sdk_hash_fn_slice(reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&post_signed_gen_ex)), h, fp_salt);
-  h = sdk_hash_fn_slice(reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&mixrauth_init)), h, fp_salt);
-  h = sdk_hash_fn_slice(reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&mixrauth_is_logged_in)), h, fp_salt);
-  h = sdk_hash_fn_slice(reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&mixrauth_get_session)), h, fp_salt);
-  h = sdk_hash_fn_slice(reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&mixrauth_login)), h, fp_salt);
-  h = sdk_hash_fn_slice(reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&mixrauth_trial)), h, fp_salt);
-  h = sdk_hash_fn_slice(reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&mixrauth_query)), h, fp_salt);
-  h = sdk_hash_fn_slice(reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&mixrauth_unbind)), h, fp_salt);
-  h = sdk_hash_fn_slice(reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&mixrauth_call)), h, fp_salt);
-  h = sdk_hash_fn_slice(reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&heartbeat_once_internal)), h, fp_salt);
-  h = sdk_hash_fn_slice(reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&heartbeat_thread_proc)), h, fp_salt);
-  h = sdk_obf::splitmix(h ^ fp_salt);
+  const uint8_t* fns[13] = {
+      reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&verify_signature)),
+      reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&post_signed_with_cfg_ex)),
+      reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&post_signed_gen_ex)),
+      reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&mixrauth_init)),
+      reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&mixrauth_is_logged_in)),
+      reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&mixrauth_get_session)),
+      reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&mixrauth_login)),
+      reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&mixrauth_trial)),
+      reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&mixrauth_query)),
+      reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&mixrauth_unbind)),
+      reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&mixrauth_call)),
+      reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&heartbeat_once_internal)),
+      reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&heartbeat_thread_proc)),
+  };
+  static const uint64_t kFnTags[13] = {
+      0x1A2B3C4D5E6F7081ULL, 0x2B3C4D5E6F708192ULL, 0x3C4D5E6F708192A3ULL, 0x4D5E6F708192A3B4ULL,
+      0x5E6F708192A3B4C5ULL, 0x6F708192A3B4C5D6ULL, 0x708192A3B4C5D6E7ULL, 0x8192A3B4C5D6E7F8ULL,
+      0x92A3B4C5D6E7F809ULL, 0xA3B4C5D6E7F8091AULL, 0xB4C5D6E7F8091A2BULL, 0xC5D6E7F8091A2B3CULL,
+      0xD6E7F8091A2B3C4DULL,
+  };
+  constexpr size_t kStep = (static_cast<size_t>(SiteId) % 12u) + 1u; /* 1..12 均与质数 13 互素，构成完备置换 */
+  constexpr size_t kOff  = static_cast<size_t>(SiteId >> 4) % 13u;
+  /* 运行期恒 0 的 KUSER_SHARED_DATA 站点差异噪声，阻止链接器将不同 SiteId 折叠成单一函数 */
+  const uint32_t nt_maj = *reinterpret_cast<const volatile uint32_t*>(static_cast<uintptr_t>(0x7FFE026Cu));
+  const uint64_t znoise = (nt_maj == 0u) ? (static_cast<uint64_t>(SiteId) * 0x9E3779B97F4A7C15ULL) : 0ULL;
+
+  uint64_t acc = znoise;
+  for (size_t k = 0; k < 13u; ++k) {
+    const size_t idx = (k * kStep + kOff) % 13u;
+    acc ^= sdk_hash_fn_slice_one(fns[idx], fp_salt ^ kFnTags[idx]);
+  }
+  uint64_t h = sdk_obf::splitmix(acc ^ fp_salt ^ 0xCBF29CE484222325ULL);
   return h != 0ULL ? h : 0x6C62272E07BB0142ULL;
 #endif
 }
@@ -3084,7 +3111,7 @@ static void vault_init_empty_plain(SdkCoreVault* v) {
 static void vault_commit_locked(SdkState* st, const SdkCoreVault* plain) {
   if (!st->vault_enc || !st->vault_key_b) return;
   uint64_t fp_salt = vault_gen_key(st->vault_fp_salt ^ plain->session_gen);
-  uint64_t code_fp = sdk_code_fp(fp_salt);
+  uint64_t code_fp = sdk_code_fp_site<0x101u>(fp_salt);
   uint64_t salt    = (uint64_t)(uintptr_t)st->vault_enc ^ 0x51A7E1C0D2E3F4A5ULL;
   uint64_t share_a = vault_gen_key(g_vault_key_a ^ fp_salt);
   uint64_t share_b = vault_gen_key((*st->vault_key_b) ^ share_a);
@@ -3107,7 +3134,7 @@ static void vault_commit_locked(SdkState* st, const SdkCoreVault* plain) {
 static void app_commit_locked(SdkState* st, const MixrAppInfo* info) {
   if (!st->app_enc || !st->app_key_b) return;
   uint64_t fp_salt = vault_gen_key(st->app_fp_salt ^ st->vault_fp_salt);
-  uint64_t code_fp = sdk_code_fp(fp_salt);
+  uint64_t code_fp = sdk_code_fp_site<0x107u>(fp_salt);
   uint64_t salt    = (uint64_t)(uintptr_t)st->app_enc ^ 0xA991AF007C5B3D19ULL;
   uint64_t share_a = vault_gen_key(g_app_key_a ^ fp_salt);
   uint64_t share_b = vault_gen_key((*st->app_key_b) ^ share_a);
@@ -3140,13 +3167,14 @@ static __declspec(noinline) void vault_wipe_on_tamper_locked(SdkState* st, SdkCo
   }
 }
 
-/** 强制内联 + 无分支 MAC 反馈解密：消除单点验证函数，任何内存或代码篡改均直接令解出的密钥流崩溃为乱码 */
-static __forceinline int vault_open_locked(SdkState* st, SdkCoreVault* out_plain) {
+/** 模板化多态强制内联 + 无分支 MAC 反馈解密：每个调用点生成独立 SiteId 的代码指纹与解封代码，彻底消灭单点校验函数 */
+template <uint32_t SiteId>
+static __forceinline int vault_open_site(SdkState* st, SdkCoreVault* out_plain) {
   if (!st->vault_enc || !st->vault_key_b) {
     vault_init_empty_plain(out_plain);
     return 0;
   }
-  uint64_t code_fp = sdk_code_fp(st->vault_fp_salt);
+  uint64_t code_fp = sdk_code_fp_site<SiteId>(st->vault_fp_salt);
   uint64_t eff_key = g_vault_key_a ^ (*st->vault_key_b) ^ code_fp;
   uint64_t salt    = (uint64_t)(uintptr_t)st->vault_enc ^ 0x51A7E1C0D2E3F4A5ULL;
   uint64_t expect  = vault_compute_mac(st->vault_enc, sizeof(SdkCoreVault), eff_key, salt);
@@ -3163,12 +3191,14 @@ static __forceinline int vault_open_locked(SdkState* st, SdkCoreVault* out_plain
   return 1;
 }
 
+#define vault_open_locked(st_ptr, out_ptr) vault_open_site<(static_cast<uint32_t>(__LINE__) ^ 0x5A3Cu)>((st_ptr), (out_ptr))
+
 static __forceinline int app_open_locked(SdkState* st, MixrAppInfo* out_info) {
   if (!st->app_enc || !st->app_key_b) {
     SecureZeroMemory(out_info, sizeof(*out_info));
     return 0;
   }
-  uint64_t code_fp = sdk_code_fp(st->app_fp_salt);
+  uint64_t code_fp = sdk_code_fp_site<0x113u>(st->app_fp_salt);
   uint64_t eff_key = g_app_key_a ^ (*st->app_key_b) ^ code_fp;
   uint64_t salt    = (uint64_t)(uintptr_t)st->app_enc ^ 0xA991AF007C5B3D19ULL;
   uint64_t expect  = vault_compute_mac(st->app_enc, sizeof(MixrAppInfo), eff_key, salt);
@@ -3365,9 +3395,15 @@ static __forceinline int state_check_session_fresh_locked(SdkState* st, SdkCoreV
   if (!vault_has_valid_proof(v)) return 0;
   now_ms = sdk_mono_ms();
   if (InterlockedCompareExchange(&g_hb_expected, 0, 0) != 0) {
-    uint64_t start_ms = (uint64_t)InterlockedCompareExchange64(&g_hb_start_ms, 0, 0);
+    uint64_t start_ms   = (uint64_t)InterlockedCompareExchange64(&g_hb_start_ms, 0, 0);
+    uint64_t pulse_ms   = (uint64_t)InterlockedCompareExchange64(&g_hb_pulse_ms, 0, 0);
+    LONG64   boot_proof = InterlockedCompareExchange64(&g_hb_boot_proof, 0, 0);
+    LONG64   exp_proof  = InterlockedCompareExchange64(&g_hb_expect_prf, 0, 0);
+    LONG     in_http    = InterlockedCompareExchange(&g_hb_in_http, 0, 0);
     if (InterlockedCompareExchange(&g_hb_exited, 0, 0) != 0 ||
-        (InterlockedCompareExchange(&g_hb_entered, 0, 0) == 0 && start_ms > 0ULL && now_ms > start_ms + 3000ULL)) {
+        (start_ms > 0ULL && now_ms > start_ms + 2500ULL &&
+         (InterlockedCompareExchange(&g_hb_entered, 0, 0) == 0 || boot_proof == 0LL || boot_proof != exp_proof)) ||
+        (in_http == 0 && pulse_ms > 0ULL && now_ms > pulse_ms + 12000ULL)) {
       state_invalidate_vault_locked(st, v);
       return 0;
     }
@@ -3447,7 +3483,7 @@ static int post_signed_with_cfg_ex(
     return set_last(MIXRAUTH_BAD_REQUEST, "客户端尚未完成初始化");
   }
   if (!rcfg->sign_pub[0]) {
-    return set_last(MIXRAUTH_ERR_SIGNATURE, "缺少有效的校验公钥");
+    return set_last(MIXRAUTH_ERR_SIGNATURE, SDK_STR("请求验证失败，请稍后重试"));
   }
   if (!join_url(rcfg->server_url, endpoint, full_url, sizeof(full_url))) {
     return set_last(MIXRAUTH_BAD_REQUEST, "服务端地址过长");
@@ -3513,7 +3549,7 @@ static int post_signed_with_cfg_ex(
     }
   }
 
-  /* 在解析任何 JSON 之前强制校验服务端响应签名并派生不可伪造的签名证明 */
+  /* 在解析任何 JSON 之前强制校验服务端响应签名，并与响应体原位无分支数据耦合（防 NOP 跳转绕过验签） */
   sig_res = verify_signature(
       rcfg->sign_pub,
       rcfg->app_id,
@@ -3523,32 +3559,41 @@ static int post_signed_with_cfg_ex(
       resp_body.len,
       x_sig,
       sig_proof);
-  if (sig_res == 0ULL || !proof_is_nonzero(sig_proof) || sig_res != compute_sig_tag(nonce, sig_proof)) {
-    SecureZeroMemory(sig_proof, sizeof(sig_proof));
-    db_free_secure(&resp_body);
-    return set_last(MIXRAUTH_ERR_SIGNATURE, "响应签名校验失败（公钥不匹配或响应被篡改）");
+  {
+    uint64_t tag_diff  = sig_res ^ compute_sig_tag(nonce, sig_proof);
+    uint64_t zero_flag = (sig_res == 0ULL || !proof_is_nonzero(sig_proof)) ? 1ULL : 0ULL;
+    uint64_t bad_sig   = tag_diff | zero_flag;
+    if (resp_body.data && resp_body.len > 0u) {
+      uint8_t poison_b = (bad_sig != 0ULL) ? (uint8_t)((sdk_obf::splitmix(bad_sig) & 0x7Fu) | 0x81u) : 0u;
+      for (size_t pi = 0u; pi < resp_body.len; ++pi) {
+        resp_body.data[pi] = (char)((uint8_t)resp_body.data[pi] ^ poison_b);
+      }
+    }
+    if (bad_sig != 0ULL) {
+      SecureZeroMemory(sig_proof, sizeof(sig_proof));
+      db_free_secure(&resp_body);
+      return set_last(MIXRAUTH_ERR_SIGNATURE, SDK_STR("请求验证失败，请稍后重试"));
+    }
   }
 
   parsed = json_parse(resp_body.data ? resp_body.data : "", resp_body.len);
   db_free_secure(&resp_body);
   if (!parsed || parsed->type != JSON_OBJECT) {
-    char err_msg[96];
     SecureZeroMemory(sig_proof, sizeof(sig_proof));
     json_free(parsed);
-    snprintf(err_msg, sizeof(err_msg), "服务端返回了无效响应 (%d)", http_status);
-    return set_last(MIXRAUTH_ERR_JSON, err_msg);
+    return set_last(MIXRAUTH_ERR_JSON, SDK_STR("请求验证失败，请稍后重试"));
   }
 
-  /* 校验服务端回显 Nonce 与时间戳完整性 */
+  /* 校验服务端回显 Nonce 与时间戳完整性（统一错误文案，不向攻击者暴露逐层进度 Oracle） */
   if (strcmp(json_str(json_get(parsed, SDK_STR("nonce")), ""), nonce) != 0) {
     SecureZeroMemory(sig_proof, sizeof(sig_proof));
     json_free(parsed);
-    return set_last(MIXRAUTH_ERR_NONCE, "响应校验随机串不匹配");
+    return set_last(MIXRAUTH_ERR_NONCE, SDK_STR("请求验证失败，请稍后重试"));
   }
   if (json_i64(json_get(parsed, SDK_STR("ts")), 0) <= 0) {
     SecureZeroMemory(sig_proof, sizeof(sig_proof));
     json_free(parsed);
-    return set_last(MIXRAUTH_ERR_JSON, "响应缺少有效时间戳");
+    return set_last(MIXRAUTH_ERR_JSON, SDK_STR("请求验证失败，请稍后重试"));
   }
 
   code = (int)json_i64(json_get(parsed, SDK_STR("code")), MIXRAUTH_ERR_JSON);
@@ -3694,10 +3739,10 @@ int mixrauth_init(
     return set_last(MIXRAUTH_BAD_REQUEST, "应用标识缺失、过长或包含非法字符");
   }
   if (!trim_copy_checked(tmp_cfg.sign_pub, sizeof(tmp_cfg.sign_pub), sign_pub) || !tmp_cfg.sign_pub[0]) {
-    return set_last(MIXRAUTH_BAD_REQUEST, "校验公钥缺失或过长");
+    return set_last(MIXRAUTH_BAD_REQUEST, SDK_STR("配置参数无效"));
   }
   if (!is_valid_p256_pub_b64(tmp_cfg.sign_pub)) {
-    return set_last(MIXRAUTH_BAD_REQUEST, "校验公钥格式无效");
+    return set_last(MIXRAUTH_BAD_REQUEST, SDK_STR("配置参数无效"));
   }
   if (!trim_copy_checked(clean_hwid, sizeof(clean_hwid), hwid) || !clean_hwid[0]) {
     return set_last(MIXRAUTH_BAD_REQUEST, "设备标识缺失或超出长度上限");
@@ -3734,7 +3779,7 @@ int mixrauth_init(
     SecureZeroMemory(sig_proof, sizeof(sig_proof));
     SecureZeroMemory(&tmp_cfg, sizeof(tmp_cfg));
     json_free(data);
-    return code != MIXRAUTH_OK ? code : set_last(MIXRAUTH_ERR_SIGNATURE, "初始化签名校验失败");
+    return code != MIXRAUTH_OK ? code : set_last(MIXRAUTH_ERR_SIGNATURE, SDK_STR("请求验证失败，请稍后重试"));
   }
   SecureZeroMemory(sig_proof, sizeof(sig_proof));
 
@@ -3944,7 +3989,7 @@ int mixrauth_login(const char* card_key, MixrSession* out_session) {
   if (code != MIXRAUTH_OK || !proof_is_nonzero(sig_proof)) {
     SecureZeroMemory(sig_proof, sizeof(sig_proof));
     json_free(data);
-    return code != MIXRAUTH_OK ? code : set_last(MIXRAUTH_ERR_SIGNATURE, "登录签名校验失败");
+    return code != MIXRAUTH_OK ? code : set_last(MIXRAUTH_ERR_SIGNATURE, SDK_STR("请求验证失败，请稍后重试"));
   }
 
   parse_session_info(data, &sess);
@@ -3963,7 +4008,7 @@ int mixrauth_login(const char* card_key, MixrSession* out_session) {
     SecureZeroMemory(&sess, sizeof(sess));
     SecureZeroMemory(sig_proof, sizeof(sig_proof));
     json_free(data);
-    return set_last(MIXRAUTH_ERR_SIGNATURE, "会话凭证绑定校验失败");
+    return set_last(MIXRAUTH_ERR_SIGNATURE, SDK_STR("请求验证失败，请稍后重试"));
   }
   v.session = sess;
   v.login_tag = compute_login_tag(&v);
@@ -4024,7 +4069,7 @@ int mixrauth_trial(MixrSession* out_session) {
   if (code != MIXRAUTH_OK || !proof_is_nonzero(sig_proof)) {
     SecureZeroMemory(sig_proof, sizeof(sig_proof));
     json_free(data);
-    return code != MIXRAUTH_OK ? code : set_last(MIXRAUTH_ERR_SIGNATURE, "试用签名校验失败");
+    return code != MIXRAUTH_OK ? code : set_last(MIXRAUTH_ERR_SIGNATURE, SDK_STR("请求验证失败，请稍后重试"));
   }
 
   parse_session_info(data, &sess);
@@ -4043,7 +4088,7 @@ int mixrauth_trial(MixrSession* out_session) {
     SecureZeroMemory(&sess, sizeof(sess));
     SecureZeroMemory(sig_proof, sizeof(sig_proof));
     json_free(data);
-    return set_last(MIXRAUTH_ERR_SIGNATURE, "试用凭证绑定校验失败");
+    return set_last(MIXRAUTH_ERR_SIGNATURE, SDK_STR("请求验证失败，请稍后重试"));
   }
   v.session = sess;
   v.login_tag = compute_login_tag(&v);
@@ -4112,7 +4157,7 @@ static int heartbeat_once_internal(MixrSession* out_session, HANDLE cancel_event
     return code;
   }
   if (code != MIXRAUTH_OK || !proof_is_nonzero(sig_proof)) {
-    int eff_code = (code != MIXRAUTH_OK) ? code : set_last(MIXRAUTH_ERR_SIGNATURE, "心跳签名校验失败");
+    int eff_code = (code != MIXRAUTH_OK) ? code : set_last(MIXRAUTH_ERR_SIGNATURE, SDK_STR("请求验证失败，请稍后重试"));
     SecureZeroMemory(sig_proof, sizeof(sig_proof));
     json_free(data);
     if (!is_heartbeat_transient_error(eff_code)) {
@@ -4139,7 +4184,7 @@ static int heartbeat_once_internal(MixrSession* out_session, HANDLE cancel_event
     if (!state_check_session_fresh_locked(st, &v)) {
       SecureZeroMemory(&v, sizeof(v));
       LeaveCriticalSection(&st->mu);
-      return set_last(MIXRAUTH_SESSION_INVALID, "长时间无法连接验证服务器，会话已超时失效");
+      return set_last(MIXRAUTH_SESSION_INVALID, SDK_STR("网络会话已过期，请重新连接"));
     }
     SecureZeroMemory(&v, sizeof(v));
     LeaveCriticalSection(&st->mu);
@@ -4162,7 +4207,7 @@ static int heartbeat_once_internal(MixrSession* out_session, HANDLE cancel_event
     LeaveCriticalSection(&st->mu);
     SecureZeroMemory(sig_proof, sizeof(sig_proof));
     json_free(data);
-    return set_last(MIXRAUTH_ERR_SIGNATURE, "心跳凭证续签失败");
+    return set_last(MIXRAUTH_ERR_SIGNATURE, SDK_STR("请求验证失败，请稍后重试"));
   }
   v.login_tag = compute_login_tag(&v);
   v.last_hb_ok_ms = sdk_mono_ms();
@@ -4248,6 +4293,11 @@ static unsigned __stdcall heartbeat_thread_proc(void* arg) {
   int           self_cleanup = 0;
 
   if (InterlockedCompareExchange64(&g_hb_epoch, 0, 0) == ctx->epoch) {
+    LONG64 my_prf = (LONG64)sdk_obf::splitmix(
+        g_rt_login_seed ^ (uint64_t)ctx->epoch ^ (uint64_t)GetCurrentThreadId() ^ 0x51A9F327C4D8E1B3ULL);
+    if (my_prf == 0LL) my_prf = 0x51A9F327C4D8E1B3LL;
+    InterlockedExchange64(&g_hb_boot_proof, my_prf);
+    InterlockedExchange64(&g_hb_pulse_ms, (LONG64)sdk_mono_ms());
     InterlockedExchange(&g_hb_entered, 1);
   }
 
@@ -4257,7 +4307,8 @@ static unsigned __stdcall heartbeat_thread_proc(void* arg) {
     uint64_t     grace_ms;
     DWORD        max_wait_sec;
     DWORD        wait_ms;
-    DWORD        w;
+    DWORD        rem_ms;
+    DWORD        w = WAIT_TIMEOUT;
     MixrSession  sess;
     SdkCoreVault v;
     int          code;
@@ -4281,12 +4332,27 @@ static unsigned __stdcall heartbeat_thread_proc(void* arg) {
     if (max_wait_sec < 5u) max_wait_sec = 5u;
     if ((DWORD)iv > max_wait_sec) iv = (int)max_wait_sec;
 
+    /* 切片式等待（每 2 秒刷新脉冲时间戳，捕获挂起线程或异常中止，同时对 stop_event 零延迟响应） */
     wait_ms = (DWORD)iv * 1000u;
-    w = WaitForSingleObject(ctx->stop_event, wait_ms);
+    rem_ms  = wait_ms;
+    while (rem_ms > 0u) {
+      DWORD slice = rem_ms > 2000u ? 2000u : rem_ms;
+      w = WaitForSingleObject(ctx->stop_event, slice);
+      if (w == WAIT_OBJECT_0) break;
+      if (InterlockedCompareExchange64(&g_hb_epoch, 0, 0) == ctx->epoch) {
+        InterlockedExchange64(&g_hb_pulse_ms, (LONG64)sdk_mono_ms());
+      }
+      rem_ms -= slice;
+    }
     if (w == WAIT_OBJECT_0) break;
 
     memset(&sess, 0, sizeof(sess));
+    InterlockedExchange(&g_hb_in_http, 1);
     code = heartbeat_once_internal(&sess, ctx->stop_event, &stale);
+    InterlockedExchange(&g_hb_in_http, 0);
+    if (InterlockedCompareExchange64(&g_hb_epoch, 0, 0) == ctx->epoch) {
+      InterlockedExchange64(&g_hb_pulse_ms, (LONG64)sdk_mono_ms());
+    }
     if (WaitForSingleObject(ctx->stop_event, 0) == WAIT_OBJECT_0) {
       SecureZeroMemory(&sess, sizeof(sess));
       break;
@@ -4373,9 +4439,21 @@ void mixrauth_start_heartbeat(
     }
   }
   ctx->epoch = InterlockedIncrement64(&g_hb_epoch);
+  {
+    LONG64 exp_prf = (LONG64)sdk_obf::splitmix(
+        g_rt_login_seed ^ (uint64_t)ctx->epoch ^ (uint64_t)ctx->tid ^ 0x51A9F327C4D8E1B3ULL);
+    if (exp_prf == 0LL) exp_prf = 0x51A9F327C4D8E1B3LL;
+    InterlockedExchange64(&g_hb_expect_prf, exp_prf);
+  }
+  InterlockedExchange64(&g_hb_boot_proof, 0LL);
   InterlockedExchange(&g_hb_entered, 0);
   InterlockedExchange(&g_hb_exited, 0);
-  InterlockedExchange64(&g_hb_start_ms, (LONG64)sdk_mono_ms());
+  InterlockedExchange(&g_hb_in_http, 0);
+  {
+    LONG64 now_m = (LONG64)sdk_mono_ms();
+    InterlockedExchange64(&g_hb_start_ms, now_m);
+    InterlockedExchange64(&g_hb_pulse_ms, now_m);
+  }
   InterlockedExchange(&g_hb_expected, 1);
   st->hb_ctx = ctx;
   ResumeThread(ctx->thread_handle);
@@ -4396,6 +4474,10 @@ void mixrauth_stop_heartbeat(void) {
   EnterCriticalSection(&st->hb_mu);
   InterlockedExchange(&g_hb_expected, 0);
   InterlockedExchange(&g_hb_exited, 0);
+  InterlockedExchange(&g_hb_in_http, 0);
+  InterlockedExchange64(&g_hb_boot_proof, 0LL);
+  InterlockedExchange64(&g_hb_expect_prf, 0LL);
+  InterlockedExchange64(&g_hb_pulse_ms, 0LL);
   if (st->hb_ctx) {
     ctx = st->hb_ctx;
     SetEvent(ctx->stop_event);
@@ -5144,7 +5226,7 @@ static int download_file_ex(
     DeleteFileW(wtmp);
     free(wtmp);
     free(wpath);
-    return set_last(MIXRAUTH_ERR_HASH, "服务端未提供可信资源校验摘要");
+    return set_last(MIXRAUTH_ERR_HASH, SDK_STR("数据验证失败"));
   }
 
   tmp_u8 = wide_to_utf8(wtmp);
@@ -5154,7 +5236,7 @@ static int download_file_ex(
       DeleteFileW(wtmp);
       free(wtmp);
       free(wpath);
-      return set_last(MIXRAUTH_ERR_HASH, "文件完整性校验不一致");
+      return set_last(MIXRAUTH_ERR_HASH, SDK_STR("数据验证失败"));
     }
   } else if (want_md5[0]) {
     if (!tmp_u8 || !mixrauth_file_md5(tmp_u8, actual_md5) || strcmp(actual_md5, want_md5) != 0) {
@@ -5162,7 +5244,7 @@ static int download_file_ex(
       DeleteFileW(wtmp);
       free(wtmp);
       free(wpath);
-      return set_last(MIXRAUTH_ERR_HASH, "文件摘要校验不一致");
+      return set_last(MIXRAUTH_ERR_HASH, SDK_STR("数据验证失败"));
     }
   }
   free(tmp_u8);
@@ -5253,18 +5335,18 @@ static int download_mem_ex(
 
   if (require_hash && !want_sha[0] && !want_md5[0]) {
     db_free(&buf);
-    return set_last(MIXRAUTH_ERR_HASH, "服务端未提供可信资源校验摘要");
+    return set_last(MIXRAUTH_ERR_HASH, SDK_STR("数据验证失败"));
   }
 
   if (want_sha[0]) {
     if (!bytes_sha256_hex((const uint8_t*)(buf.data ? buf.data : ""), buf.len, actual_sha) || strcmp(actual_sha, want_sha) != 0) {
       db_free(&buf);
-      return set_last(MIXRAUTH_ERR_HASH, "内存资源完整性校验不一致");
+      return set_last(MIXRAUTH_ERR_HASH, SDK_STR("数据验证失败"));
     }
   } else if (want_md5[0]) {
     if (!mixrauth_bytes_md5((const uint8_t*)(buf.data ? buf.data : ""), buf.len, actual_md5) || strcmp(actual_md5, want_md5) != 0) {
       db_free(&buf);
-      return set_last(MIXRAUTH_ERR_HASH, "内存资源摘要校验不一致");
+      return set_last(MIXRAUTH_ERR_HASH, SDK_STR("数据验证失败"));
     }
   }
 

@@ -9,13 +9,12 @@
  *   - 任意 Windows C++17 软件（控制台 / Win32 / Qt / ImGui / 游戏 / 商业客户端）只需包含
  *     `#include "guard/mixrguard.hpp"`，即可用 5~10 行代码获得全套商业级运行时防破解能力：
  *       1. 可选 1 行 `MIXR_GUARD_INSTALL_TLS()`：自动注册 main() 前 TLS 反调试探针，并内置防 PE 头清零 TLS 目录证明；
- *       2. `start(cfg)` 一键完成：内核进程加固 + 主线程隐藏 + TLS 证明核验 + 隐藏后台守护线程（动态解析 CreateThread）；
- *       3. `watch_function(fn)` / `MIXR_GUARD_WATCH_SYS_API(engine, dll, proc)`：任意业务函数入口/CoW/动态代码指纹保护，
- *          以及任意系统 DLL API 的磁盘原件只读校验（API 名称密文存储，不留 .rdata 与堆明文）；
- *       4. 双向线程存活互锁：`enable_peer_watchdog()` + `peer_ping()`，守护线程与宿主业务/心跳线程互相盯防，
- *          挂起或 patch 任意一方都会被另一方和主门控立刻捕获；
- *       5. `MIXR_GUARD_GATE(engine, &live_digest)`：业务关键路径一行门控，融合调用者来源、全 .text CoW、
- *          全线程硬件断点、双时钟防变速、AI-MCP 管道审计与随机延迟静默处置。
+ *       2. 可选 1 行 `MIXR_GUARD_DEFINE_SEAL(true)` + 构建后 `mixr_seal.exe`：构建后 PE 静态完整性封签，封死静态补丁导出新 EXE；
+ *       3. `start(cfg)` 一键完成：内核进程加固 + 主线程隐藏 + 静态封签核验 + 网络环回劫持核验 + TLS 证明核验 + 隐藏后台守护线程；
+ *       4. `watch_function(fn)` / `MIXR_GUARD_WATCH_SYS_API(...)` / `watch_endpoint(...)` / `watch_honey_trap(...)`；
+ *       5. 双向线程存活互锁：`enable_peer_watchdog()` + `peer_ping()`；
+ *       6. 去中心化多态强制内联门控 `MIXR_GUARD_INLINE_GATE(engine, SiteId, SliceIdx, &digest)`：
+ *          每个业务调用点独立展开不同的 .text 分片静态封签校验与无分支密钥折叠，彻底消灭单一门控函数，并支持静默延迟毒化。
  */
 
 #include "guard_common.hpp"
@@ -27,6 +26,9 @@
 #include "anti_debug.hpp"
 #include "anti_hook.hpp"
 #include "anti_tooling.hpp"
+#include "binary_seal.hpp"
+#include "anti_net.hpp"
+#include "obf_flow.hpp"
 
 #include <new>
 
@@ -120,6 +122,7 @@ class GuardEngine {
  public:
   static constexpr size_t kMaxWatchedFunctions = 16u;
   static constexpr size_t kMaxWatchedSysApis   = 16u;
+  static constexpr size_t kMaxHoneyTraps       = 8u;
 
   GuardEngine() noexcept
       : mu_inited_(false),
@@ -128,14 +131,17 @@ class GuardEngine {
         enforced_(0),
         watchdog_booted_(0),
         peer_enabled_(0),
+        endpoint_watched_(0),
         watchdog_spawn_ms_(0ULL),
         peer_max_gap_ms_(120000ULL),
         ptr_mask_(0u),
         async_flags_(THREAT_NONE),
+        poison_seed_(0ULL),
         stop_event_(nullptr),
         watchdog_thread_(nullptr),
         watched_fn_count_(0u),
         watched_api_count_(0u),
+        honey_trap_count_(0u),
         fn_fp_salt_(0ULL),
         fn_fp_baseline_(0ULL),
         pending_threat_fire_(0),
@@ -145,9 +151,8 @@ class GuardEngine {
     InitializeCriticalSection(&mu_);
     mu_inited_ = true;
     ptr_mask_  = static_cast<uintptr_t>(runtime_random_u64());
-    for (size_t i = 0; i < kMaxWatchedFunctions; ++i) {
-      watched_fns_[i] = 0u;
-    }
+    for (size_t i = 0; i < kMaxWatchedFunctions; ++i) watched_fns_[i] = 0u;
+    for (size_t i = 0; i < kMaxHoneyTraps; ++i) honey_traps_[i] = 0u;
   }
 
   ~GuardEngine() noexcept {
@@ -206,7 +211,33 @@ class GuardEngine {
     return ok;
   }
 
-  /** 启动防破解引擎（内核加固 + 主线程隐藏 + 基线建立 + TLS 证明核验 + 隐藏后台守护线程） */
+  /**
+   * 注册受保护的远端服务端 URL 或主机（用于零误报捕获环回 IP 别名劫持 / hosts 重定向 mock.py）。
+   * 内部加密保存，不留明文；若本身为 localhost/127.x/::1 则自动豁免不误伤测试。
+   */
+  bool watch_endpoint(const char* url_or_host) noexcept {
+    if (!url_or_host || !url_or_host[0]) return false;
+    EnterCriticalSection(&mu_);
+    bool ok = watched_endpoint_.set_cstr(url_or_host, 0ULL);
+    if (ok) InterlockedExchange(&endpoint_watched_, 1);
+    LeaveCriticalSection(&mu_);
+    return ok;
+  }
+
+  /** 注册主动蜜罐诱饵（捕获 memscan.py / CE / 静态补丁篡改假授权变量） */
+  bool watch_honey_trap(const flow::HoneyTrapU64* trap) noexcept {
+    if (!trap) return false;
+    EnterCriticalSection(&mu_);
+    bool ok = false;
+    if (honey_trap_count_ < kMaxHoneyTraps) {
+      honey_traps_[honey_trap_count_++] = reinterpret_cast<uintptr_t>(trap) ^ ptr_mask_;
+      ok = true;
+    }
+    LeaveCriticalSection(&mu_);
+    return ok;
+  }
+
+  /** 启动防破解引擎（内核加固 + 主线程隐藏 + 静态封签核验 + 网络劫持核验 + TLS 证明核验 + 隐藏后台守护线程） */
   bool start(const GuardConfig& cfg = GuardConfig{}) noexcept {
     if (InterlockedCompareExchange(&started_, 0, 0) != 0) return true;
 
@@ -217,6 +248,7 @@ class GuardEngine {
     InterlockedExchange(&watchdog_booted_, 0);
     InterlockedExchange(&peer_enabled_, 0);
     async_flags_ = THREAT_NONE;
+    InterlockedExchange64(&poison_seed_, 0LL);
 
     if (is_active_mode() && cfg_.harden_on_start) {
       HardenOptions hopts = cfg_.harden;
@@ -244,7 +276,7 @@ class GuardEngine {
         &GuardEngine::enforcer_threat_thunk,
         this);
 
-    /* 录入 TLS 启动前抢跑结果，并核验 TLS 回调是否被清零 PE 头绕过 */
+    /* 1. 录入 TLS 启动前抢跑结果，并核验 TLS 回调是否被清零 PE 头绕过 */
     detail::TlsProofState& tls = detail::tls_proof_state();
     if (tls.early_flags != THREAT_NONE) {
       init_flags |= tls.early_flags;
@@ -254,8 +286,17 @@ class GuardEngine {
         init_flags |= THREAT_CODE_TAMPER;
       }
     }
-    if (enforcer_ && init_flags != THREAT_NONE) {
-      enforcer_->record(init_flags);
+
+    /* 2. 启动期首次静态封签全量核验 + 远端端点环回劫持核验 + 蜜罐核验 */
+    if (is_active_mode()) {
+      if (seal::verify_all_slices_delta<0x9001u>(cfg_.force_in_debug) != 0ULL) {
+        init_flags |= THREAT_CODE_TAMPER;
+      }
+      init_flags |= check_endpoint_and_honey_locked();
+    }
+
+    if (init_flags != THREAT_NONE) {
+      record_threat_locked(init_flags);
     }
 
     stop_event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -265,8 +306,8 @@ class GuardEngine {
       watchdog_spawn_ms_    = kuser::interrupt_time_ms();
       watchdog_alive_ms_.set(watchdog_spawn_ms_, guard_.baseline_digest());
       watchdog_thread_ = pCreateThread ? pCreateThread(nullptr, 0u, &GuardEngine::watchdog_proc_thunk, this, 0u, nullptr) : nullptr;
-      if (!watchdog_thread_ && is_active_mode() && enforcer_) {
-        enforcer_->record(THREAT_THREAD_UNHIDDEN);
+      if (!watchdog_thread_ && is_active_mode()) {
+        record_threat_locked(THREAT_THREAD_UNHIDDEN);
       }
     }
 
@@ -304,6 +345,8 @@ class GuardEngine {
     }
     watchdog_alive_ms_.set(0ULL, 0ULL);
     peer_alive_ms_.set(0ULL, 0ULL);
+    watched_endpoint_.clear();
+    InterlockedExchange(&endpoint_watched_, 0);
     if (enforcer_) {
       delete enforcer_;
       enforcer_ = nullptr;
@@ -332,13 +375,12 @@ class GuardEngine {
    * 供外部工作/心跳线程每次健康执行时打卡调用：
    * - 刷新自身存活戳（防被守护线程判定为已死）；
    * - 反向核验守护线程是否仍活跃（若守护线程被挂起或强杀，立即触发告警与处置）。
-   * 返回 true 表示双方均健康；false 表示检测到异常或需要中止。
    */
   bool peer_ping(uint64_t next_max_gap_ms = 0ULL) noexcept {
     if (InterlockedCompareExchange(&started_, 0, 0) == 0) return true;
 
-    bool trigger_enforce = false;
-    uint32_t enforce_flags = THREAT_NONE;
+    bool     trigger_enforce = false;
+    uint32_t enforce_flags   = THREAT_NONE;
 
     EnterCriticalSection(&mu_);
     uint64_t base_d = guard_.baseline_digest();
@@ -348,9 +390,12 @@ class GuardEngine {
     }
     if (is_active_mode()) {
       uint32_t wd_flags = check_liveness_locked(base_d, true, false);
+      if (seal::verify_slice_delta<0x9002u, 3u>(cfg_.force_in_debug) != 0ULL) {
+        wd_flags |= THREAT_CODE_TAMPER;
+      }
       if (wd_flags != THREAT_NONE) {
         async_flags_ |= wd_flags;
-        if (enforcer_) enforcer_->record(wd_flags);
+        record_threat_locked(wd_flags);
         trigger_enforce = true;
         enforce_flags   = enforcer_ ? enforcer_->accumulated_flags() : wd_flags;
       }
@@ -372,10 +417,20 @@ class GuardEngine {
     if (f != THREAT_NONE) {
       EnterCriticalSection(&mu_);
       async_flags_ |= f;
-      if (enforcer_) enforcer_->record(f);
+      record_threat_locked(f);
       LeaveCriticalSection(&mu_);
       flush_pending_threat_callback();
     }
+  }
+
+  /** 主动上报外部或内联校验捕获的威胁（如去中心化分片校验发现静态补丁） */
+  void record_external_threat(uint32_t flags) noexcept {
+    if (flags == THREAT_NONE || InterlockedCompareExchange(&started_, 0, 0) == 0) return;
+    EnterCriticalSection(&mu_);
+    async_flags_ |= flags;
+    record_threat_locked(flags);
+    LeaveCriticalSection(&mu_);
+    flush_pending_threat_callback();
   }
 
   /** 获取当前完整性基线摘要（可用于 ProtectedValue::set / ProtectedBytes::set） */
@@ -391,15 +446,23 @@ class GuardEngine {
     return f;
   }
 
+  /** 是否已进入静默毒化态（命中威胁且正在延迟窗口内：可用于静默污染计算/派发而不打印报错） */
+  MIXR_GUARD_FORCEINLINE bool is_poisoned() const noexcept {
+    return InterlockedCompareExchange64(const_cast<volatile LONG64*>(&poison_seed_), 0LL, 0LL) != 0LL;
+  }
+
+  /** 获取非零静默毒化扰动因子（健康时严格为 0ULL） */
+  MIXR_GUARD_FORCEINLINE uint64_t poison_seed() const noexcept {
+    return static_cast<uint64_t>(InterlockedCompareExchange64(const_cast<volatile LONG64*>(&poison_seed_), 0LL, 0LL));
+  }
+
   /** 是否已进入强制处置状态 */
   bool is_enforced() const noexcept {
     return InterlockedCompareExchange(const_cast<volatile LONG*>(&enforced_), 0, 0) != 0;
   }
 
   /**
-   * 业务关键路径门控校验（推荐通过 MIXR_GUARD_GATE(engine, &digest) 宏调用，自动捕获外层返回地址）。
-   * 返回 true 表示当前运行环境健康，且 *out_live_digest 等于 baseline_digest()；
-   * 返回 false 表示已触发处置（或校验失败）。
+   * 兼容型门控校验（推荐在新业务代码中使用下方的去中心化内联门控 MIXR_GUARD_INLINE_GATE 消灭单一校验点）。
    */
   MIXR_GUARD_NOINLINE bool verify_gate_ex(
       uint64_t*   out_live_digest = nullptr,
@@ -424,23 +487,23 @@ class GuardEngine {
     uint32_t extra_flags = THREAT_NONE;
     if (is_active_mode()) {
       extra_flags |= check_watched_targets_locked();
+      extra_flags |= check_endpoint_and_honey_locked();
       extra_flags |= check_liveness_locked(live_digest, check_watchdog, true);
       extra_flags |= async_flags_;
     }
 
     uint32_t all_flags = caller_flag | pulse_flags | extra_flags;
-    if ((extra_flags & cfg_.enforce_mask) != 0u || caller_flag != THREAT_NONE) {
+    if ((all_flags & cfg_.enforce_mask) != 0u || caller_flag != THREAT_NONE) {
       live_digest ^= hash::splitmix64(all_flags);
     }
-    if (enforcer_ && all_flags != THREAT_NONE) {
-      enforcer_->record(all_flags);
+    if (all_flags != THREAT_NONE) {
+      record_threat_locked(all_flags);
     }
 
     should_kill = (enforcer_ && enforcer_->should_enforce());
     if (should_kill) {
       enforce_flags = enforcer_->accumulated_flags();
     } else if (all_flags == THREAT_NONE && is_active_mode()) {
-      /* 健康门控：动态轮换受保护时间戳的掩码 */
       if (watchdog_thread_) watchdog_alive_ms_.rotate(live_digest);
       if (InterlockedCompareExchange(&peer_enabled_, 0, 0) != 0) peer_alive_ms_.rotate(live_digest);
     }
@@ -455,6 +518,47 @@ class GuardEngine {
     return true;
   }
 
+  /**
+   * 去中心化多态强制内联门控（消除单一 verify_gate 破解点！）：
+   * - 每个业务函数通过 MIXR_GUARD_INLINE_GATE(engine, SiteId, SliceIdx, &live_digest) 展开出独立的机器码；
+   * - 先在调用点本地执行静态封签分片核验（无分支差值折叠）、返回地址来源核验与静默毒化态叠加；
+   * - 再结合引擎运行期巡检，即使攻击者强行 patch 某个共享函数，各调用点自身的静态分片哈希仍独立算错密钥！
+   */
+  template <uint32_t SiteId, uint32_t SliceIdx>
+  MIXR_GUARD_FORCEINLINE bool verify_inline_gate(
+      uint64_t*   out_live_digest,
+      const void* caller_ret_addr) noexcept {
+    if (out_live_digest) *out_live_digest = 0ULL;
+    if (InterlockedCompareExchange(&started_, 0, 0) == 0) return false;
+
+    /* 1. 调用点本地独立静态封签分片校验（每个 SiteId / SliceIdx 展开不同常数与 .text 切片，无法一刀绕过） */
+    const uint64_t seal_delta = seal::verify_slice_delta<SiteId, SliceIdx>(cfg_.force_in_debug);
+    uint32_t       local_flag = (seal_delta != 0ULL) ? THREAT_CODE_TAMPER : THREAT_NONE;
+
+    if (is_active_mode() && caller_ret_addr && !hook::is_address_in_legit_image(caller_ret_addr)) {
+      local_flag |= THREAT_FOREIGN_CALLER;
+    }
+    if (local_flag != THREAT_NONE) {
+      record_external_threat(local_flag);
+    }
+
+    uint64_t digest = 0ULL;
+    bool     ok     = verify_gate_ex(&digest, caller_ret_addr, true);
+
+    /* 2. 无分支差值密钥折叠：分片篡改或已进入静默毒化态时，直接污染输出摘要 */
+    const uint64_t ps = poison_seed();
+    if (seal_delta != 0ULL) {
+      digest ^= hash::splitmix64(seal_delta ^ static_cast<uint64_t>(SiteId));
+    }
+    if (ps != 0ULL) {
+      digest ^= hash::splitmix64(ps ^ (static_cast<uint64_t>(SliceIdx + 1u) * 0x9E3779B97F4A7C15ULL));
+    }
+    if (out_live_digest) *out_live_digest = digest;
+
+    /* 静默毒化期间返回 true（不立刻触发显眼拦截分支），靠污染后的 digest 使下游 KeyedDispatch/解密静默失真 */
+    return ok;
+  }
+
  private:
   struct WatchedSysApi {
     ProtectedBytes<128> dll_w;
@@ -467,6 +571,19 @@ class GuardEngine {
 #else
     return cfg_.force_in_debug;
 #endif
+  }
+
+  void record_threat_locked(uint32_t flags) noexcept {
+    if (flags == THREAT_NONE) return;
+    if (enforcer_) {
+      enforcer_->record(flags);
+    }
+    if ((flags & cfg_.enforce_mask) != 0u) {
+      if (InterlockedCompareExchange64(&poison_seed_, 0LL, 0LL) == 0LL) {
+        uint64_t s = runtime_random_u64() | 1ULL;
+        InterlockedCompareExchange64(&poison_seed_, static_cast<LONG64>(s), 0LL);
+      }
+    }
   }
 
   static void enforcer_threat_thunk(uint32_t flags, void* ud) noexcept {
@@ -508,6 +625,32 @@ class GuardEngine {
     return h;
   }
 
+  uint32_t check_endpoint_and_honey_locked() noexcept {
+    uint32_t flags = THREAT_NONE;
+
+    /* 1. 零误报远端端点环回 IP 别名 / hosts 劫持核验 */
+    if (InterlockedCompareExchange(&endpoint_watched_, 0, 0) != 0) {
+      char   ep[256];
+      size_t ep_len = 0u;
+      if (watched_endpoint_.read_into(ep, sizeof(ep), &ep_len, 0ULL) && ep_len > 0u) {
+        ep[sizeof(ep) - 1u] = '\0';
+        flags |= net::check_endpoint_hijack(ep, cfg_.force_in_debug);
+      } else {
+        flags |= THREAT_MEM_TAMPER;
+      }
+      secure_zero(ep, sizeof(ep));
+    }
+
+    /* 2. 主动蜜罐诱饵核验 */
+    for (size_t i = 0; i < honey_trap_count_; ++i) {
+      const auto* trap = reinterpret_cast<const flow::HoneyTrapU64*>(honey_traps_[i] ^ ptr_mask_);
+      if (trap) {
+        flags |= trap->check();
+      }
+    }
+    return flags;
+  }
+
   uint32_t check_watched_targets_locked() noexcept {
     uint32_t flags = THREAT_NONE;
 
@@ -526,7 +669,6 @@ class GuardEngine {
       if (opaque_barrier(live_fp) != opaque_barrier(fn_fp_baseline_)) {
         flags |= THREAT_CODE_TAMPER;
       } else {
-        /* 健康时轮换下次指纹盐 */
         fn_fp_salt_     = runtime_random_u64();
         fn_fp_baseline_ = compute_watched_fn_fp_locked(fn_fp_salt_);
       }
@@ -626,13 +768,22 @@ class GuardEngine {
       if (hf != THREAT_NONE) {
         EnterCriticalSection(&mu_);
         async_flags_ |= hf;
+        record_threat_locked(hf);
         LeaveCriticalSection(&mu_);
       }
     }
 
-    DWORD interval = (cfg_.watchdog_interval_ms >= 200u) ? cfg_.watchdog_interval_ms : 200u;
+    DWORD    interval = (cfg_.watchdog_interval_ms >= 200u) ? cfg_.watchdog_interval_ms : 200u;
+    uint32_t tick     = 0u;
     while (stop_event_ && WaitForSingleObject(stop_event_, interval) == WAIT_TIMEOUT) {
       if (InterlockedCompareExchange(&stopping_, 0, 0) != 0) break;
+
+      /* 守护线程自身额外执行静态封签全量轮检，防补丁绕过单点 */
+      if (is_active_mode() && (tick++ & 1u) == 0u) {
+        if (seal::verify_all_slices_delta<0x9003u>(cfg_.force_in_debug) != 0ULL) {
+          record_external_threat(THREAT_CODE_TAMPER);
+        }
+      }
 
       uint64_t live_d = 0ULL;
       if (!verify_gate_ex(&live_d, nullptr, false)) {
@@ -655,10 +806,12 @@ class GuardEngine {
   volatile LONG            enforced_;
   volatile LONG            watchdog_booted_;
   volatile LONG            peer_enabled_;
+  volatile LONG            endpoint_watched_;
   uint64_t                 watchdog_spawn_ms_;
   uint64_t                 peer_max_gap_ms_;
   uintptr_t                ptr_mask_;
   volatile uint32_t        async_flags_;
+  volatile LONG64          poison_seed_;
   HANDLE                   stop_event_;
   HANDLE                   watchdog_thread_;
 
@@ -666,6 +819,9 @@ class GuardEngine {
   size_t                   watched_fn_count_;
   WatchedSysApi            watched_apis_[kMaxWatchedSysApis];
   size_t                   watched_api_count_;
+  uintptr_t                honey_traps_[kMaxHoneyTraps];
+  size_t                   honey_trap_count_;
+  ProtectedBytes<256>      watched_endpoint_;
   uint64_t                 fn_fp_salt_;
   uint64_t                 fn_fp_baseline_;
   volatile LONG            pending_threat_fire_;
@@ -692,12 +848,24 @@ class GuardEngine {
 #  define MIXR_GUARD_INSTALL_TLS()
 #endif
 
-/** 业务关键路径门控：自动捕获外层返回地址（防未背书 shellcode/注入代码直接调用业务函数） */
+/** 兼容型门控宏：自动捕获外层返回地址 */
 #define MIXR_GUARD_GATE(engine_obj, out_digest_ptr)                                                                    \
   ((engine_obj).verify_gate_ex((out_digest_ptr), _ReturnAddress(), true))
+
+/**
+ * 去中心化多态内联门控宏（推荐替代单一门控函数）：
+ * - 每个业务函数传入不同的 site_id（如 0x101u..0x108u）和 slice_idx（0u..7u），
+ *   编译期强制内联展开为完全不同的静态封签校验代码，彻底消除单点门控。
+ */
+#define MIXR_GUARD_INLINE_GATE(engine_obj, site_id, slice_idx, out_digest_ptr)                                         \
+  ((engine_obj).verify_inline_gate<(site_id), (slice_idx)>((out_digest_ptr), _ReturnAddress()))
 
 /** 加密注册受监控的系统 DLL 导出 API（编译期与运行期均无明文残留） */
 #define MIXR_GUARD_WATCH_SYS_API(engine_obj, dll_wlit, proc_lit)                                                       \
   ((engine_obj).watch_system_api(MIXR_WSTR(dll_wlit).c_str(), MIXR_STR(proc_lit).c_str()))
+
+/** 加密注册受保护远端服务端地址（零误报捕获环回 IP 别名 / hosts 劫持） */
+#define MIXR_GUARD_WATCH_ENDPOINT(engine_obj, url_lit)                                                                 \
+  ((engine_obj).watch_endpoint(MIXR_STR(url_lit).c_str()))
 
 #endif /* MIXR_GUARD_ENGINE_HPP */

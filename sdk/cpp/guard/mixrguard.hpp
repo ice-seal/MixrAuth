@@ -29,6 +29,9 @@
 #include "anti_hook.hpp"
 #include "anti_tooling.hpp"
 #include "anti_ai.hpp"
+#include "binary_seal.hpp"
+#include "anti_net.hpp"
+#include "obf_flow.hpp"
 
 namespace mixr {
 namespace guard {
@@ -85,6 +88,8 @@ inline const char* format_threat_reason(uint32_t flags, char* out_buf, size_t bu
   if (flags & THREAT_SPEEDHACK)       detail::append_tag(out_buf, buf_size, &pos, MIXR_STR("speedhack").c_str());
   if (flags & THREAT_FOREIGN_CALLER)  detail::append_tag(out_buf, buf_size, &pos, MIXR_STR("foreign_caller").c_str());
   if (flags & THREAT_THREAD_UNHIDDEN) detail::append_tag(out_buf, buf_size, &pos, MIXR_STR("unhidden").c_str());
+  if (flags & THREAT_NET_HIJACK)      detail::append_tag(out_buf, buf_size, &pos, MIXR_STR("net_hijack").c_str());
+  if (flags & THREAT_HONEY_TRIGGERED) detail::append_tag(out_buf, buf_size, &pos, MIXR_STR("honey").c_str());
   if (flags & THREAT_SYS_API_HOOK)    detail::append_tag(out_buf, buf_size, &pos, MIXR_STR("sys_hook").c_str());
   if (flags & THREAT_MCP_PIPE)        detail::append_tag(out_buf, buf_size, &pos, MIXR_STR("mcp_pipe").c_str());
   if (flags & THREAT_INJECTED_MODULE) detail::append_tag(out_buf, buf_size, &pos, MIXR_STR("inj_mod").c_str());
@@ -234,12 +239,15 @@ class InterlockedGuard {
 
     uint32_t flags = THREAT_NONE;
 
-    /* 1. 代码段基线复核 + 全 .text 写时复制（CoW）批扫 + 互锁令牌交叉核验 */
+    /* 1. 代码段基线复核 + 全 .text 写时复制（CoW）批扫 + 构建后静态封签核验 + 互锁令牌交叉核验 */
     uint64_t live_text = text_guard_.current_digest();
     if (opaque_barrier(live_text) != opaque_barrier(text_guard_.baseline_digest())) {
       flags |= THREAT_CODE_TAMPER;
     }
     flags |= hook::scan_text_section_cow();
+    if (seal::verify_all_slices_delta<0x9010u>(force_in_debug) != 0ULL) {
+      flags |= THREAT_CODE_TAMPER;
+    }
     bool     tok_ok = false;
     uint64_t tok    = health_token_.get_with_integrity(live_text, &tok_ok);
     if (!tok_ok || opaque_barrier(tok) != opaque_barrier(base_digest_ ^ 0xA5A55A5AF00DF00DULL)) {
