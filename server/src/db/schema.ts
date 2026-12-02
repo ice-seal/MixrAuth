@@ -359,7 +359,6 @@ CREATE INDEX IF NOT EXISTS idx_logs_created ON logs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_logs_app ON logs(app_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_logs_card ON logs(card_key, id DESC);
 CREATE INDEX IF NOT EXISTS idx_logs_action ON logs(action, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_logs_resolution ON logs(action, resolution, created_at DESC);
 `;
 
 function ensureColumn(table: string, column: string, definition: string): void {
