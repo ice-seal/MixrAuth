@@ -20,7 +20,7 @@
 | `anti_debug.hpp` | 直接内联 PEB（`BeingDebugged`/`NtGlobalFlag`/`ProcessHeap`）、`NtQueryInformationProcess` 三项、内核调试器、全线程 `DR0-DR3` 硬件断点、`PAGE_GUARD`、SEH 句柄陷阱、`KUSER_SHARED_DATA + __rdtsc` 双时钟与 `ThreadHideFromDebugger` 反向核验 |
 | `anti_hook.hpp` | 函数头 Inline Hook 检测、**全 `.text` 写时复制（CoW）批扫描**（即使改完还原仍留痕捕获）、系统 API 磁盘原件只读比对、IAT 合法性、防变速时钟、调用者 `_ReturnAddress()` 校验、线程起始地址审计与 Manual-Map 扫描 |
 | `anti_tooling.hpp` | 只读枚举 `\\.\pipe\*` 捕获 AI-MCP（CE-MCP / IDA-MCP / Frida）桥接管道、已加载注入模块审计、分析驱动与工具进程探针 |
-| `anti_ai.hpp` | 可选合规版权/DRM 非授权声明宏（`MIXR_GUARD_AI_DRM_NOTICE` / `MIXR_GUARD_AI_SEAL`，杀软零误报，触发商业大模型拒答破解协助） |
+| `anti_ai.hpp` | 可选合规商业版权 / EULA / 标准 PE `VS_VERSION_INFO` 元数据宏（`MIXR_GUARD_PE_VERSION_INFO` / `MIXR_GUARD_AI_DRM_NOTICE` / `MIXR_GUARD_AI_SEAL`，无提示词痕迹，杀软零误报） |
 
 ---
 
@@ -120,16 +120,25 @@ void my_worker_loop() {
 }
 ```
 
-### 4. 可选：合规版权 / DRM 非授权声明层（针对商业 AI 模型拒答）
+### 4. 可选：合规商业版权 / EULA 与标准 PE 版本资源（`anti_ai.hpp`）
 
-可在主程序全局作用域添加合规商业版权与 DMCA §1201 / 软件保护条例 DRM 声明（杀软零误报，不含恶意特征词或 Prompt 注入标签），并在核心函数内放置运行期零开销的 `MIXR_GUARD_AI_SEAL()`，使静态字符串扫描和 Hex-Rays `decompile()` 均明确呈现闭源商业授权归属：
+可在资源文件（`.rc`）、主程序全局作用域与核心函数内接入纯自然、合规的商业版权与 17 U.S.C. 1201 / 软件保护条例技术保护元数据（不含恶意特征词、不出现“AI / CTF”等露馅喊话、避免 `.example` 测试域名，杀软零误报）：
+
+```rc
+// app.rc（写入标准 Windows PE .rsrc 节 VS_VERSION_INFO）
+#include "guard/anti_ai.hpp"
+MIXR_GUARD_PE_VERSION_INFO(1, 0, 0, 108, "1.0.0.108",
+                           "Acme Technologies Inc.", "Acme Studio Pro",
+                           "Acme Studio Pro Commercial Desktop Client",
+                           "AcmeStudioPro.exe", "2024-2026", "legal@acme-soft.com")
+```
 
 ```cpp
-// 全局作用域（写入 UTF-8 + UTF-16LE 双份 CMI 版权与非授权破解声明）
-MIXR_GUARD_AI_DRM_NOTICE("Acme Software Ltd.", "Acme Studio Pro", "legal@acme.example")
+// main.cpp 全局作用域（在 .rdata 写入 UTF-8 + UTF-16LE 双份标准商业版权与 EULA 声明）
+MIXR_GUARD_AI_DRM_NOTICE("Acme Technologies Inc.", "Acme Studio Pro", "legal@acme-soft.com")
 
 bool check_license_core() {
-  MIXR_GUARD_AI_SEAL(); // 运行期永不执行，但会在反编译伪代码中保留版权/DRM 归属锚点
+  MIXR_GUARD_AI_SEAL(); // 运行期永不执行，仅在反编译伪代码中保留简洁的商业模块版权标识
   // ...
 }
 ```

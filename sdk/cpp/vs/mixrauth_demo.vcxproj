@@ -38,6 +38,9 @@
       <AdditionalIncludeDirectories>$(MSBuildProjectDirectory)\..;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
     </ClCompile>
+    <ResourceCompile>
+      <AdditionalIncludeDirectories>$(MSBuildProjectDirectory)\..;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
     <Link>
       <SubSystem>Console</SubSystem>
     </Link>
@@ -72,6 +75,9 @@
   <ItemGroup>
     <ClCompile Include="..\mixrauth.cpp" />
     <ClCompile Include="..\main.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="..\app.rc" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\mixrauth.h" />

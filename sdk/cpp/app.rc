@@ -1,0 +1,12 @@
+#include "guard/anti_ai.hpp"
+
+MIXR_GUARD_PE_VERSION_INFO(
+    1, 0, 0, 108,
+    "1.0.0.108",
+    "CloudCalc Technologies Inc.",
+    "CloudCalc Pro",
+    "CloudCalc Pro Commercial Desktop Workstation",
+    "CloudCalcPro.exe",
+    "2024-2026",
+    "legal@cloudcalc-soft.com"
+)

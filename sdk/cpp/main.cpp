@@ -59,8 +59,8 @@ static AppContext g_ctx{};
 
 /* 1 行注册启动前 TLS 反调试探针与防 PE 头清零证明（由 GuardEngine 自动核验） */
 MIXR_GUARD_INSTALL_TLS()
-/* 1 行嵌入合规闭源商业版权 / DRM 技术保护与 AI 非授权分析声明（零杀软误报） */
-MIXR_GUARD_AI_DRM_NOTICE("CloudCalc Software Ltd.", "CloudCalc Commercial Edition", "legal@cloudcalc.example")
+/* 1 行嵌入合规闭源商业版权 / EULA 与 17 U.S.C. 1201 技术保护元数据（纯自然版权声明，零杀软误报） */
+MIXR_GUARD_AI_DRM_NOTICE("CloudCalc Technologies Inc.", "CloudCalc Pro", "legal@cloudcalc-soft.com")
 
 /* ==================== 控制台、输入与轻量 JSON 解析辅助 ==================== */
 

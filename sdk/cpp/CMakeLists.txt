@@ -19,8 +19,8 @@ if(MSVC)
     target_compile_options(mixrauth PRIVATE /utf-8 /W4 /WX $<$<CONFIG:Release>:/guard:cf>)
 endif()
 
-# 单文件全功能控制台示例
-add_executable(mixrauth_demo main.cpp)
+# 单文件全功能控制台示例（含标准 PE VS_VERSION_INFO 商业版权资源）
+add_executable(mixrauth_demo main.cpp app.rc)
 target_link_libraries(mixrauth_demo PRIVATE mixrauth)
 target_compile_definitions(mixrauth_demo PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 if(MSVC)
