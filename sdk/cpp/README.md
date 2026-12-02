@@ -11,14 +11,13 @@
 ## 快速开始
 
 1. 复制 `mixrauth.h` 和 `mixrauth.cpp` 到你的项目。
-2. 打开 [main.cpp](main.cpp)，修改顶部 5 行配置（地址/应用标识/公钥/卡密可在后台一键复制；`kMyHwid` 替换为你自己采集的机器码）：
+2. 打开 [main.cpp](main.cpp)，修改顶部 4 行配置（地址/应用标识/公钥可在后台一键复制；`DEMO_MY_HWID` 替换为你自己采集的机器码，卡密运行后由用户输入）：
 
 ```c
-static const char* kServerUrl = "https://auth.mixrnet.com";
-static const char* kAppId     = "demo";
-static const char* kSignPub   = "应用专属 ECDSA P-256 Base64 公钥";
-static const char* kCardKey   = "DEMO-XXXX-XXXX-XXXX-XXXX";
-static const char* kMyHwid    = "DEV-PC-0001"; /* 替换为你自己采集的机器码 */
+#define DEMO_SERVER_URL "https://auth.mixrnet.com"
+#define DEMO_APP_ID     "demo"
+#define DEMO_SIGN_PUB   "应用专属 ECDSA P-256 Base64 公钥"
+#define DEMO_MY_HWID    "DEV-PC-0001" /* 替换为你自己采集的机器码 */
 ```
 
 ```c

@@ -3,7 +3,7 @@
  * - mixrauth.h / mixrauth.cpp：纯净授权验证 SDK（内置纯 C P-256 + SHA-256 验签，零反调依赖）；
  * - guard/mixrguard.hpp：独立零依赖防破解模块（在业务入口与 SDK 调用点分散集成，通过回调松耦合上报）。
  *
- * 只需修改顶部 5 行配置即可直接用 VS (vs/MixrAuth.sln) 或 CMake 编译运行。
+ * 只需修改顶部 4 行配置即可直接用 VS (vs/MixrAuth.sln) 或 CMake 编译运行，运行后在控制台输入卡密。
  * 注意：Debug 构建下 MixrGuard 默认自动退让（MIXR_GUARD_ENABLED=0）方便 F5 调试；
  *       Release 构建自动启用全套防破解（也可在包含前 #define MIXR_GUARD_ENABLED 1 强制开启）。
  */
@@ -17,11 +17,10 @@
 #include <time.h>
 #include <windows.h>
 
-/* 只需修改下面 5 行配置（在 Release 下经 MIXR_STR 编译期加密，不落入 .rdata 明文） */
+/* 只需修改下面 4 行配置（在 Release 下经 MIXR_STR 编译期加密，不落入 .rdata 明文；卡密运行后由用户输入） */
 #define DEMO_SERVER_URL "http://23.80.88.152"
 #define DEMO_APP_ID     "demo"
 #define DEMO_SIGN_PUB   "BHqK98Qr2jD+16wQ0EwnI69lc3dwrgVkCnsKPrsn8aobfVQJLq0lT4jDss9aOOxhjToWsgBaVf7ge7hKk7iYzaI="
-#define DEMO_CARD_KEY   "DEMO-GQ6T-T2SR-BWDZ-3EGQ"
 #define DEMO_MY_HWID    "DEV-PC-0001" /* 替换为你自己采集的机器码 */
 
 using namespace mixr::guard;
@@ -170,7 +169,6 @@ int main(void) {
   char             buf2[256];
 
   SetConsoleOutputCP(CP_UTF8);
-  setvbuf(stdout, NULL, _IONBF, 0);
   InitializeCriticalSection(&g_io_mu);
   SetConsoleCtrlHandler(on_console_ctrl, TRUE);
 
@@ -223,11 +221,37 @@ int main(void) {
   }
   printf("\n");
 
-  /* 2. 查卡 */
-  {
-    auto key = MIXR_STR(DEMO_CARD_KEY);
-    if (mixrauth_query(key.c_str(), &card) == MIXRAUTH_OK) {
-      printf("查卡成功\n");
+  /* 2. 由用户交互式输入卡密并查卡 + 登录（登录失败可重试，用完立即擦除栈上明文） */
+  ProtectedValue<int> licensed_state(0, guard.baseline_digest());
+  for (;;) {
+    char   card_input[128];
+    size_t klen;
+
+    printf("请输入卡密 (直接回车退出): ");
+    fflush(stdout);
+    if (!fgets(card_input, (int)sizeof(card_input), stdin)) {
+      mixrauth_cleanup();
+      DeleteCriticalSection(&g_io_mu);
+      return 0;
+    }
+    char*  card_ptr = card_input;
+    klen            = strlen(card_input);
+    while (klen > 0 && (card_input[klen - 1] == '\r' || card_input[klen - 1] == '\n' ||
+                        card_input[klen - 1] == ' ' || card_input[klen - 1] == '\t')) {
+      card_input[--klen] = '\0';
+    }
+    while (*card_ptr == ' ' || *card_ptr == '\t') {
+      ++card_ptr;
+    }
+    if (card_ptr[0] == '\0') {
+      secure_zero(card_input, sizeof(card_input));
+      mixrauth_cleanup();
+      DeleteCriticalSection(&g_io_mu);
+      return 0;
+    }
+
+    if (mixrauth_query(card_ptr, &card) == MIXRAUTH_OK) {
+      printf("\n查卡成功\n");
       printf("  卡种: %s | 状态: %s | 剩余: %s\n",
              card.card_type,
              card.status,
@@ -236,20 +260,15 @@ int main(void) {
              card.free_unbinds_left,
              card.next_unbind_deduct_hours);
     } else {
-      printf("查卡失败 (%d): %s\n\n", mixrauth_last_code(), mixrauth_last_msg());
+      printf("\n查卡失败 (%d): %s\n\n", mixrauth_last_code(), mixrauth_last_msg());
     }
-  }
 
-  /* 3. 登录 + 动态掩码授权态容器（绑定 .text 代码摘要，CE 扫不到 0/1） */
-  ProtectedValue<int> licensed_state(0, guard.baseline_digest());
-  {
-    auto key = MIXR_STR(DEMO_CARD_KEY);
-    rc       = mixrauth_login(key.c_str(), &session);
-  }
-  if (!MIXR_OPAQUE_EQ(rc, MIXRAUTH_OK)) {
-    printf("登录失败 (%d): %s\n", rc, mixrauth_last_msg());
-    DeleteCriticalSection(&g_io_mu);
-    return 1;
+    rc = mixrauth_login(card_ptr, &session);
+    secure_zero(card_input, sizeof(card_input));
+    if (MIXR_OPAQUE_EQ(rc, MIXRAUTH_OK)) {
+      break;
+    }
+    printf("登录失败 (%d): %s\n\n", rc, mixrauth_last_msg());
   }
   licensed_state.set(1, guard.baseline_digest());
 
