@@ -11,7 +11,7 @@
 ## 快速开始
 
 1. 复制 `mixrauth.h` 和 `mixrauth.cpp` 到你的项目。
-2. 打开 [main.cpp](main.cpp)（完整参考程序 **MixrVault 文件校验与云端签章工作台**，已覆盖全部 41 个 SDK 接口、真实机器码采集、服务端防破解及独立防破解模块 [guard/README.md](guard/README.md)），修改顶部 3 行服务端配置后直接编译运行：
+2. 打开 [main.cpp](main.cpp)（完整参考程序 **MixrCalc 简易云端计算器**，打开直入卡密登录、算术核心直连云函数 `add_fn` / `quote`、后台自动加载远程变量与内存资源并启动隐藏防破解守护线程，已覆盖全部 41 个 SDK 接口及独立防破解模块 [guard/README.md](guard/README.md)），修改顶部 3 行服务端配置后直接编译运行：
 
 ```c
 #define APP_SERVER_URL "https://auth.mixrnet.com"
