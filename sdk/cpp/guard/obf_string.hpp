@@ -113,11 +113,11 @@ constexpr CompiledCipher<CharT, N, Seed> make_cipher(const CharT (&lit)[N]) noex
 } /* namespace guard */
 } /* namespace mixr */
 
-/* 每个调用点通过 __LINE__、__COUNTER__ 与编译时间生成独立 64 位种子 */
+/* 每个调用点通过 __COUNTER__、文件名哈希与编译时间生成独立 64 位种子（兼容 MSVC Debug /ZI，不依赖 __LINE__） */
 #define MIXR_OBF_SITE_SEED()                                                                                           \
   (::mixr::guard::hash::splitmix64(::mixr::guard::obf::build_time_seed() ^                                             \
-                                   (static_cast<uint64_t>(__LINE__) << 32) ^                                           \
-                                   (static_cast<uint64_t>(__COUNTER__) * 0xBF58476D1CE4E5B9ULL)))
+                                   ::mixr::guard::hash::fnv1a_64(__FILE__) ^                                           \
+                                   (static_cast<uint64_t>(__COUNTER__ + 1) * 0xBF58476D1CE4E5B9ULL)))
 
 #define MIXR_STR(lit)                                                                                                  \
   ([]() noexcept {                                                                                                     \

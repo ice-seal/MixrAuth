@@ -109,9 +109,10 @@ MIXR_GUARD_FORCEINLINE bool truthy(bool cond) noexcept {
 } /* namespace guard */
 } /* namespace mixr */
 
+/* 兼容 MSVC Debug /ZI（不依赖 __LINE__），纯编译期 __COUNTER__ + 文件名哈希种子 */
 #define MIXR_MBA_SITE_SEED()                                                                                           \
-  (::mixr::guard::hash::splitmix64((static_cast<uint64_t>(__LINE__) << 32) ^                                           \
-                                   (static_cast<uint64_t>(__COUNTER__) * 0x94D049BB133111EBULL) ^                      \
+  (::mixr::guard::hash::splitmix64(::mixr::guard::hash::fnv1a_64(__FILE__) ^                                           \
+                                   (static_cast<uint64_t>(__COUNTER__ + 1) * 0x94D049BB133111EBULL) ^                  \
                                    0x2545F4914F6CDD1DULL))
 
 #define MIXR_OPAQUE_TRUE(cond) (::mixr::guard::mba::truthy<MIXR_MBA_SITE_SEED()>(static_cast<bool>(cond)))

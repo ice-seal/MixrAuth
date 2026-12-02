@@ -71,6 +71,16 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\mixrauth.h" />
+    <ClInclude Include="..\guard\mixrguard.hpp" />
+    <ClInclude Include="..\guard\guard_common.hpp" />
+    <ClInclude Include="..\guard\obf_string.hpp" />
+    <ClInclude Include="..\guard\api_resolver.hpp" />
+    <ClInclude Include="..\guard\opaque_mba.hpp" />
+    <ClInclude Include="..\guard\protected_mem.hpp" />
+    <ClInclude Include="..\guard\process_hardening.hpp" />
+    <ClInclude Include="..\guard\anti_debug.hpp" />
+    <ClInclude Include="..\guard\anti_hook.hpp" />
+    <ClInclude Include="..\guard\anti_tooling.hpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

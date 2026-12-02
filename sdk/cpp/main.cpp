@@ -1,8 +1,14 @@
 /**
- * MixrAuth 客户端 SDK 控制台示例（C 风格写法）
- * 修改顶部 5 行配置后直接编译运行。
+ * MixrAuth 客户端 SDK + MixrGuard 独立防破解模块 联合控制台示例
+ * - mixrauth.h / mixrauth.cpp：纯净授权验证 SDK（内置纯 C P-256 + SHA-256 验签，零反调依赖）；
+ * - guard/mixrguard.hpp：独立零依赖防破解模块（在业务入口与 SDK 调用点分散集成，通过回调松耦合上报）。
+ *
+ * 只需修改顶部 5 行配置即可直接用 VS (vs/MixrAuth.sln) 或 CMake 编译运行。
+ * 注意：Debug 构建下 MixrGuard 默认自动退让（MIXR_GUARD_ENABLED=0）方便 F5 调试；
+ *       Release 构建自动启用全套防破解（也可在包含前 #define MIXR_GUARD_ENABLED 1 强制开启）。
  */
 #include "mixrauth.h"
+#include "guard/mixrguard.hpp"
 
 #include <conio.h>
 #include <stdio.h>
@@ -11,19 +17,28 @@
 #include <time.h>
 #include <windows.h>
 
-/* 只需修改下面 5 行配置 */
-static const char* kServerUrl = "http://23.80.88.152";
-static const char* kAppId     = "demo";
-static const char* kSignPub   = "BHqK98Qr2jD+16wQ0EwnI69lc3dwrgVkCnsKPrsn8aobfVQJLq0lT4jDss9aOOxhjToWsgBaVf7ge7hKk7iYzaI=";
-static const char* kCardKey   = "DEMO-GQ6T-T2SR-BWDZ-3EGQ";
-static const char* kMyHwid    = "DEV-PC-0001"; /* 替换为你自己采集的机器码 */
+/* 只需修改下面 5 行配置（在 Release 下经 MIXR_STR 编译期加密，不落入 .rdata 明文） */
+#define DEMO_SERVER_URL "http://23.80.88.152"
+#define DEMO_APP_ID     "demo"
+#define DEMO_SIGN_PUB   "BHqK98Qr2jD+16wQ0EwnI69lc3dwrgVkCnsKPrsn8aobfVQJLq0lT4jDss9aOOxhjToWsgBaVf7ge7hKk7iYzaI="
+#define DEMO_CARD_KEY   "DEMO-GQ6T-T2SR-BWDZ-3EGQ"
+#define DEMO_MY_HWID    "DEV-PC-0001" /* 替换为你自己采集的机器码 */
 
-static CRITICAL_SECTION g_io_mu;
-static volatile LONG    g_running = 1;
-static volatile LONG    g_invalidated = 0;
-static volatile LONG    g_beat_count = 0;
-static int              g_last_hb_interval = 30;
-static int64_t          g_last_vars_version = 0;
+using namespace mixr::guard;
+
+static CRITICAL_SECTION  g_io_mu;
+static volatile LONG     g_running           = 1;
+static volatile LONG     g_invalidated       = 0;
+static volatile LONG     g_beat_count        = 0;
+static volatile uint32_t g_early_tls_flags   = THREAT_NONE;
+static int               g_last_hb_interval  = 30;
+static int64_t           g_last_vars_version = 0;
+
+/* TLS Callback 启动抢跑探针：Release 下早于 main() 执行一次反调试扫描 */
+static void on_early_tls_threat(uint32_t flags) noexcept {
+  g_early_tls_flags |= flags;
+}
+MIXR_GUARD_REGISTER_TLS_CALLBACK(on_early_tls_threat)
 
 static BOOL WINAPI on_console_ctrl(DWORD ctrl_type) {
   if (ctrl_type == CTRL_C_EVENT || ctrl_type == CTRL_BREAK_EVENT || ctrl_type == CTRL_CLOSE_EVENT) {
@@ -53,6 +68,42 @@ static void print_vars(void) {
       printf("  %-12s = %s\n", k, v);
     }
   }
+}
+
+/* 防破解命中回调：仅此处松耦合调用 mixrauth_report 上报风控日志 */
+static void on_guard_first_threat(uint32_t flags, void* userdata) {
+  char clock_str[16];
+  char reason[128];
+  (void)userdata;
+
+  get_now_clock(clock_str);
+  format_threat_reason(flags, reason, sizeof(reason));
+
+  EnterCriticalSection(&g_io_mu);
+  printf("\n[%s] [Guard] 捕获运行环境异常 (0x%08X): %s\n", clock_str, flags, reason[0] ? reason : "unknown");
+  LeaveCriticalSection(&g_io_mu);
+
+  if (mixrauth_is_logged_in()) {
+    /* 演示模式 ban_card=0 仅留痕，方便你用 IDA/CE/MCP 实测而不误封自己的测试卡；生产发布可对硬实锤改传 1 自动封卡 */
+    mixrauth_report(has_hard_threat(flags) ? "report" : "warn", reason[0] ? reason : "guard_alert", "demo_guard", 0);
+  }
+}
+
+/* 示例受保护核心业务函数：同时校验调用者来源与密钥派生耦合的授权状态 */
+MIXR_GUARD_NOINLINE static int run_protected_business(
+    const ProtectedValue<int>& licensed_state,
+    uint64_t                   live_digest,
+    uint32_t*                  out_caller_flag) {
+  uint32_t caller_flag = MIXR_VERIFY_CALLER_LEGIT();
+  if (out_caller_flag) *out_caller_flag = caller_flag;
+  if (caller_flag != THREAT_NONE) return -1;
+
+  bool ok   = false;
+  int  tier = licensed_state.get_with_integrity(live_digest, &ok);
+  if (!MIXR_OPAQUE_TRUE(ok) || !MIXR_OPAQUE_EQ(tier, 1)) {
+    return -2;
+  }
+  return 0;
 }
 
 static void print_heartbeat(int code, const char* msg, const MixrSession* sess) {
@@ -119,12 +170,39 @@ int main(void) {
   char             buf2[256];
 
   SetConsoleOutputCP(CP_UTF8);
+  setvbuf(stdout, NULL, _IONBF, 0);
   InitializeCriticalSection(&g_io_mu);
   SetConsoleCtrlHandler(on_console_ctrl, TRUE);
 
-  /* 1. 初始化（SDK 会自动计算并在登录/试用时上报当前 EXE 的 SHA-256 指纹） */
-  rc = mixrauth_init(kServerUrl, kAppId, kSignPub, "1.0.0", kMyHwid, &info);
-  if (rc != MIXRAUTH_OK) {
+  /* 0. MixrGuard 启动加固（默认安全档：内核缓解 + 禁当前目录 DLL + 进程 DACL；Debug 自动退让） */
+  HardenReport hrep = harden_process();
+  InterlockedGuard guard;
+  guard.init();
+  DelayedEnforcer enforcer(
+      3000ULL,
+      8000ULL,
+      THREAT_HARD_MASK | THREAT_MCP_PIPE | THREAT_INJECTED_MODULE,
+      on_guard_first_threat,
+      nullptr);
+
+  printf("[MixrGuard] 防护=%s | 内核缓解=%s | DACL=%s | .text基线=0x%016llX\n",
+         MIXR_GUARD_ENABLED ? "已启用(Release)" : "已退让(Debug)",
+         hrep.image_load_policy_applied ? "OK" : "跳过",
+         hrep.dacl_restricted ? "OK" : "跳过",
+         (unsigned long long)guard.baseline_digest());
+  if (g_early_tls_flags != THREAT_NONE) {
+    enforcer.record(g_early_tls_flags);
+  }
+
+  /* 1. 初始化（配置串经 MIXR_STR 编译期加密，离开作用域自动擦除栈缓冲） */
+  {
+    auto url  = MIXR_STR(DEMO_SERVER_URL);
+    auto app  = MIXR_STR(DEMO_APP_ID);
+    auto pub  = MIXR_STR(DEMO_SIGN_PUB);
+    auto hwid = MIXR_STR(DEMO_MY_HWID);
+    rc        = mixrauth_init(url.c_str(), app.c_str(), pub.c_str(), "1.0.0", hwid.c_str(), &info);
+  }
+  if (!MIXR_OPAQUE_EQ(rc, MIXRAUTH_OK)) {
     printf("初始化失败 (%d): %s\n", rc, mixrauth_last_msg());
     DeleteCriticalSection(&g_io_mu);
     return 1;
@@ -146,26 +224,35 @@ int main(void) {
   printf("\n");
 
   /* 2. 查卡 */
-  if (mixrauth_query(kCardKey, &card) == MIXRAUTH_OK) {
-    printf("查卡成功\n");
-    printf("  卡种: %s | 状态: %s | 剩余: %s\n",
-           card.card_type,
-           card.status,
-           mixrauth_format_duration(card.remaining_seconds, buf1, sizeof(buf1)));
-    printf("  解绑: 免费剩余 %d 次 | 下次预计扣时 %.1fh\n\n",
-           card.free_unbinds_left,
-           card.next_unbind_deduct_hours);
-  } else {
-    printf("查卡失败 (%d): %s\n\n", mixrauth_last_code(), mixrauth_last_msg());
+  {
+    auto key = MIXR_STR(DEMO_CARD_KEY);
+    if (mixrauth_query(key.c_str(), &card) == MIXRAUTH_OK) {
+      printf("查卡成功\n");
+      printf("  卡种: %s | 状态: %s | 剩余: %s\n",
+             card.card_type,
+             card.status,
+             mixrauth_format_duration(card.remaining_seconds, buf1, sizeof(buf1)));
+      printf("  解绑: 免费剩余 %d 次 | 下次预计扣时 %.1fh\n\n",
+             card.free_unbinds_left,
+             card.next_unbind_deduct_hours);
+    } else {
+      printf("查卡失败 (%d): %s\n\n", mixrauth_last_code(), mixrauth_last_msg());
+    }
   }
 
-  /* 3. 登录 */
-  rc = mixrauth_login(kCardKey, &session);
-  if (rc != MIXRAUTH_OK) {
+  /* 3. 登录 + 动态掩码授权态容器（绑定 .text 代码摘要，CE 扫不到 0/1） */
+  ProtectedValue<int> licensed_state(0, guard.baseline_digest());
+  {
+    auto key = MIXR_STR(DEMO_CARD_KEY);
+    rc       = mixrauth_login(key.c_str(), &session);
+  }
+  if (!MIXR_OPAQUE_EQ(rc, MIXRAUTH_OK)) {
     printf("登录失败 (%d): %s\n", rc, mixrauth_last_msg());
     DeleteCriticalSection(&g_io_mu);
     return 1;
   }
+  licensed_state.set(1, guard.baseline_digest());
+
   printf("%s\n", mixrauth_last_msg());
   printf("  卡种: %s | 剩余: %s",
          session.card_type,
@@ -175,6 +262,23 @@ int main(void) {
   }
   printf("\n");
   printf("  到期: %s\n\n", mixrauth_format_time(session.expire_at, buf2, sizeof(buf2)));
+
+  /* 3b. 执行一次严格档防破解自检 + 受保护业务入口校验 */
+  {
+    uint32_t gflags      = THREAT_NONE;
+    uint64_t live_digest = guard.pulse(POLICY_STRICT, &gflags, THREAT_HARD_MASK | THREAT_MCP_PIPE);
+    enforcer.record(gflags);
+    uint32_t caller_flag = THREAT_NONE;
+    int      biz_rc      = run_protected_business(licensed_state, live_digest, &caller_flag);
+    enforcer.record(caller_flag);
+    format_threat_reason(gflags | caller_flag, buf1, sizeof(buf1));
+    printf("防破解体检: 状态=%s (flags=0x%08X%s%s) | 密钥耦合业务校验=%s\n\n",
+           (gflags | caller_flag) == THREAT_NONE ? "健康" : "异常",
+           gflags | caller_flag,
+           buf1[0] ? ", " : "",
+           buf1,
+           biz_rc == 0 ? "通过" : "已静默阻断");
+  }
 
   /* 4. 远程变量 */
   printf("远程变量\n");
@@ -208,14 +312,39 @@ int main(void) {
   }
   printf("\n");
 
-  /* 6. 心跳保活 */
-  g_last_hb_interval = session.heartbeat_interval;
+  /* 6. 心跳保活 + 周期静默巡检 */
+  g_last_hb_interval  = session.heartbeat_interval;
   g_last_vars_version = session.vars_version;
-  printf("在线保活中 (心跳 %ds | 按键: h=心跳  v=变量  q=退出)\n\n", session.heartbeat_interval);
+  printf("在线保活中 (心跳 %ds | 按键: h=心跳  v=变量  g=防破解体检  q=退出)\n\n", session.heartbeat_interval);
 
   mixrauth_start_heartbeat(on_session_invalid, 0, on_heartbeat_tick, NULL);
 
+  uint64_t last_guard_ms = kuser::interrupt_time_ms();
   while (InterlockedCompareExchange(&g_running, 0, 0) != 0) {
+    /* 每 5 秒静默巡检一次（平衡档），健康时轮换授权态内存掩码；延迟窗口到期后自动断开退出 */
+    uint64_t now_ms = kuser::interrupt_time_ms();
+    if (now_ms - last_guard_ms >= 5000ULL) {
+      last_guard_ms        = now_ms;
+      uint32_t pf          = THREAT_NONE;
+      uint64_t live_digest = guard.pulse(POLICY_BALANCED, &pf, THREAT_HARD_MASK | THREAT_MCP_PIPE);
+      enforcer.record(pf);
+      if (pf == THREAT_NONE) {
+        licensed_state.rotate(live_digest);
+      }
+    }
+    if (enforcer.should_enforce()) {
+      char clock_str[16];
+      char reason[128];
+      get_now_clock(clock_str);
+      format_threat_reason(enforcer.accumulated_flags(), reason, sizeof(reason));
+      EnterCriticalSection(&g_io_mu);
+      printf("\n[%s] [Guard] 延迟处置生效，终止受保护会话 (%s)\n", clock_str, reason[0] ? reason : "tamper");
+      LeaveCriticalSection(&g_io_mu);
+      InterlockedExchange(&g_invalidated, 1);
+      InterlockedExchange(&g_running, 0);
+      break;
+    }
+
     if (_kbhit()) {
       int ch = _getch();
       if (ch == 'q' || ch == 'Q' || ch == 27) {
@@ -237,6 +366,27 @@ int main(void) {
         printf("\n远程变量 (v%lld)\n", (long long)cur.vars_version);
         print_vars();
         printf("\n");
+        LeaveCriticalSection(&g_io_mu);
+      } else if (ch == 'g' || ch == 'G') {
+        char     clock_str[16];
+        char     reason[128];
+        uint32_t pf          = THREAT_NONE;
+        uint64_t live_digest = guard.pulse(POLICY_STRICT, &pf, THREAT_HARD_MASK | THREAT_MCP_PIPE);
+        enforcer.record(pf);
+        uint32_t cf     = THREAT_NONE;
+        int      biz_rc = run_protected_business(licensed_state, live_digest, &cf);
+        enforcer.record(cf);
+        get_now_clock(clock_str);
+        format_threat_reason(pf | cf, reason, sizeof(reason));
+        EnterCriticalSection(&g_io_mu);
+        printf("\n[%s] [Guard] 严格档体检: %s (flags=0x%08X%s%s) | 业务校验=%s | 延迟处置=%s\n\n",
+               clock_str,
+               (pf | cf) == THREAT_NONE ? "健康" : "发现异常",
+               pf | cf,
+               reason[0] ? ", " : "",
+               reason,
+               biz_rc == 0 ? "通过" : "已静默阻断",
+               enforcer.is_armed() ? "已装填" : "未触发");
         LeaveCriticalSection(&g_io_mu);
       }
     }
