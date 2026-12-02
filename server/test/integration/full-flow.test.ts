@@ -1586,5 +1586,44 @@ describe('MixrAuth 全链路集成测试', () => {
     assert.equal(byIds.statusCode, 200);
     assert.equal(byIds.json().data.deleted, 1);
     assert.equal(db.prepare('SELECT id FROM logs WHERE id = ?').get(openLogId), undefined);
+
+    // 5. 验证日志中心三分互斥分类（audit / client / risk）与精确计数 + 时间范围/来源筛选
+    const allLogsRes = await app.inject({
+      method: 'GET',
+      url: '/console/api/logs?pageSize=5',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(allLogsRes.statusCode, 200);
+    const allData = allLogsRes.json().data;
+    assert.equal(
+      allData.counts.audit + allData.counts.client + allData.counts.risk,
+      allData.total,
+      'audit + client + risk must partition all logs',
+    );
+
+    const auditOnly = await app.inject({
+      method: 'GET',
+      url: '/console/api/logs?category=audit&operator_type=admin&pageSize=20',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(auditOnly.statusCode, 200);
+    assert.ok(auditOnly.json().data.items.length > 0);
+    assert.ok(auditOnly.json().data.items.every((it: any) => it.operator_type === 'admin'));
+
+    const clientOnly = await app.inject({
+      method: 'GET',
+      url: '/console/api/logs?category=client&pageSize=20',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(clientOnly.statusCode, 200);
+    assert.ok(clientOnly.json().data.items.every((it: any) => it.operator_type === 'client'));
+
+    const riskOnly = await app.inject({
+      method: 'GET',
+      url: '/console/api/logs?category=risk&status=open&pageSize=20',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(riskOnly.statusCode, 200);
+    assert.ok(riskOnly.json().data.items.every((it: any) => it.resolution === ''));
   });
 });

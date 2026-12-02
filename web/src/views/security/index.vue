@@ -2,10 +2,10 @@
 import type { DataTableColumns, FormInst, FormRules } from 'naive-ui'
 import { NButton, NTag, NPopconfirm } from 'naive-ui'
 import type { EChartsCoreOption } from 'echarts/core';
-import { Plus, Download, Search, RotateCcw, ShieldAlert, Hash, Ban, Sparkles, Trash2, BookOpen } from 'lucide-vue-next';
+import { Plus, Search, RotateCcw, ShieldAlert, Hash, Ban, Sparkles, Trash2, BookOpen } from 'lucide-vue-next';
 import { consoleApi } from '@/service';
 import { fmtTime } from '@/lib/format';
-import { auditActionLabel, auditActionTagType, auditDetailSummary, isRiskDisposed, resolutionMeta } from '@/lib/audit';
+import { auditActionLabel, auditDetailSummary, isRiskDisposed, resolutionMeta } from '@/lib/audit';
 import { useAppStore, useAuthStore } from '@/store';
 import { notify } from '@/ui/toast';
 import EChartBox from '@/components/EChartBox.vue';
@@ -18,7 +18,7 @@ const authStore = useAuthStore();
 const canWriteHashes = computed(() => authStore.hasPerm('apps:write'));
 const canResetTrials = computed(() => authStore.hasPerm('cards:manage_advanced'));
 const canWriteSecurity = computed(() => authStore.hasPerm('security:write'));
-const tab = ref<'risk' | 'trials' | 'blacklist' | 'logs'>('risk');
+const tab = ref<'risk' | 'trials' | 'blacklist'>('risk');
 const detailRow = ref<AuditLogItem | null>(null);
 const detailOpen = computed({
   get: () => Boolean(detailRow.value),
@@ -123,68 +123,6 @@ function openBlModal() {
   nextTick(() => blFormRef.value?.restoreValidation());
 }
 
-// 审计日志（默认「全站含平台事件」，解决平台级操作日志不可见问题）
-const logs = ref<any[]>([]);
-const logTotal = ref(0);
-const logPage = ref(1);
-const logScope = ref<'all' | 'platform' | 'app'>('all');
-const logAction = ref<string>('all');
-const logQuery = ref('');
-const checkedLogIds = ref<number[]>([]);
-const deletingSelectedLogs = ref(false);
-
-// 清理审计日志弹窗状态
-type CleanupPreset = '30d' | '7d' | '90d' | 'resolved_risk' | 'all';
-const cleanupModalOpen = ref(false);
-const cleanupLoading = ref(false);
-const cleanupPreviewLoading = ref(false);
-const cleanupPreviewCount = ref<number | null>(null);
-const cleanupForm = reactive({
-  preset: '30d' as CleanupPreset,
-  scope: 'all' as 'all' | 'platform' | 'app',
-  action: 'all',
-  useCurrentQuery: false,
-});
-
-const cleanupPresetOptions: Array<{ label: string; value: CleanupPreset }> = [
-  { label: '清理 30 天前的历史日志（推荐）', value: '30d' },
-  { label: '清理 7 天前的历史日志', value: '7d' },
-  { label: '清理 90 天前的历史日志', value: '90d' },
-  { label: '仅清理「已处置 / 已忽略」的风控事件', value: 'resolved_risk' },
-  { label: '清空所选范围的全部日志', value: 'all' },
-];
-
-const hasLogFilters = computed(
-  () => logScope.value !== 'all' || logAction.value !== 'all' || Boolean(logQuery.value.trim()),
-);
-
-function resetLogFilters() {
-  logScope.value = 'all';
-  logAction.value = 'all';
-  logQuery.value = '';
-  logPage.value = 1;
-  checkedLogIds.value = [];
-  loadLogs();
-}
-
-const logActionOptions = [
-  { label: '全部事件', value: 'all' },
-  { label: '卡密登录', value: 'card_login' },
-  { label: '登录失败', value: 'login_fail' },
-  { label: '指纹校验失败', value: 'integrity_fail' },
-  { label: '客户端告警', value: 'client_warn' },
-  { label: '异常上报', value: 'client_report' },
-  { label: '黑名单命中', value: 'blacklist_hit' },
-  { label: '云函数限流', value: 'func_limit' },
-  { label: '控制台登录', value: 'admin_login' },
-  { label: '代理登录', value: 'agent_login' },
-  { label: '控制台登录失败', value: 'console_login_fail' },
-  { label: '批量改卡/封禁', value: 'cards_batch_ban' },
-  { label: '系统设置修改', value: 'settings_update' },
-  { label: '清理审计日志', value: 'logs_cleanup' },
-  { label: '数据库热备', value: 'db_backup_download' },
-];
-
 async function loadRisk() {
   if (!store.activeAppId) {
     hashes.value = [];
@@ -219,11 +157,9 @@ async function loadRisk() {
 }
 
 async function refreshAfterSecurityChange() {
-  await Promise.all([loadRisk(), loadLogs(), loadBl()]);
+  await Promise.all([loadRisk(), loadBl()]);
   if (detailRow.value) {
-    const updated =
-      risks.value.find((item) => item.id === detailRow.value?.id) ??
-      logs.value.find((item) => item.id === detailRow.value?.id);
+    const updated = risks.value.find((item) => item.id === detailRow.value?.id);
     if (updated) detailRow.value = updated;
   }
 }
@@ -323,7 +259,7 @@ async function addBl() {
     blForm.value = '';
     blForm.note = '';
     blForm.expire_at = null;
-    await Promise.all([loadBl(), loadRisk(), loadLogs()]);
+    await Promise.all([loadBl(), loadRisk()]);
   } catch (e: any) {
     notify.error(e.message);
   } finally {
@@ -341,150 +277,19 @@ async function delBl(id: number) {
   }
 }
 
-function buildLogQueryParams(includePaging: boolean): URLSearchParams {
-  const qs = new URLSearchParams();
-  if (includePaging) {
-    qs.set('page', String(logPage.value));
-    qs.set('pageSize', '25');
-  }
-  if (logScope.value === 'platform') qs.set('app_id', '__platform__');
-  else if (logScope.value === 'app' && store.activeAppId) qs.set('app_id', store.activeAppId);
-  if (logAction.value !== 'all') qs.set('action', logAction.value);
-  if (logQuery.value.trim()) qs.set('q', logQuery.value.trim());
-  return qs;
-}
-
-async function loadLogs() {
-  try {
-    const qs = buildLogQueryParams(true);
-    const r = await consoleApi.get<{ total: number; items: any[] }>(`/logs?${qs}`);
-    logs.value = r.items;
-    logTotal.value = r.total;
-    checkedLogIds.value = [];
-  } catch (e: any) {
-    notify.error(e.message || '加载审计日志失败');
-  }
-}
-
-function buildCleanupPayload(dryRun: boolean) {
-  const payload: Record<string, unknown> = { dry_run: dryRun };
-  if (cleanupForm.scope === 'platform') payload.app_id = '__platform__';
-  else if (cleanupForm.scope === 'app' && store.activeAppId) payload.app_id = store.activeAppId;
-
-  if (cleanupForm.preset === 'resolved_risk') {
-    payload.resolved_only = true;
-    payload.older_than_days = 0;
-  } else {
-    if (cleanupForm.action !== 'all') payload.action = cleanupForm.action;
-    if (cleanupForm.preset === '7d') payload.older_than_days = 7;
-    else if (cleanupForm.preset === '30d') payload.older_than_days = 30;
-    else if (cleanupForm.preset === '90d') payload.older_than_days = 90;
-    else payload.older_than_days = 0;
-  }
-
-  if (cleanupForm.useCurrentQuery && logQuery.value.trim()) {
-    payload.q = logQuery.value.trim();
-  }
-  return payload;
-}
-
-let previewSeq = 0;
-async function refreshCleanupPreview() {
-  if (!cleanupModalOpen.value) return;
-  if (cleanupForm.scope === 'app' && !store.activeAppId) {
-    cleanupPreviewCount.value = 0;
-    return;
-  }
-  const seq = ++previewSeq;
-  cleanupPreviewLoading.value = true;
-  try {
-    const res = await consoleApi.post<{ matched: number }>('/logs/cleanup', buildCleanupPayload(true));
-    if (seq === previewSeq) cleanupPreviewCount.value = Number(res.matched ?? 0);
-  } catch {
-    if (seq === previewSeq) cleanupPreviewCount.value = null;
-  } finally {
-    if (seq === previewSeq) cleanupPreviewLoading.value = false;
-  }
-}
-
-function openCleanupModal() {
-  cleanupForm.preset = '30d';
-  cleanupForm.scope = logScope.value;
-  cleanupForm.action = logAction.value;
-  cleanupForm.useCurrentQuery = Boolean(logQuery.value.trim());
-  cleanupPreviewCount.value = null;
-  cleanupModalOpen.value = true;
-  void refreshCleanupPreview();
-}
-
-watch(
-  () => [cleanupForm.preset, cleanupForm.scope, cleanupForm.action, cleanupForm.useCurrentQuery],
-  () => {
-    if (cleanupModalOpen.value) void refreshCleanupPreview();
-  },
-);
-
-async function executeCleanup() {
-  if (cleanupForm.scope === 'app' && !store.activeAppId) {
-    return notify.error('请先选择应用，或切换为全部日志');
-  }
-  cleanupLoading.value = true;
-  try {
-    const res = await consoleApi.post<{ deleted: number }>('/logs/cleanup', buildCleanupPayload(false));
-    const n = Number(res.deleted ?? 0);
-    notify.success(n > 0 ? `已清理 ${n} 条审计日志` : '没有符合条件的日志需要清理');
-    cleanupModalOpen.value = false;
-    logPage.value = 1;
-    await Promise.all([loadLogs(), loadRisk()]);
-  } catch (e: any) {
-    notify.error(e.message || '清理日志失败');
-  } finally {
-    cleanupLoading.value = false;
-  }
-}
-
-async function deleteSelectedLogs() {
-  if (checkedLogIds.value.length === 0) return;
-  deletingSelectedLogs.value = true;
-  try {
-    const res = await consoleApi.post<{ deleted: number }>('/logs/cleanup', { ids: checkedLogIds.value });
-    notify.success(`已删除 ${res.deleted} 条选中日志`);
-    checkedLogIds.value = [];
-    if (logs.value.length <= res.deleted && logPage.value > 1) {
-      logPage.value = Math.max(1, logPage.value - 1);
-    }
-    await Promise.all([loadLogs(), loadRisk()]);
-  } catch (e: any) {
-    notify.error(e.message || '删除选中日志失败');
-  } finally {
-    deletingSelectedLogs.value = false;
-  }
-}
-
-async function exportLogs() {
-  const qs = buildLogQueryParams(false).toString();
-  try {
-    await consoleApi.download('GET', `/logs/export${qs ? `?${qs}` : ''}`, 'logs.csv');
-  } catch (e: any) {
-    notify.error(e.message || '导出日志失败');
-  }
-}
-
 async function loadAll() {
-  await Promise.all([loadRisk(), loadTrials(), loadBl(), loadLogs()]);
+  await Promise.all([loadRisk(), loadTrials(), loadBl()]);
 }
 
 watch(() => store.activeAppId, () => {
   trialPage.value = 1;
   blPage.value = 1;
-  logPage.value = 1;
   void loadAll();
 });
 watch(tab, (next) => {
   if (next === 'risk') void loadRisk();
   else if (next === 'trials') void loadTrials();
   else if (next === 'blacklist') void loadBl();
-  else if (next === 'logs') void loadLogs();
 });
 onMounted(loadAll);
 
@@ -678,63 +483,6 @@ const blColumns = computed<DataTableColumns<any>>(() => [
   },
 ]);
 
-const logColumns = computed<DataTableColumns<any>>(() => [
-  ...(canWriteSecurity.value ? [{ type: 'selection' as const, width: 42 }] : []),
-  { title: '时间', key: 'created_at', width: 154, render: (l) => h('span', { class: 'mono muted', style: 'font-size:12px;white-space:nowrap;' }, fmtTime(l.created_at)) },
-  {
-    title: '事件',
-    key: 'action',
-    width: 116,
-    render: (l) =>
-      h(
-        NTag,
-        {
-          size: 'small',
-          bordered: false,
-          type: isRiskDisposed(l) ? 'default' : auditActionTagType(l.action),
-          title: l.action,
-        },
-        () => auditActionLabel(l.action),
-      ),
-  },
-  {
-    title: '处置状态',
-    key: 'resolution',
-    width: 96,
-    render: (l) => renderResolutionCell(l),
-  },
-  { title: '关联主体', key: 'card_key', minWidth: 154, ellipsis: { tooltip: true }, render: (l) => h('span', { class: 'mono', style: 'font-size:12.5px;' }, l.card_key || l.operator_name || (l.operator_type === 'client' ? '客户端' : l.operator_type)) },
-  { title: '来源 IP', key: 'ip', width: 136, render: (l) => h('span', { class: 'mono text-secondary', style: 'font-size:12px;' }, l.ip || '—') },
-  {
-    title: '详情',
-    key: 'detail',
-    minWidth: 220,
-    ellipsis: { tooltip: true },
-    render: (l) => h('span', { class: 'text-secondary', style: 'font-size:12px;' }, auditDetailSummary(l.detail, l.action)),
-  },
-  {
-    title: '操作',
-    key: 'inspect',
-    width: 68,
-    align: 'right',
-    fixed: 'right',
-    render: (l) =>
-      h(
-        NButton,
-        {
-          text: true,
-          size: 'small',
-          type: 'primary',
-          onClick: (e: MouseEvent) => {
-            e.stopPropagation();
-            openDetail(l);
-          },
-        },
-        () => '详情',
-      ),
-  },
-]);
-
 const integrityLabel = computed(() => {
   const m = store.activeApp?.integrity_mode;
   if (m === 'enforce') return { text: '强制拦截', type: 'info' as const };
@@ -748,23 +496,16 @@ const integrityLabel = computed(() => {
     <div class="page-head">
       <div>
         <h1 class="page-head-title">安全风控</h1>
-        <p class="page-head-sub">程序 SHA-256 指纹白名单、反调试/篡改风控上报、免费试用、黑白名单与操作审计</p>
+        <p class="page-head-sub">程序 SHA-256 指纹白名单、反调试/篡改风控处置、免费试用与黑白名单策略</p>
       </div>
       <div class="toolbar-group">
         <n-button v-if="tab === 'blacklist' && canWriteSecurity" type="primary" @click="openBlModal">
           <template #icon><n-icon :size="14"><Plus /></n-icon></template>
           添加规则
         </n-button>
-        <template v-else-if="tab === 'logs'">
-          <n-button v-if="canWriteSecurity" secondary type="error" @click="openCleanupModal">
-            <template #icon><n-icon :size="14"><Trash2 /></n-icon></template>
-            清理日志
-          </n-button>
-          <n-button secondary @click="exportLogs">
-            <template #icon><n-icon :size="14"><Download /></n-icon></template>
-            导出日志 CSV
-          </n-button>
-        </template>
+        <n-button v-else secondary @click="router.push('/logs?tab=risk')">
+          前往日志中心 →
+        </n-button>
       </div>
     </div>
 
@@ -772,7 +513,6 @@ const integrityLabel = computed(() => {
       <n-tab name="risk">指纹与风控{{ riskOpenCount > 0 ? ` (${riskOpenCount} 待处理)` : '' }}</n-tab>
       <n-tab name="trials">免费试用 ({{ trialTotal }})</n-tab>
       <n-tab name="blacklist">黑白名单 ({{ blTotal }})</n-tab>
-      <n-tab name="logs">审计日志 ({{ logTotal }})</n-tab>
     </n-tabs>
 
     <!-- 1. 指纹与风控：4 列 KPI + 2:2（50% 严格中轴对齐）等高双栏 -->
@@ -854,7 +594,7 @@ const integrityLabel = computed(() => {
           <template #footer>
             <div class="flex-between" style="font-size: 12px;">
               <span class="muted">风控上报由服务端签名保护</span>
-              <n-button text size="small" type="primary" @click="tab = 'logs'">查看完整审计流 →</n-button>
+              <n-button text size="small" type="primary" @click="router.push('/logs?tab=risk')">在日志中心查看全部风控 →</n-button>
             </div>
           </template>
         </n-card>
@@ -1011,75 +751,6 @@ const integrityLabel = computed(() => {
       </n-card>
     </template>
 
-    <!-- 4. 审计日志：紧凑流式顶栏 -->
-    <template v-else>
-      <n-card bordered class="table-card-fill">
-        <div class="table-toolbar">
-          <n-select
-            v-model:value="logScope"
-            size="small"
-            :options="[
-              { label: '全部日志（含平台级）', value: 'all' },
-              { label: '仅平台级（登录/代理/设置）', value: 'platform' },
-              { label: '仅当前应用', value: 'app' },
-            ]"
-            style="width: 204px;"
-            @update:value="logPage = 1; loadLogs()"
-          />
-          <n-select
-            v-model:value="logAction"
-            size="small"
-            :options="logActionOptions"
-            style="width: 142px;"
-            @update:value="logPage = 1; loadLogs()"
-          />
-          <n-input
-            v-model:value="logQuery"
-            size="small"
-            clearable
-            placeholder="搜卡密 / IP / 操作人 / 详情"
-            style="width: 230px;"
-            @keyup.enter="logPage = 1; loadLogs()"
-            @clear="logPage = 1; loadLogs()"
-          >
-            <template #prefix>
-              <n-icon :size="13" class="muted"><Search /></n-icon>
-            </template>
-          </n-input>
-          <n-button size="small" secondary @click="logPage = 1; loadLogs()">查询</n-button>
-          <n-button v-if="hasLogFilters" size="small" quaternary @click="resetLogFilters">
-            <template #icon><n-icon :size="13"><RotateCcw /></n-icon></template>
-            重置
-          </n-button>
-          <n-popconfirm v-if="canWriteSecurity && checkedLogIds.length > 0" @positive-click="deleteSelectedLogs">
-            <template #trigger>
-              <n-button size="small" type="error" secondary :loading="deletingSelectedLogs" style="margin-left: auto;">
-                <template #icon><n-icon :size="13"><Trash2 /></n-icon></template>
-                删除已选 ({{ checkedLogIds.length }})
-              </n-button>
-            </template>
-            确认永久删除已勾选的 {{ checkedLogIds.length }} 条审计日志？删除后无法恢复。
-          </n-popconfirm>
-        </div>
-        <n-data-table
-          :columns="logColumns"
-          :data="logs"
-          :row-key="(r: any) => r.id"
-          :row-props="clickableRowProps"
-          :checked-row-keys="checkedLogIds"
-          :bordered="false"
-          :scroll-x="1000"
-          flex-height
-          remote
-          @update:checked-row-keys="(keys: Array<string | number>) => { checkedLogIds = keys.map(Number); }"
-        />
-        <div class="table-card-footer">
-          <span class="muted" style="font-size: 12.5px;">共 {{ logTotal }} 条审计记录（点击任意行可查看完整明细）</span>
-          <n-pagination :page="logPage" :page-size="25" :item-count="logTotal" size="small" @update:page="(p: number) => { logPage = p; loadLogs(); }" />
-        </div>
-      </n-card>
-    </template>
-
     <!-- 新增黑白名单规则弹窗 -->
     <n-modal v-model:show="blModalOpen" preset="card" title="添加黑白名单规则" style="width: 480px; max-width: 94vw;">
       <n-form ref="blFormRef" :model="blForm" :rules="blFormRules" label-placement="top" size="small">
@@ -1128,71 +799,6 @@ const integrityLabel = computed(() => {
         <div class="flex-row" style="justify-content: flex-end;">
           <n-button secondary @click="blModalOpen = false">取消</n-button>
           <n-button type="primary" :loading="blSaving" @click="addBl">确认添加</n-button>
-        </div>
-      </template>
-    </n-modal>
-
-    <!-- 清理审计日志弹窗 -->
-    <n-modal v-model:show="cleanupModalOpen" preset="card" title="清理审计日志" style="width: 480px; max-width: 94vw;">
-      <n-form label-placement="top" size="small">
-        <n-form-item label="清理方式">
-          <n-select v-model:value="cleanupForm.preset" :options="cleanupPresetOptions" />
-        </n-form-item>
-        <div class="form-grid-2">
-          <n-form-item label="作用范围">
-            <n-select
-              v-model:value="cleanupForm.scope"
-              :options="[
-                { label: '全部日志（含平台级）', value: 'all' },
-                { label: `仅当前应用 (${store.activeAppId || '未选择'})`, value: 'app', disabled: !store.activeAppId },
-                { label: '仅平台级（登录/代理/设置）', value: 'platform' },
-              ]"
-            />
-          </n-form-item>
-          <n-form-item label="事件类型">
-            <n-select
-              v-model:value="cleanupForm.action"
-              :disabled="cleanupForm.preset === 'resolved_risk'"
-              :options="logActionOptions"
-            />
-          </n-form-item>
-        </div>
-        <div v-if="logQuery.trim()" class="soft-panel flex-between" style="margin-bottom: 12px;">
-          <div>
-            <div style="font-size: 13px; font-weight: 500;">同时套用当前搜索词</div>
-            <div class="muted mono" style="font-size: 12px;">“{{ logQuery.trim() }}”</div>
-          </div>
-          <n-switch v-model:value="cleanupForm.useCurrentQuery" />
-        </div>
-        <n-alert
-          :type="cleanupForm.preset === 'all' ? 'error' : (cleanupPreviewCount ?? 0) > 0 ? 'warning' : 'info'"
-          :show-icon="false"
-        >
-          <div v-if="cleanupPreviewLoading" style="font-size: 12.5px;">正在统计符合条件的日志条数…</div>
-          <div v-else-if="cleanupPreviewCount === null" style="font-size: 12.5px;">清理后数据不可恢复，建议先导出 CSV 备份。</div>
-          <div v-else-if="cleanupPreviewCount === 0" style="font-size: 12.5px;">当前条件下没有可清理的日志记录。</div>
-          <div v-else style="font-size: 12.5px; line-height: 1.55;">
-            预计永久清理 <strong class="mono">{{ cleanupPreviewCount }}</strong> 条审计日志（不可恢复，建议先导出 CSV 备份）。
-          </div>
-        </n-alert>
-      </n-form>
-      <template #footer>
-        <div class="flex-between">
-          <n-button size="small" secondary @click="exportLogs">
-            <template #icon><n-icon :size="13"><Download /></n-icon></template>
-            先导出 CSV
-          </n-button>
-          <div class="flex-row" style="gap: 8px;">
-            <n-button secondary @click="cleanupModalOpen = false">取消</n-button>
-            <n-button
-              type="error"
-              :loading="cleanupLoading"
-              :disabled="cleanupPreviewLoading || cleanupPreviewCount === 0"
-              @click="executeCleanup"
-            >
-              确认清理{{ cleanupPreviewCount && cleanupPreviewCount > 0 ? ` (${cleanupPreviewCount} 条)` : '' }}
-            </n-button>
-          </div>
         </div>
       </template>
     </n-modal>

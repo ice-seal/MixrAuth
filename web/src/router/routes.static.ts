@@ -147,6 +147,19 @@ export const staticRoutes: AppRoute.RowRoute[] = [
     componentPath: '/balance-logs/index.vue',
   },
   {
+    id: 15,
+    pid: null,
+    name: 'logs',
+    path: '/logs',
+    title: '日志中心',
+    group: 'platform',
+    requiresAuth: true,
+    permissions: ['security:read'],
+    icon: 'lucide:logs',
+    order: 12,
+    componentPath: '/logs/index.vue',
+  },
+  {
     id: 11,
     pid: null,
     name: 'admins',
@@ -156,7 +169,7 @@ export const staticRoutes: AppRoute.RowRoute[] = [
     requiresAuth: true,
     permissions: ['admins:manage'],
     icon: 'lucide:admins',
-    order: 12,
+    order: 13,
     componentPath: '/admins/index.vue',
   },
   {
@@ -169,7 +182,7 @@ export const staticRoutes: AppRoute.RowRoute[] = [
     requiresAuth: true,
     permissions: ['settings:read'],
     icon: 'lucide:settings',
-    order: 13,
+    order: 14,
     componentPath: '/settings/index.vue',
   },
   {

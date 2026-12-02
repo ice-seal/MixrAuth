@@ -519,8 +519,8 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
       <div class="grid-2-col dash-bottom-row">
         <n-card title="最近操作记录" bordered class="eq-card eq-card-flush">
           <template #header-extra>
-            <n-button text size="small" type="primary" @click="router.push('/security')">
-              全部日志
+            <n-button text size="small" type="primary" @click="router.push('/logs')">
+              日志中心
               <template #icon><n-icon :size="13"><ArrowRight /></n-icon></template>
             </n-button>
           </template>

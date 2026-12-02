@@ -201,6 +201,7 @@ const DETAIL_FIELD_LABELS: Record<string, string> = {
   note: '备注',
   batch_id: '批次号',
   cleanup_mode: '清理方式',
+  category: '日志分类',
   scope: '作用范围',
   action: '筛选事件',
   older_than_days: '保留天数',
@@ -329,6 +330,69 @@ export const RISK_ACTIONS = new Set([
   'func_limit',
   'card_type_limit',
 ]);
+
+export const RISK_ACTION_OPTIONS: Array<{ label: string; value: string }> = [
+  { label: '全部风控类型', value: 'all' },
+  { label: '完整性拦截', value: 'integrity_fail' },
+  { label: '异常上报', value: 'client_report' },
+  { label: '客户端告警', value: 'client_warn' },
+  { label: '黑名单拦截', value: 'blacklist_hit' },
+  { label: '卡种限用拦截', value: 'card_type_limit' },
+  { label: '云函数限流', value: 'func_limit' },
+];
+
+export const CLIENT_ACTION_OPTIONS: Array<{ label: string; value: string }> = [
+  { label: '全部客户端事件', value: 'all' },
+  { label: '卡密登录', value: 'card_login' },
+  { label: '卡密激活', value: 'card_activate' },
+  { label: '登录失败', value: 'login_fail' },
+  { label: '自助解绑', value: 'card_unbind' },
+  { label: '更换设备', value: 'card_rebind' },
+  { label: '开启试用', value: 'trial_start' },
+  { label: '点数扣减', value: 'points_consume' },
+  { label: '云函数异常', value: 'func_error' },
+];
+
+export const AUDIT_ACTION_OPTIONS: Array<{ label: string; value: string }> = [
+  { label: '全部管理事件', value: 'all' },
+  { label: '管理员登录', value: 'admin_login' },
+  { label: '代理登录', value: 'agent_login' },
+  { label: '控制台登录失败', value: 'console_login_fail' },
+  { label: '批量制卡', value: 'cards_generate' },
+  { label: '导入卡密', value: 'cards_import' },
+  { label: '批量封禁', value: 'cards_batch_ban' },
+  { label: '批量解封', value: 'cards_batch_unban' },
+  { label: '批量冻结', value: 'cards_batch_freeze' },
+  { label: '批量解冻', value: 'cards_batch_unfreeze' },
+  { label: '批量加时', value: 'cards_batch_add_time' },
+  { label: '批量删卡', value: 'cards_batch_delete' },
+  { label: '强制解绑', value: 'card_admin_unbind' },
+  { label: '登记白名单', value: 'app_hash_add' },
+  { label: '移除白名单', value: 'app_hash_delete' },
+  { label: '新增黑白名单', value: 'blacklist_add' },
+  { label: '删除黑白名单', value: 'blacklist_delete' },
+  { label: '重置卡种限用', value: 'card_type_hwid_reset' },
+  { label: '重置试用', value: 'trial_reset' },
+  { label: '新增应用', value: 'app_create' },
+  { label: '修改应用', value: 'app_update' },
+  { label: '重置验签密钥', value: 'app_rotate_key' },
+  { label: '发布云函数', value: 'func_save' },
+  { label: '更新远程变量', value: 'var_set' },
+  { label: '上传云资源', value: 'resource_upload' },
+  { label: '新增代理', value: 'agent_create' },
+  { label: '余额调整', value: 'agent_balance' },
+  { label: '余额划转', value: 'agent_transfer' },
+  { label: '新增管理员', value: 'admin_create' },
+  { label: '更新设置', value: 'settings_update' },
+  { label: '清理审计日志', value: 'logs_cleanup' },
+  { label: '导出备份', value: 'db_backup_download' },
+];
+
+export function extractDetailHwid(raw: unknown): string {
+  const d = parseAuditDetail(raw);
+  if (!d) return '';
+  return String(d.hwid ?? d.newHwid ?? d.oldHwid ?? '').trim();
+}
 
 export function isRiskAction(action: string | null | undefined): boolean {
   return Boolean(action && RISK_ACTIONS.has(action));
@@ -596,6 +660,9 @@ export function auditDetailEntries(raw: unknown): AuditDetailEntry[] {
         purge: '清空所选范围全部日志',
       };
       value = m[String(v)] || String(v);
+    } else if (k === 'category') {
+      const cm: Record<string, string> = { all: '全部分类', audit: '操作审计', client: '客户端流水', risk: '风控记录' };
+      value = cm[String(v)] || String(v);
     } else if (k === 'scope') {
       value = v === 'all' ? '全部日志（含平台级）' : v === '__platform__' ? '仅平台级' : `应用 ${v}`;
     } else if (k === 'older_than_days') {

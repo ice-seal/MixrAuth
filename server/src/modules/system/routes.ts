@@ -59,9 +59,14 @@ const settingsSchema = z.object({
 });
 
 const logsCleanupSchema = z.object({
+  category: z.enum(['all', 'audit', 'client', 'risk']).optional(),
   app_id: z.string().trim().max(64).optional(),
+  operator_type: z.enum(['admin', 'agent', 'system', 'client']).optional(),
   action: z.string().trim().max(64).optional(),
+  status: z.enum(['open', 'resolved', 'ignored', 'disposed']).optional(),
   q: z.string().trim().max(128).optional(),
+  start_at: z.number().int().positive().optional(),
+  end_at: z.number().int().positive().optional(),
   older_than_days: z.number().int().min(0).max(3650).default(30),
   resolved_only: z.boolean().optional(),
   resolved_integrity_only: z.boolean().optional(),
@@ -630,22 +635,57 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     return ok(reply, { deleted: true });
   });
 
-  // ---------- 审计日志（支持 __platform__ 查平台级事件、省略 app_id 查全站，导出与查询同口径） ----------
-  const buildLogFilter = (q: Record<string, string | undefined>) => {
+  // ---------- 日志中心（互斥三分：audit 操作审计 | client 客户端流水 | risk 风控记录，查询/导出/清理同口径） ----------
+  const AUDIT_COND = `action NOT IN (${RISK_ACTIONS_SQL}) AND (operator_type IN ('admin','agent','system') OR action IN ('admin_login_fail','console_login_fail'))`;
+  const CLIENT_COND = `action NOT IN (${RISK_ACTIONS_SQL}) AND NOT (operator_type IN ('admin','agent','system') OR action IN ('admin_login_fail','console_login_fail'))`;
+  const RISK_COND = `action IN (${RISK_ACTIONS_SQL})`;
+
+  const buildLogFilter = (q: Record<string, string | number | undefined>) => {
     const where: string[] = ['1=1'];
     const params: (string | number)[] = [];
+    if (q.category === 'audit') {
+      where.push(`(${AUDIT_COND})`);
+    } else if (q.category === 'client') {
+      where.push(`(${CLIENT_COND})`);
+    } else if (q.category === 'risk') {
+      where.push(`(${RISK_COND})`);
+    }
     if (q.app_id === '__platform__') {
       where.push('app_id IS NULL');
-    } else if (q.app_id) {
+    } else if (q.app_id && q.app_id !== 'all') {
       where.push('app_id = ?');
-      params.push(q.app_id);
+      params.push(String(q.app_id));
     }
-    if (q.action) {
+    if (q.operator_type && ['admin', 'agent', 'system', 'client'].includes(String(q.operator_type))) {
+      where.push('operator_type = ?');
+      params.push(String(q.operator_type));
+    }
+    if (q.action && q.action !== 'all') {
       where.push('action = ?');
-      params.push(q.action);
+      params.push(String(q.action));
     }
-    if (q.q?.trim()) {
-      const like = likeArg(q.q.trim());
+    if (q.status === 'open') {
+      where.push("resolution = ''");
+    } else if (q.status === 'resolved') {
+      where.push("resolution = 'resolved'");
+    } else if (q.status === 'ignored') {
+      where.push("resolution = 'ignored'");
+    } else if (q.status === 'disposed') {
+      where.push("resolution != ''");
+    }
+    const startAt = q.start_at !== undefined && q.start_at !== '' ? Number(q.start_at) : NaN;
+    if (Number.isFinite(startAt) && startAt > 0) {
+      where.push('created_at >= ?');
+      params.push(startAt);
+    }
+    const endAt = q.end_at !== undefined && q.end_at !== '' ? Number(q.end_at) : NaN;
+    if (Number.isFinite(endAt) && endAt > 0) {
+      where.push('created_at <= ?');
+      params.push(endAt);
+    }
+    const kw = typeof q.q === 'string' ? q.q.trim() : '';
+    if (kw) {
+      const like = likeArg(kw);
       where.push("(card_key LIKE ? ESCAPE '\\' OR ip LIKE ? ESCAPE '\\' OR detail LIKE ? ESCAPE '\\' OR operator_name LIKE ? ESCAPE '\\' OR action LIKE ? ESCAPE '\\')");
       params.push(like, like, like, like, like);
     }
@@ -663,7 +703,13 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       p.pageSize,
       p.offset,
     );
-    return ok(reply, { total, items });
+    const counts = {
+      audit: count(`SELECT COUNT(*) AS c FROM logs WHERE ${AUDIT_COND}`),
+      client: count(`SELECT COUNT(*) AS c FROM logs WHERE ${CLIENT_COND}`),
+      risk: count(`SELECT COUNT(*) AS c FROM logs WHERE ${RISK_COND}`),
+      risk_open: count(`SELECT COUNT(*) AS c FROM logs WHERE ${RISK_COND} AND resolution = ''`),
+    };
+    return ok(reply, { total, items, counts });
   });
 
   app.get('/console/api/logs/export', { preHandler: requireConsole('security:read') }, async (req, reply) => {
@@ -671,15 +717,18 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     const { sqlWhere, params } = buildLogFilter(q);
     const items = all<LogRow>(`SELECT * FROM logs WHERE ${sqlWhere} ORDER BY id DESC LIMIT 5000`, ...params);
     const lines = [
-      '\uFEFF时间,事件,应用,卡密,IP,操作者,详情',
+      '\uFEFF时间,事件,应用,操作来源,操作者,关联卡密,来源IP,处置状态,处置方式,详情',
       ...items.map((l) =>
         [
           new Date(l.created_at).toISOString(),
           l.action,
           l.app_id ?? '',
+          l.operator_type,
+          l.operator_name || l.operator_type,
           l.card_key ?? '',
           l.ip ?? '',
-          l.operator_name || l.operator_type,
+          l.resolution || '',
+          l.resolution_action || '',
           l.detail ?? '',
         ]
           .map(csvCell)
@@ -717,11 +766,16 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       return ok(reply, { matched: deleted, deleted, dry_run: false });
     }
 
-    // 2. 按条件 / 保留天数 / 已处置风控事件清理
-    const filterInput: Record<string, string | undefined> = {
+    // 2. 按分类 / 条件 / 保留天数 / 已处置风控事件清理
+    const filterInput: Record<string, string | number | undefined> = {
+      category: body.resolved_integrity_only || body.resolved_only ? 'risk' : body.category,
       app_id: body.app_id,
+      operator_type: body.operator_type,
       action: body.resolved_integrity_only ? 'integrity_fail' : body.action,
+      status: body.status,
       q: body.q,
+      start_at: body.start_at,
+      end_at: body.end_at,
     };
     const { sqlWhere: baseWhere, params: baseParams } = buildLogFilter(filterInput);
     const whereParts = [baseWhere];
@@ -733,7 +787,7 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     if (body.resolved_integrity_only) {
       whereParts.push("resolution = 'resolved' AND resolution_action = 'whitelist_hash'");
     } else if (body.resolved_only) {
-      whereParts.push(`action IN (${RISK_ACTIONS_SQL}) AND resolution != ''`);
+      whereParts.push("resolution != ''");
     }
     const fullWhere = whereParts.join(' AND ');
 
@@ -755,10 +809,11 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       const n = Number(res.changes ?? 0);
       if (n > 0) {
         addLog('logs_cleanup', {
-          appId: body.app_id && body.app_id !== '__platform__' ? body.app_id : null,
+          appId: body.app_id && body.app_id !== '__platform__' && body.app_id !== 'all' ? body.app_id : null,
           ip: req.ip,
           detail: {
             cleanup_mode: cleanupMode,
+            category: filterInput.category || 'all',
             scope: body.app_id || 'all',
             action: body.resolved_integrity_only ? 'integrity_fail' : body.action || 'all',
             older_than_days: body.older_than_days,
