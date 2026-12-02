@@ -625,47 +625,59 @@ static void feature_account_status(void) {
   }
 }
 
-/* ==================== 登录门户（未登录态） ==================== */
+/* ==================== 启动直接输入卡密登录 ==================== */
 
 static int run_login_portal(const MixrAppInfo* app, MixrSession* out_session) {
+  printf("========================================\n");
+  printf("  %s v%s\n", app->app_name[0] ? app->app_name : "MixrVault", APP_VERSION);
+  printf("========================================\n");
+
+  /* 启动时自动展示最新公告与版本提示（像真实软件的登录页公告栏） */
+  MixrAnnouncement anns[8];
+  int              ann_n = 0;
+  if (mixrauth_announcements(anns, 8, &ann_n) == MIXRAUTH_OK && ann_n > 0) {
+    for (int i = 0; i < ann_n; ++i) {
+      printf("[公告] %s: %s\n", anns[i].title, anns[i].content);
+    }
+  } else if (app->announcement_count > 0) {
+    for (int i = 0; i < app->announcement_count; ++i) {
+      printf("[公告] %s\n", app->announcements[i].title);
+    }
+  }
+  MixrUpdateInfo upd{};
+  if (mixrauth_check_update(&upd) == MIXRAUTH_OK && upd.has_update) {
+    printf("[更新] 发现新版本 %s（当前 %s）\n", upd.latest_version, APP_VERSION);
+  }
+  printf("\n");
+
   for (;;) {
     if (InterlockedCompareExchange(&g_ctx.running, 0, 0) == 0) return 0;
 
-    printf("\n========================================\n");
-    printf("  %s v%s — 授权登录\n", app->app_name[0] ? app->app_name : "MixrVault", APP_VERSION);
-    printf("========================================\n");
-    printf("  [1] 卡密登录\n");
-    printf("  [2] 卡密查询\n");
-    printf("  [3] 卡密自助解绑\n");
-    if (app->trial_enabled) {
-      char tdur[64];
-      printf("  [4] 免费试用 (%s)\n", mixrauth_format_duration(app->trial_seconds, tdur, sizeof(tdur)));
-    }
-    printf("  [5] 查看公告与版本信息\n");
-    printf("  [0] 退出程序\n");
-
-    char opt[16];
-    if (!read_line_trimmed("\n请选择操作: ", opt, sizeof(opt))) return 0;
-
-    if (opt[0] == '0') {
+    char input[128];
+    const char* prompt = app->trial_enabled
+                             ? "请输入卡密 (trial=试用 | unbind=解绑 | query=查卡 | 回车退出): "
+                             : "请输入卡密 (unbind=解绑 | query=查卡 | 回车退出): ";
+    if (!read_line_trimmed(prompt, input, sizeof(input)) || input[0] == '\0') {
+      secure_zero(input, sizeof(input));
       return 0;
-    } else if (opt[0] == '1') {
-      char key[128];
-      if (!read_line_trimmed("请输入卡密: ", key, sizeof(key)) || !key[0]) {
-        secure_zero(key, sizeof(key));
-        continue;
-      }
-      int rc = mixrauth_login(key, out_session);
-      secure_zero(key, sizeof(key));
+    }
+
+    if (_stricmp(input, "trial") == 0 && app->trial_enabled) {
+      secure_zero(input, sizeof(input));
+      int rc = mixrauth_trial(out_session);
       if (MIXR_OPAQUE_EQ(rc, MIXRAUTH_OK)) {
         return 1;
       }
-      printf("登录失败 (%d): %s\n", rc, mixrauth_last_msg());
-    } else if (opt[0] == '2') {
+      printf("试用开启失败 (%d): %s\n\n", rc, mixrauth_last_msg());
+      continue;
+    }
+
+    if (_stricmp(input, "query") == 0) {
       char         key[128];
       MixrCardInfo ci{};
       char         dur[64];
-      if (!read_line_trimmed("请输入待查询卡密: ", key, sizeof(key)) || !key[0]) {
+      secure_zero(input, sizeof(input));
+      if (!read_line_trimmed("输入要查询的卡密: ", key, sizeof(key)) || !key[0]) {
         secure_zero(key, sizeof(key));
         continue;
       }
@@ -674,55 +686,76 @@ static int run_login_portal(const MixrAppInfo* app, MixrSession* out_session) {
                ci.card_type,
                ci.status,
                mixrauth_format_duration(ci.remaining_seconds, dur, sizeof(dur)));
-        printf("  已绑设备: %d/%d | 免费解绑剩余: %d 次 | 下次预计扣时: %.1f 小时\n",
+        printf("  已绑设备: %d/%d | 免费解绑剩余: %d 次 | 下次预计扣时: %.1f 小时\n\n",
                ci.bound_devices,
                ci.max_devices,
                ci.free_unbinds_left,
                ci.next_unbind_deduct_hours);
       } else {
-        printf("查询失败 (%d): %s\n", mixrauth_last_code(), mixrauth_last_msg());
+        printf("查询失败 (%d): %s\n\n", mixrauth_last_code(), mixrauth_last_msg());
       }
       secure_zero(key, sizeof(key));
-    } else if (opt[0] == '3') {
+      continue;
+    }
+
+    if (_stricmp(input, "unbind") == 0) {
       char           key[128];
       MixrUnbindInfo ui{};
-      if (!read_line_trimmed("请输入需解绑的卡密: ", key, sizeof(key)) || !key[0]) {
+      secure_zero(input, sizeof(input));
+      if (!read_line_trimmed("输入要解绑的卡密: ", key, sizeof(key)) || !key[0]) {
         secure_zero(key, sizeof(key));
         continue;
       }
       if (mixrauth_unbind(key, &ui) == MIXRAUTH_OK) {
-        printf("解绑成功: %s（本次扣时 %.1f 小时，周期免费剩余 %d 次）\n",
+        printf("解绑成功: %s（本次扣时 %.1f 小时，周期免费剩余 %d 次）\n\n",
                mixrauth_last_msg(),
                ui.deduct_hours,
                ui.free_unbinds_left);
       } else {
-        printf("解绑失败 (%d): %s\n", mixrauth_last_code(), mixrauth_last_msg());
+        printf("解绑失败 (%d): %s\n\n", mixrauth_last_code(), mixrauth_last_msg());
       }
       secure_zero(key, sizeof(key));
-    } else if (opt[0] == '4' && app->trial_enabled) {
-      int rc = mixrauth_trial(out_session);
-      if (MIXR_OPAQUE_EQ(rc, MIXRAUTH_OK)) {
-        return 1;
+      continue;
+    }
+
+    /* 默认行为：直接当作卡密登录 */
+    int rc = mixrauth_login(input, out_session);
+    if (MIXR_OPAQUE_EQ(rc, MIXRAUTH_OK)) {
+      secure_zero(input, sizeof(input));
+      return 1;
+    }
+
+    /* 若提示换机/设备数已满，引导一键当场解绑并重登 */
+    if (rc == MIXRAUTH_HWID_MISMATCH || rc == MIXRAUTH_DEVICE_LIMIT) {
+      MixrCardInfo ci{};
+      char         ans[16];
+      printf("登录失败 (%d): %s\n", rc, mixrauth_last_msg());
+      if (mixrauth_query(input, &ci) == MIXRAUTH_OK) {
+        printf("  提示: 周期免费解绑剩余 %d 次，本次解绑预计扣时 %.1f 小时。\n",
+               ci.free_unbinds_left,
+               ci.next_unbind_deduct_hours);
       }
-      printf("试用开启失败 (%d): %s\n", rc, mixrauth_last_msg());
-    } else if (opt[0] == '5') {
-      MixrAnnouncement anns[16];
-      int              ann_n = 0;
-      if (mixrauth_announcements(anns, 16, &ann_n) == MIXRAUTH_OK && ann_n > 0) {
-        for (int i = 0; i < ann_n; ++i) {
-          printf("  [%s] %s — %s\n", anns[i].type, anns[i].title, anns[i].content);
+      if (read_line_trimmed("是否立即自助解绑并重新登录 (y/N)? ", ans, sizeof(ans)) &&
+          (ans[0] == 'y' || ans[0] == 'Y')) {
+        MixrUnbindInfo ui{};
+        if (mixrauth_unbind(input, &ui) == MIXRAUTH_OK) {
+          printf("解绑成功（实扣 %.1f 小时），正在重新登录...\n", ui.deduct_hours);
+          rc = mixrauth_login(input, out_session);
+          if (MIXR_OPAQUE_EQ(rc, MIXRAUTH_OK)) {
+            secure_zero(input, sizeof(input));
+            return 1;
+          }
+          printf("重新登录失败 (%d): %s\n\n", rc, mixrauth_last_msg());
+        } else {
+          printf("解绑失败 (%d): %s\n\n", mixrauth_last_code(), mixrauth_last_msg());
         }
       } else {
-        printf("  暂无公告。\n");
+        printf("\n");
       }
-      MixrUpdateInfo upd{};
-      if (mixrauth_check_update(&upd) == MIXRAUTH_OK) {
-        printf("  当前版本: %s | 最新版本: %s | %s\n",
-               APP_VERSION,
-               upd.latest_version[0] ? upd.latest_version : "-",
-               upd.has_update ? "有新版本可用" : "已是最新版本");
-      }
+    } else {
+      printf("登录失败 (%d): %s\n\n", rc, mixrauth_last_msg());
     }
+    secure_zero(input, sizeof(input));
   }
 }
 
