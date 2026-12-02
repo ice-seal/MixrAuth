@@ -11,13 +11,23 @@ import { config } from '../../config.js';
 import { all, count, db, likeArg, one, run, transaction } from '../../db/index.js';
 import { getSystemSettings, updateSystemSettings } from '../../db/settings.js';
 import type { AdminRow, BlacklistRow, LogRow } from '../../db/types.js';
-import { addLog, getActiveAgentNotices, getApp, invalidateWhitelistCache } from '../../core/audit.js';
+import {
+  addLog,
+  getActiveAgentNotices,
+  getApp,
+  getCard,
+  invalidateWhitelistCache,
+  RISK_ACTIONS,
+  RISK_ACTIONS_SQL,
+  resolveRiskLogsByCard,
+  resolveRiskLogsByTarget,
+  setRiskLogResolution,
+} from '../../core/audit.js';
 import { hashPasswordAsync } from '../../crypto/index.js';
 import { ApiError, E } from '../../errors.js';
 import { getDirectChildrenCount, getSubtreeIds } from '../agents/service.js';
-import { enrichIntegrityLogs } from '../apps/service.js';
 import { requireConsole } from '../auth/index.js';
-import { kickByHwid, kickByIp, onlineBreakdown } from '../cards/sessions.js';
+import { kickByHwid, kickByIp, kickCard, onlineBreakdown } from '../cards/sessions.js';
 import { csvCell, idParam, nullableTs, ok, opOf, paging, parseOr400 } from '../shared.js';
 
 const createAdminSchema = z.object({
@@ -53,9 +63,14 @@ const logsCleanupSchema = z.object({
   action: z.string().trim().max(64).optional(),
   q: z.string().trim().max(128).optional(),
   older_than_days: z.number().int().min(0).max(3650).default(30),
+  resolved_only: z.boolean().optional(),
   resolved_integrity_only: z.boolean().optional(),
   ids: z.array(z.number().int().positive()).min(1).max(500).optional(),
   dry_run: z.boolean().optional(),
+});
+
+const resolveRiskSchema = z.object({
+  action: z.enum(['resolve', 'ignore', 'reopen', 'ban_card', 'blacklist_hwid', 'blacklist_ip']),
 });
 
 export function registerSystemRoutes(app: FastifyInstance): void {
@@ -236,10 +251,13 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       };
     });
 
-    const recentLogs = enrichIntegrityLogs(
-      appId
-        ? all<LogRow>('SELECT * FROM logs WHERE app_id = ? OR app_id IS NULL ORDER BY id DESC LIMIT 12', appId)
-        : all<LogRow>('SELECT * FROM logs ORDER BY id DESC LIMIT 12'),
+    const recentLogs = appId
+      ? all<LogRow>('SELECT * FROM logs WHERE app_id = ? OR app_id IS NULL ORDER BY id DESC LIMIT 12', appId)
+      : all<LogRow>('SELECT * FROM logs ORDER BY id DESC LIMIT 12');
+
+    const riskOpen = count(
+      `SELECT COUNT(*) AS c FROM logs WHERE action IN (${RISK_ACTIONS_SQL}) AND resolution = ''${whereApp}`,
+      ...appArg,
     );
 
     return ok(reply, {
@@ -262,6 +280,7 @@ export function registerSystemRoutes(app: FastifyInstance): void {
         agents: totalAgents,
         risk_today: riskToday,
         risk_7d: risk7d,
+        risk_open: riskOpen,
       },
       trend,
       card_type_stats: cardTypeStats,
@@ -269,25 +288,31 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     });
   });
 
-  // ---------- 风控风险事件（含精确 7 日按日全量聚合，不再受单页截断影响） ----------
+  // ---------- 风控风险事件（含状态筛选、待处理/已处置统计与精确 7 日按日全量聚合） ----------
   app.get('/console/api/risk-events', { preHandler: requireConsole('security:read') }, async (req, reply) => {
     const q = (req.query ?? {}) as Record<string, string | undefined>;
     const p = paging(q);
-    const where = ["action IN ('client_warn','client_report','integrity_fail','blacklist_hit','func_limit','card_type_limit')"];
-    const params: (string | number)[] = [];
+    const baseWhere = [`action IN (${RISK_ACTIONS_SQL})`];
+    const baseParams: (string | number)[] = [];
     if (q.app_id) {
-      where.push('app_id = ?');
-      params.push(q.app_id);
+      baseWhere.push('app_id = ?');
+      baseParams.push(q.app_id);
     }
-    const sqlWhere = where.join(' AND ');
-    const total = count(`SELECT COUNT(*) AS c FROM logs WHERE ${sqlWhere}`, ...params);
-    const items = enrichIntegrityLogs(
-      all<LogRow>(
-        `SELECT * FROM logs WHERE ${sqlWhere} ORDER BY id DESC LIMIT ? OFFSET ?`,
-        ...params,
-        p.pageSize,
-        p.offset,
-      ),
+    const baseSql = baseWhere.join(' AND ');
+    const openCount = count(`SELECT COUNT(*) AS c FROM logs WHERE ${baseSql} AND resolution = ''`, ...baseParams);
+    const resolvedCount = count(`SELECT COUNT(*) AS c FROM logs WHERE ${baseSql} AND resolution != ''`, ...baseParams);
+
+    const listWhere = [...baseWhere];
+    if (q.status === 'open') listWhere.push("resolution = ''");
+    else if (q.status === 'resolved') listWhere.push("resolution != ''");
+    const listSql = listWhere.join(' AND ');
+
+    const total = count(`SELECT COUNT(*) AS c FROM logs WHERE ${listSql}`, ...baseParams);
+    const items = all<LogRow>(
+      `SELECT * FROM logs WHERE ${listSql} ORDER BY id DESC LIMIT ? OFFSET ?`,
+      ...baseParams,
+      p.pageSize,
+      p.offset,
     );
 
     const todayStart = new Date();
@@ -299,10 +324,124 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       const start = d.getTime();
       const end = start + 86400_000;
       const label = `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-      const c = count(`SELECT COUNT(*) AS c FROM logs WHERE ${sqlWhere} AND created_at >= ? AND created_at < ?`, ...params, start, end);
+      const c = count(`SELECT COUNT(*) AS c FROM logs WHERE ${baseSql} AND created_at >= ? AND created_at < ?`, ...baseParams, start, end);
       daily.push({ date: label, count: c });
     }
-    return ok(reply, { total, items, daily });
+    return ok(reply, { total, open_count: openCount, resolved_count: resolvedCount, items, daily });
+  });
+
+  // ---------- 风控事件统一处置入口（手动确认 / 忽略 / 重开 / 一键封卡 / 拉黑设备 / 拉黑 IP） ----------
+  app.post('/console/api/risk-events/:id/resolve', { preHandler: requireConsole('security:write') }, async (req, reply) => {
+    const id = idParam((req.params as { id: string }).id, '事件 ID');
+    const body = parseOr400(resolveRiskSchema, req.body ?? {});
+    const row = one<LogRow>('SELECT * FROM logs WHERE id = ?', id);
+    if (!row) throw new ApiError(E.BAD_REQUEST, '风控事件不存在', undefined, 404);
+    if (!(RISK_ACTIONS as readonly string[]).includes(row.action)) {
+      throw new ApiError(E.BAD_REQUEST, '仅支持对风控拦截类事件执行处置操作');
+    }
+
+    const op = opOf(req);
+    let parsedDetail: Record<string, unknown> = {};
+    try {
+      const obj = row.detail ? JSON.parse(row.detail) : null;
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) parsedDetail = obj as Record<string, unknown>;
+    } catch {
+      /* ignore */
+    }
+
+    if (body.action === 'resolve') {
+      setRiskLogResolution(id, 'resolved', 'manual', op);
+      return ok(reply, { event: one<LogRow>('SELECT * FROM logs WHERE id = ?', id)!, resolved_events: 1 });
+    }
+    if (body.action === 'ignore') {
+      setRiskLogResolution(id, 'ignored', 'ignore', op);
+      return ok(reply, { event: one<LogRow>('SELECT * FROM logs WHERE id = ?', id)!, resolved_events: 1 });
+    }
+    if (body.action === 'reopen') {
+      setRiskLogResolution(id, '', '', op);
+      return ok(reply, { event: one<LogRow>('SELECT * FROM logs WHERE id = ?', id)!, resolved_events: 0 });
+    }
+
+    if (body.action === 'ban_card') {
+      if (!req.principal!.permSet.has('cards:ban')) {
+        throw new ApiError(E.BAD_REQUEST, '当前账号无封禁卡密权限', undefined, 403);
+      }
+      if (!row.card_key) throw new ApiError(E.BAD_REQUEST, '该事件未关联卡密，无法封禁');
+      const card = getCard(row.card_key);
+      if (!card) throw new ApiError(E.CARD_NOT_FOUND, '关联卡密不存在', undefined, 404);
+
+      const resolvedEvents = transaction(() => {
+        const opTag = `admin:${req.principal!.id}`;
+        run(
+          `UPDATE cards SET status = 'banned', ban_until = NULL, banned_by = ?, ban_reason = ?, ban_freeze = 0,
+            frozen_by = NULL, frozen_at = NULL, frozen_remaining_ms = NULL, frozen_op = NULL
+           WHERE id = ?`,
+          opTag,
+          `风控事件 #${row.id} 处置封禁`,
+          card.id,
+        );
+        kickCard(card.card_key, E.CARD_BANNED);
+        const n = resolveRiskLogsByCard(card.app_id, card.card_key, 'ban_card', op);
+        if (one<LogRow>('SELECT * FROM logs WHERE id = ?', id)?.resolution === '') {
+          setRiskLogResolution(id, 'resolved', 'ban_card', op);
+        }
+        addLog('cards_batch_ban', {
+          appId: card.app_id,
+          cardKey: card.card_key,
+          ip: req.ip,
+          detail: { affected: 1, reason: `风控事件 #${row.id} 处置封禁` },
+          operator: op,
+        });
+        return Math.max(n, 1);
+      });
+      return ok(reply, { event: one<LogRow>('SELECT * FROM logs WHERE id = ?', id)!, resolved_events: resolvedEvents });
+    }
+
+    if (body.action === 'blacklist_hwid' || body.action === 'blacklist_ip') {
+      const targetType = body.action === 'blacklist_hwid' ? 'hwid' : 'ip';
+      const targetValue = targetType === 'hwid' ? String(parsedDetail.hwid ?? '').trim() : String(row.ip ?? '').trim();
+      if (!targetValue) {
+        throw new ApiError(E.BAD_REQUEST, targetType === 'hwid' ? '该事件未记录设备码 (HWID)' : '该事件未记录来源 IP');
+      }
+      const appId = row.app_id || null;
+      const now = Date.now();
+      const resolvedEvents = transaction(() => {
+        const exists = appId
+          ? one('SELECT id FROM blacklist WHERE app_id = ? AND list = \'black\' AND type = ? AND value = ?', appId, targetType, targetValue)
+          : one('SELECT id FROM blacklist WHERE app_id IS NULL AND list = \'black\' AND type = ? AND value = ?', targetType, targetValue);
+        if (!exists) {
+          run(
+            'INSERT INTO blacklist (app_id, list, type, value, note, expire_at, created_at) VALUES (?,?,?,?,?,?,?)',
+            appId,
+            'black',
+            targetType,
+            targetValue,
+            `由风控事件 #${row.id} 拉黑`,
+            null,
+            now,
+          );
+          addLog('blacklist_add', {
+            appId,
+            ip: req.ip,
+            detail: { list: 'black', type: targetType, value: targetValue, note: `由风控事件 #${row.id} 拉黑` },
+            operator: op,
+          });
+        }
+        invalidateWhitelistCache();
+        if (targetType === 'hwid') kickByHwid(appId, targetValue, E.BLACKLISTED);
+        else kickByIp(targetValue, appId, E.BLACKLISTED);
+
+        const resAction = targetType === 'hwid' ? 'blacklist_hwid' : 'blacklist_ip';
+        const n = resolveRiskLogsByTarget(appId, targetType, targetValue, resAction, op);
+        if (one<LogRow>('SELECT * FROM logs WHERE id = ?', id)?.resolution === '') {
+          setRiskLogResolution(id, 'resolved', resAction, op);
+        }
+        return Math.max(n, 1);
+      });
+      return ok(reply, { event: one<LogRow>('SELECT * FROM logs WHERE id = ?', id)!, resolved_events: resolvedEvents });
+    }
+
+    throw new ApiError(E.BAD_REQUEST, '不支持的处置动作');
   });
 
   // ---------- 管理员管理（super_admin） ----------
@@ -465,12 +604,20 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     );
     const id = Number(r.lastInsertRowid);
     invalidateWhitelistCache();
+    let resolvedEvents = 0;
     if (body.list === 'black') {
       if (body.type === 'hwid') kickByHwid(appId, body.value, E.BLACKLISTED);
       else if (body.type === 'ip') kickByIp(body.value, appId, E.BLACKLISTED);
+      resolvedEvents = resolveRiskLogsByTarget(
+        appId,
+        body.type,
+        body.value,
+        body.type === 'hwid' ? 'blacklist_hwid' : 'blacklist_ip',
+        opOf(req),
+      );
     }
-    addLog('blacklist_add', { appId, ip: req.ip, detail: body, operator: opOf(req) });
-    return ok(reply, one<BlacklistRow>('SELECT * FROM blacklist WHERE id = ?', id));
+    addLog('blacklist_add', { appId, ip: req.ip, detail: { ...body, resolved_events: resolvedEvents }, operator: opOf(req) });
+    return ok(reply, { ...one<BlacklistRow>('SELECT * FROM blacklist WHERE id = ?', id)!, resolved_events: resolvedEvents });
   });
 
   app.delete('/console/api/blacklist/:id', { preHandler: requireConsole('security:write') }, async (req, reply) => {
@@ -510,13 +657,11 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     const p = paging(q);
     const { sqlWhere, params } = buildLogFilter(q);
     const total = count(`SELECT COUNT(*) AS c FROM logs WHERE ${sqlWhere}`, ...params);
-    const items = enrichIntegrityLogs(
-      all<LogRow>(
-        `SELECT * FROM logs WHERE ${sqlWhere} ORDER BY id DESC LIMIT ? OFFSET ?`,
-        ...params,
-        p.pageSize,
-        p.offset,
-      ),
+    const items = all<LogRow>(
+      `SELECT * FROM logs WHERE ${sqlWhere} ORDER BY id DESC LIMIT ? OFFSET ?`,
+      ...params,
+      p.pageSize,
+      p.offset,
     );
     return ok(reply, { total, items });
   });
@@ -572,7 +717,7 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       return ok(reply, { matched: deleted, deleted, dry_run: false });
     }
 
-    // 2. 按条件 / 保留天数 / 已加白完整性事件清理
+    // 2. 按条件 / 保留天数 / 已处置风控事件清理
     const filterInput: Record<string, string | undefined> = {
       app_id: body.app_id,
       action: body.resolved_integrity_only ? 'integrity_fail' : body.action,
@@ -585,46 +730,25 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       whereParts.push('created_at < ?');
       params.push(Date.now() - body.older_than_days * 86400_000);
     }
-    const fullWhere = whereParts.join(' AND ');
-
     if (body.resolved_integrity_only) {
-      const candidates = all<LogRow>(`SELECT * FROM logs WHERE ${fullWhere}`, ...params);
-      const enriched = enrichIntegrityLogs(candidates);
-      const targetIds = enriched.filter((r) => r.hash_whitelisted === true).map((r) => r.id);
-      if (body.dry_run) {
-        return ok(reply, { matched: targetIds.length, deleted: 0, dry_run: true });
-      }
-      const deleted = transaction(() => {
-        if (targetIds.length === 0) return 0;
-        let totalDeleted = 0;
-        for (let i = 0; i < targetIds.length; i += 400) {
-          const chunk = targetIds.slice(i, i + 400);
-          const ph = chunk.map(() => '?').join(',');
-          const res = run(`DELETE FROM logs WHERE id IN (${ph})`, ...chunk);
-          totalDeleted += Number(res.changes ?? 0);
-        }
-        if (totalDeleted > 0) {
-          addLog('logs_cleanup', {
-            appId: body.app_id && body.app_id !== '__platform__' ? body.app_id : null,
-            ip: req.ip,
-            detail: {
-              cleanup_mode: 'resolved_integrity',
-              scope: body.app_id || 'all',
-              older_than_days: body.older_than_days,
-              deleted: totalDeleted,
-            },
-            operator: opOf(req),
-          });
-        }
-        return totalDeleted;
-      });
-      return ok(reply, { matched: deleted, deleted, dry_run: false });
+      whereParts.push("resolution = 'resolved' AND resolution_action = 'whitelist_hash'");
+    } else if (body.resolved_only) {
+      whereParts.push(`action IN (${RISK_ACTIONS_SQL}) AND resolution != ''`);
     }
+    const fullWhere = whereParts.join(' AND ');
 
     if (body.dry_run) {
       const matched = count(`SELECT COUNT(*) AS c FROM logs WHERE ${fullWhere}`, ...params);
       return ok(reply, { matched, deleted: 0, dry_run: true });
     }
+
+    const cleanupMode = body.resolved_integrity_only
+      ? 'resolved_integrity'
+      : body.resolved_only
+        ? 'resolved_risk'
+        : body.older_than_days > 0
+          ? 'by_age'
+          : 'purge';
 
     const deleted = transaction(() => {
       const res = run(`DELETE FROM logs WHERE ${fullWhere}`, ...params);
@@ -634,9 +758,9 @@ export function registerSystemRoutes(app: FastifyInstance): void {
           appId: body.app_id && body.app_id !== '__platform__' ? body.app_id : null,
           ip: req.ip,
           detail: {
-            cleanup_mode: body.older_than_days > 0 ? 'by_age' : 'purge',
+            cleanup_mode: cleanupMode,
             scope: body.app_id || 'all',
-            action: body.action || 'all',
+            action: body.resolved_integrity_only ? 'integrity_fail' : body.action || 'all',
             older_than_days: body.older_than_days,
             deleted: n,
           },

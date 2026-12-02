@@ -5,7 +5,7 @@ import type { EChartsCoreOption } from 'echarts/core';
 import { Radio, Activity, KeyRound, ShieldCheck, Plus, RefreshCw, ArrowRight, Code2 } from 'lucide-vue-next';
 import { consoleApi } from '@/service';
 import { buildCppSnippet, fmtDuration, fmtTime } from '@/lib/format';
-import { auditActionLabel, auditActionTagType, auditTargetSummary, isIntegrityWhitelisted } from '@/lib/audit';
+import { auditActionLabel, auditActionTagType, auditTargetSummary, isRiskDisposed } from '@/lib/audit';
 import { useAppStore, useAuthStore } from '@/store';
 import { notify } from '@/ui/toast';
 import EChartBox from '@/components/EChartBox.vue';
@@ -19,7 +19,10 @@ interface AuditRow {
   card_key: string | null;
   ip: string | null;
   detail?: unknown;
-  hash_whitelisted?: boolean;
+  resolution?: string | null;
+  resolution_action?: string | null;
+  resolution_by?: string | null;
+  resolution_at?: number | null;
   operator_name: string;
   created_at: number;
 }
@@ -263,14 +266,17 @@ const logColumns: DataTableColumns<AuditRow> = [
     title: '操作事件',
     key: 'action',
     width: 108,
-    render: (row) => {
-      const resolved = isIntegrityWhitelisted(row);
-      return h(
+    render: (row) =>
+      h(
         NTag,
-        { size: 'small', bordered: false, type: resolved ? 'success' : auditActionTagType(row.action), title: row.action },
-        () => (resolved ? '拦截·已加白' : auditActionLabel(row.action)),
-      );
-    },
+        {
+          size: 'small',
+          bordered: false,
+          type: isRiskDisposed(row) ? 'default' : auditActionTagType(row.action),
+          title: row.action,
+        },
+        () => auditActionLabel(row.action),
+      ),
   },
   {
     title: '关联对象',
@@ -630,7 +636,7 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
       </template>
     </n-modal>
 
-    <AuditDetailDrawer v-model:show="detailOpen" :row="detailRow" @hash-added="onHashAdded" />
+    <AuditDetailDrawer v-model:show="detailOpen" :row="detailRow" @updated="onHashAdded" />
   </n-scrollbar>
 </template>
 

@@ -321,37 +321,108 @@ export function auditTargetSummary(row: {
   return row.ip || row.app_id || '系统';
 }
 
-/** 判断一条完整性拦截事件所上报的程序 SHA-256 当前是否已在白名单中 */
-export function isIntegrityWhitelisted(
-  row: { action?: string; detail?: unknown; hash_whitelisted?: boolean } | null | undefined,
-): boolean {
-  if (!row || row.action !== 'integrity_fail') return false;
-  if (row.hash_whitelisted === true) return true;
-  if (row.hash_whitelisted === false) return false;
-  const d = parseAuditDetail(row.detail);
-  return Boolean(d?.whitelisted);
+export const RISK_ACTIONS = new Set([
+  'client_warn',
+  'client_report',
+  'integrity_fail',
+  'blacklist_hit',
+  'func_limit',
+  'card_type_limit',
+]);
+
+export function isRiskAction(action: string | null | undefined): boolean {
+  return Boolean(action && RISK_ACTIONS.has(action));
+}
+
+export interface RiskResolutionLike {
+  action?: string;
+  resolution?: string | null;
+  resolution_action?: string | null;
+  resolution_by?: string | null;
+  resolution_at?: number | null;
+}
+
+const RESOLUTION_ACTION_LABELS: Record<string, string> = {
+  whitelist_hash: '已加白',
+  auto_ban_card: '已自动封卡',
+  ban_card: '已封卡',
+  blacklist_hwid: '已拉黑设备',
+  blacklist_ip: '已拉黑 IP',
+  reset_limit: '已重置限用',
+  manual: '已处理',
+  ignore: '已忽略',
+};
+
+const RESOLUTION_ACTION_FULL_LABELS: Record<string, string> = {
+  whitelist_hash: '已加入白名单（后续放行）',
+  auto_ban_card: '客户端风控已自动封禁该卡密',
+  ban_card: '已封禁关联卡密并踢下线',
+  blacklist_hwid: '已拉黑该设备 (HWID) 并踢下线',
+  blacklist_ip: '已拉黑来源 IP 并踢下线',
+  reset_limit: '已重置该设备的卡种限用计数',
+  manual: '已人工确认处理',
+  ignore: '已忽略此事件',
+};
+
+export function isRiskDisposed(row: RiskResolutionLike | null | undefined): boolean {
+  return Boolean(row && isRiskAction(row.action) && row.resolution);
+}
+
+export function resolutionMeta(row: RiskResolutionLike | null | undefined): {
+  kind: 'none' | 'open' | 'resolved' | 'ignored';
+  label: string;
+  fullLabel: string;
+  dotColor: string;
+  textClass: string;
+} {
+  if (!row || !isRiskAction(row.action)) {
+    return { kind: 'none', label: '—', fullLabel: '', dotColor: '', textClass: 'muted' };
+  }
+  if (row.resolution === 'ignored') {
+    return {
+      kind: 'ignored',
+      label: '已忽略',
+      fullLabel: RESOLUTION_ACTION_FULL_LABELS.ignore,
+      dotColor: '#9AA5B1',
+      textClass: 'muted',
+    };
+  }
+  if (row.resolution === 'resolved') {
+    const act = row.resolution_action || 'manual';
+    return {
+      kind: 'resolved',
+      label: RESOLUTION_ACTION_LABELS[act] || '已处理',
+      fullLabel: RESOLUTION_ACTION_FULL_LABELS[act] || '已处理',
+      dotColor: '#18A058',
+      textClass: 'text-success',
+    };
+  }
+  return {
+    kind: 'open',
+    label: '待处理',
+    fullLabel: '尚未处置',
+    dotColor: '#D03050',
+    textClass: 'text-danger',
+  };
 }
 
 /**
  * 为安全风控 / 审计日志的「详情」列生成具体、直白的可读摘要（不丢关键字段）。
  */
-export function auditDetailSummary(raw: unknown, action = '', whitelisted?: boolean): string {
+export function auditDetailSummary(raw: unknown, action = ''): string {
   if (!raw) return '—';
   const d = parseAuditDetail(raw);
   if (!d) return String(raw);
 
-  // 1. 完整性拦截：优先直白说明是否未上报指纹或未命中哪条指纹（若已加入白名单则同步展示已放行状态）
+  // 1. 完整性拦截：清晰展示上报指纹与当时的校验模式（处置状态由独立列呈现）
   if (action === 'integrity_fail' || 'binary_hash' in d) {
     const parts: string[] = [];
     const hash = String(d.binary_hash ?? '').trim();
     const modeText = d.mode ? formatModeLabel(d.mode) : '';
-    const isResolved = whitelisted ?? Boolean(d.whitelisted);
     if (!hash || hash === '(empty)') {
       parts.push(modeText ? `未上报指纹（${modeText}）` : '未上报程序指纹');
-    } else if (isResolved) {
-      parts.push(modeText ? `已加入白名单 ${hash.slice(0, 12)}…（原：${modeText}）` : `已加入白名单 ${hash.slice(0, 12)}…`);
     } else {
-      parts.push(modeText ? `未在白名单 ${hash.slice(0, 12)}…（${modeText}）` : `未在白名单 ${hash.slice(0, 12)}…`);
+      parts.push(modeText ? `指纹 ${hash.slice(0, 12)}…（${modeText}）` : `指纹 ${hash.slice(0, 12)}…`);
     }
     if (d.hwid) parts.push(`设备: ${d.hwid}`);
     return parts.join(' · ');
@@ -422,6 +493,7 @@ export function auditDetailSummary(raw: unknown, action = '', whitelisted?: bool
   if (action === 'logs_cleanup') {
     const modeMap: Record<string, string> = {
       selected: '按勾选删除',
+      resolved_risk: '已处置风控事件',
       resolved_integrity: '已加白完整性事件',
       by_age: Number(d.older_than_days) > 0 ? `${d.older_than_days} 天前日志` : '历史日志',
       purge: '清空所选范围',
@@ -518,6 +590,7 @@ export function auditDetailEntries(raw: unknown): AuditDetailEntry[] {
     } else if (k === 'cleanup_mode') {
       const m: Record<string, string> = {
         selected: '按勾选批量删除',
+        resolved_risk: '仅清理已处置/已忽略的风控事件',
         resolved_integrity: '仅清理已加白的完整性拦截事件',
         by_age: '按保留天数清理历史日志',
         purge: '清空所选范围全部日志',

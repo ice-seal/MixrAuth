@@ -349,12 +349,17 @@ CREATE TABLE IF NOT EXISTS logs (
   operator_id INTEGER,
   operator_name TEXT NOT NULL DEFAULT '',
   target_agent_id INTEGER,
+  resolution TEXT NOT NULL DEFAULT '',
+  resolution_action TEXT NOT NULL DEFAULT '',
+  resolution_by TEXT NOT NULL DEFAULT '',
+  resolution_at INTEGER,
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_logs_created ON logs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_logs_app ON logs(app_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_logs_card ON logs(card_key, id DESC);
 CREATE INDEX IF NOT EXISTS idx_logs_action ON logs(action, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_logs_resolution ON logs(action, resolution, created_at DESC);
 `;
 
 function ensureColumn(table: string, column: string, definition: string): void {
@@ -369,11 +374,66 @@ export function migrate(): void {
   ensureColumn('card_types', 'hwid_use_limit', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('card_types', 'hwid_use_period_days', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('resources', 'trial_visible', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('logs', 'resolution', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn('logs', 'resolution_action', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn('logs', 'resolution_by', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn('logs', 'resolution_at', 'INTEGER');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_logs_resolution ON logs(action, resolution, created_at DESC)');
+
+  // 幂等回填已有历史风控事件的处置状态（已入白名单的完整性拦截 / 已自动封卡的异常上报）
+  backfillLogResolutions();
+
   const v = one<{ value: string }>("SELECT value FROM settings WHERE key = 'schema_version'");
   if (!v) {
     run("INSERT INTO settings (key, value, updated_at) VALUES ('schema_version', ?, ?)", String(SCHEMA_VERSION), Date.now());
   } else if (Number(v.value) < SCHEMA_VERSION) {
     run("UPDATE settings SET value = ?, updated_at = ? WHERE key = 'schema_version'", String(SCHEMA_VERSION), Date.now());
+  }
+}
+
+function backfillLogResolutions(): void {
+  // 1. 已在 app_hashes 白名单中的历史 integrity_fail -> resolved / whitelist_hash
+  const hashRows = all<{ app_id: string; sha256: string; created_at: number }>('SELECT app_id, sha256, created_at FROM app_hashes');
+  if (hashRows.length > 0) {
+    const hashMap = new Map<string, number>();
+    for (const h of hashRows) {
+      hashMap.set(`${h.app_id}:${h.sha256.trim().toLowerCase()}`, h.created_at);
+    }
+    const openInt = all<{ id: number; app_id: string | null; detail: string | null; created_at: number }>(
+      "SELECT id, app_id, detail, created_at FROM logs WHERE action = 'integrity_fail' AND resolution = '' AND app_id IS NOT NULL",
+    );
+    for (const row of openInt) {
+      if (!row.app_id || !row.detail) continue;
+      try {
+        const d = JSON.parse(row.detail) as Record<string, unknown>;
+        const bh = String(d?.binary_hash ?? '').trim().toLowerCase();
+        const addedAt = hashMap.get(`${row.app_id}:${bh}`);
+        if (addedAt !== undefined) {
+          const by = typeof d.whitelisted_by === 'string' && d.whitelisted_by ? d.whitelisted_by : 'admin';
+          const at = typeof d.whitelisted_at === 'number' && d.whitelisted_at > 0 ? d.whitelisted_at : addedAt;
+          run(
+            "UPDATE logs SET resolution = 'resolved', resolution_action = 'whitelist_hash', resolution_by = ?, resolution_at = ? WHERE id = ?",
+            by,
+            at,
+            row.id,
+          );
+        }
+      } catch {
+        /* ignore malformed json */
+      }
+    }
+  }
+
+  // 2. 已触发自动封卡的历史 client_report -> resolved / auto_ban_card
+  const openRep = all<{ id: number; detail: string | null; created_at: number }>(
+    "SELECT id, detail, created_at FROM logs WHERE action = 'client_report' AND resolution = '' AND detail LIKE '%\"banned\":true%'",
+  );
+  for (const row of openRep) {
+    run(
+      "UPDATE logs SET resolution = 'resolved', resolution_action = 'auto_ban_card', resolution_by = 'system', resolution_at = ? WHERE id = ?",
+      row.created_at,
+      row.id,
+    );
   }
 }
 

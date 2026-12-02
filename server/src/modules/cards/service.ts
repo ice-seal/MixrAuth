@@ -15,6 +15,8 @@ import {
   getDevices,
   getVars,
   isBlacklisted,
+  resolveCardTypeLimitLogs,
+  resolveRiskLogsByCard,
 } from '../../core/audit.js';
 import {
   addTimePatch,
@@ -384,26 +386,30 @@ export function resetCardTypeHwidUses(
   hwid: string | undefined,
   op: Operator,
   ip?: string,
-): { deleted: number } {
+): { deleted: number; resolved_events: number } {
   const ct = getCardType(cardTypeId);
   if (!ct) throw new ApiError(E.BAD_REQUEST, '卡种不存在', undefined, 404);
   const cleanHwid = hwid?.trim();
-  const r = cleanHwid
-    ? run('DELETE FROM card_type_hwid_uses WHERE card_type_id = ? AND hwid = ?', cardTypeId, cleanHwid)
-    : run('DELETE FROM card_type_hwid_uses WHERE card_type_id = ?', cardTypeId);
-  const deleted = Number(r.changes);
-  addLog('card_type_hwid_reset', {
-    appId: ct.app_id,
-    ip,
-    detail: {
-      card_type_id: ct.id,
-      card_type: ct.name,
-      hwid: cleanHwid || 'ALL',
-      affected: deleted,
-    },
-    operator: op,
+  return transaction(() => {
+    const r = cleanHwid
+      ? run('DELETE FROM card_type_hwid_uses WHERE card_type_id = ? AND hwid = ?', cardTypeId, cleanHwid)
+      : run('DELETE FROM card_type_hwid_uses WHERE card_type_id = ?', cardTypeId);
+    const deleted = Number(r.changes);
+    const resolvedEvents = resolveCardTypeLimitLogs(ct.app_id, ct.id, cleanHwid, op);
+    addLog('card_type_hwid_reset', {
+      appId: ct.app_id,
+      ip,
+      detail: {
+        card_type_id: ct.id,
+        card_type: ct.name,
+        hwid: cleanHwid || 'ALL',
+        affected: deleted,
+        resolved_events: resolvedEvents,
+      },
+      operator: op,
+    });
+    return { deleted, resolved_events: resolvedEvents };
   });
-  return { deleted };
 }
 
 // ---------- 卡密生成 / 导入 / 查询 / 批处理 ----------
@@ -913,6 +919,7 @@ export function batchCards(input: BatchCardsInput, op: Operator, ip?: string, sc
             );
           }
           kickCard(card.card_key, E.CARD_BANNED);
+          resolveRiskLogsByCard(card.app_id, card.card_key, 'ban_card', op);
           recordAffected();
           break;
         }

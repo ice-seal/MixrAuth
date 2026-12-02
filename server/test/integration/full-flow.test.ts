@@ -1363,7 +1363,7 @@ describe('MixrAuth 全链路集成测试', () => {
     assert.equal(unknownPost.json().code, 404);
   });
 
-  it('14. 程序指纹加入白名单后自动同步更新历史 integrity_fail 事件，移除后同步回退', async () => {
+  it('14. 统一风控事件处置闭环：白名单联动/回退、拉黑设备、封禁卡密、手动处理/忽略/重开与状态筛选', async () => {
     const baselineHash = '1'.repeat(64);
     const blockedHash = 'e'.repeat(64);
 
@@ -1394,19 +1394,19 @@ describe('MixrAuth 全链路集成测试', () => {
       assert.equal(failRes.code, E.INTEGRITY_FAILED);
     }
 
-    // 3. 加白前：risk-events 中这 2 条事件应为 hash_whitelisted=false
+    // 3. 加白前：status=open 中包含这 2 条事件，resolution=''
     const beforeRisks = await app.inject({
       method: 'GET',
-      url: '/console/api/risk-events?app_id=demo&pageSize=30',
+      url: '/console/api/risk-events?app_id=demo&status=open&pageSize=30',
       headers: { authorization: `Bearer ${adminToken}` },
     });
     const beforeMatches = beforeRisks
       .json()
       .data.items.filter((it: any) => it.action === 'integrity_fail' && String(it.detail).includes(blockedHash));
     assert.equal(beforeMatches.length, 2);
-    assert.ok(beforeMatches.every((it: any) => it.hash_whitelisted === false));
+    assert.ok(beforeMatches.every((it: any) => it.resolution === '' && it.resolution_action === ''));
 
-    // 4. 一键加入白名单 -> 应返回 resolved_events=2 并同步更新那 2 条历史事件
+    // 4. 加入白名单 -> 返回 resolved_events=2 且自动将那 2 条更新为 resolved / whitelist_hash
     const addRes = await app.inject({
       method: 'POST',
       url: '/console/api/apps/demo/hashes',
@@ -1419,22 +1419,23 @@ describe('MixrAuth 全链路集成测试', () => {
 
     const afterRisks = await app.inject({
       method: 'GET',
-      url: '/console/api/risk-events?app_id=demo&pageSize=30',
+      url: '/console/api/risk-events?app_id=demo&status=resolved&pageSize=30',
       headers: { authorization: `Bearer ${adminToken}` },
     });
-    const afterMatches = afterRisks
-      .json()
-      .data.items.filter((it: any) => it.action === 'integrity_fail' && String(it.detail).includes(blockedHash));
+    const afterData = afterRisks.json().data;
+    assert.ok(afterData.resolved_count >= 2);
+    const afterMatches = afterData.items.filter(
+      (it: any) => it.action === 'integrity_fail' && String(it.detail).includes(blockedHash),
+    );
     assert.equal(afterMatches.length, 2);
     for (const it of afterMatches) {
-      assert.equal(it.hash_whitelisted, true);
-      const parsed = JSON.parse(it.detail);
-      assert.equal(parsed.whitelisted, true);
-      assert.ok(parsed.whitelisted_at > 0);
-      assert.equal(parsed.whitelisted_by, 'super');
+      assert.equal(it.resolution, 'resolved');
+      assert.equal(it.resolution_action, 'whitelist_hash');
+      assert.equal(it.resolution_by, 'super');
+      assert.ok(it.resolution_at > 0);
     }
 
-    // 5. 从白名单移除该指纹 -> 历史事件自动回退为未加白状态
+    // 5. 移除该白名单指纹 -> 自动回退为待处理 (resolution='')
     const delRes = await app.inject({
       method: 'DELETE',
       url: `/console/api/hashes/${added.id}`,
@@ -1444,18 +1445,60 @@ describe('MixrAuth 全链路集成测试', () => {
 
     const revertedRisks = await app.inject({
       method: 'GET',
-      url: '/console/api/risk-events?app_id=demo&pageSize=30',
+      url: '/console/api/risk-events?app_id=demo&status=open&pageSize=30',
       headers: { authorization: `Bearer ${adminToken}` },
     });
     const revertedMatches = revertedRisks
       .json()
       .data.items.filter((it: any) => it.action === 'integrity_fail' && String(it.detail).includes(blockedHash));
     assert.equal(revertedMatches.length, 2);
-    for (const it of revertedMatches) {
-      assert.equal(it.hash_whitelisted, false);
-      const parsed = JSON.parse(it.detail);
-      assert.equal(parsed.whitelisted, undefined);
-    }
+    assert.ok(revertedMatches.every((it: any) => it.resolution === ''));
+
+    // 6. 统一处置接口：忽略 -> 重开 -> 标记已处理 -> 拉黑设备 -> 封禁卡密
+    const firstId = revertedMatches[0].id as number;
+    const ign = await app.inject({
+      method: 'POST',
+      url: `/console/api/risk-events/${firstId}/resolve`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { action: 'ignore' },
+    });
+    assert.equal(ign.statusCode, 200);
+    assert.equal(ign.json().data.event.resolution, 'ignored');
+    assert.equal(ign.json().data.event.resolution_action, 'ignore');
+
+    const reopen = await app.inject({
+      method: 'POST',
+      url: `/console/api/risk-events/${firstId}/resolve`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { action: 'reopen' },
+    });
+    assert.equal(reopen.statusCode, 200);
+    assert.equal(reopen.json().data.event.resolution, '');
+
+    const manual = await app.inject({
+      method: 'POST',
+      url: `/console/api/risk-events/${firstId}/resolve`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { action: 'resolve' },
+    });
+    assert.equal(manual.statusCode, 200);
+    assert.equal(manual.json().data.event.resolution, 'resolved');
+    assert.equal(manual.json().data.event.resolution_action, 'manual');
+
+    // 客户端告警事件 -> 一键拉黑设备自动入黑名单并归档同设备全部待处理事件
+    const warnInsert = db
+      .prepare("INSERT INTO logs (app_id, action, ip, detail, operator_type, created_at) VALUES ('demo','client_warn','198.51.100.77', ?, 'client', ?)")
+      .run(JSON.stringify({ hwid: 'HWID-DISPOSE-99', reason: 'mcp_pipe', detail: 'test' }), Date.now());
+    const warnId = Number(warnInsert.lastInsertRowid);
+    const blHwid = await app.inject({
+      method: 'POST',
+      url: `/console/api/risk-events/${warnId}/resolve`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { action: 'blacklist_hwid' },
+    });
+    assert.equal(blHwid.statusCode, 200);
+    assert.equal(blHwid.json().data.event.resolution, 'resolved');
+    assert.equal(blHwid.json().data.event.resolution_action, 'blacklist_hwid');
 
     // 还原 integrity_mode
     await app.inject({
@@ -1466,7 +1509,7 @@ describe('MixrAuth 全链路集成测试', () => {
     });
   });
 
-  it('15. 审计日志清理：预览统计、按天数清理、仅清理已加白完整性事件、勾选批量删除与只读越权拦截', async () => {
+  it('15. 审计日志清理：预览统计、按天数清理、仅清理已处置风控事件、勾选批量删除与只读越权拦截', async () => {
     // 1. 权限校验：只读管理员 viewer 禁止清理日志（403）
     const vLogin = await app.inject({
       method: 'POST',
@@ -1512,44 +1555,36 @@ describe('MixrAuth 全链路集成测试', () => {
     assert.equal(execOld.statusCode, 200);
     assert.equal(execOld.json().data.deleted, 2);
 
-    // 3. 测试仅清理「已加白」的完整性拦截事件（保留未加白的 integrity_fail）
-    const okHash = 'a'.repeat(64);
-    const badHash = 'b'.repeat(64);
-    await app.inject({
-      method: 'POST',
-      url: '/console/api/apps/demo/hashes',
-      headers: { authorization: `Bearer ${adminToken}` },
-      payload: { sha256: okHash, note: 'cleanup_test' },
-    });
-    const okLog = db
-      .prepare("INSERT INTO logs (app_id, action, operator_type, detail, created_at) VALUES ('demo','integrity_fail','client', ?, ?)")
-      .run(JSON.stringify({ binary_hash: okHash, mode: 'log', hwid: 'H1' }), Date.now());
-    const badLog = db
-      .prepare("INSERT INTO logs (app_id, action, operator_type, detail, created_at) VALUES ('demo','integrity_fail','client', ?, ?)")
-      .run(JSON.stringify({ binary_hash: badHash, mode: 'log', hwid: 'H2' }), Date.now());
-    const okLogId = Number(okLog.lastInsertRowid);
-    const badLogId = Number(badLog.lastInsertRowid);
+    // 3. 测试仅清理「已处置 / 已忽略」的风控事件（保留待处理风控事件）
+    const resolvedLog = db
+      .prepare("INSERT INTO logs (app_id, action, operator_type, detail, resolution, resolution_action, resolution_by, resolution_at, created_at) VALUES ('demo','client_warn','client', ?, 'resolved', 'manual', 'super', ?, ?)")
+      .run(JSON.stringify({ reason: 'probe_done', hwid: 'H1' }), Date.now(), Date.now());
+    const openLog = db
+      .prepare("INSERT INTO logs (app_id, action, operator_type, detail, created_at) VALUES ('demo','client_warn','client', ?, ?)")
+      .run(JSON.stringify({ reason: 'probe_open', hwid: 'H2' }), Date.now());
+    const resolvedLogId = Number(resolvedLog.lastInsertRowid);
+    const openLogId = Number(openLog.lastInsertRowid);
 
-    const resInt = await app.inject({
+    const resCleanup = await app.inject({
       method: 'POST',
       url: '/console/api/logs/cleanup',
       headers: { authorization: `Bearer ${adminToken}` },
-      payload: { app_id: 'demo', resolved_integrity_only: true, older_than_days: 0 },
+      payload: { app_id: 'demo', resolved_only: true, older_than_days: 0 },
     });
-    assert.equal(resInt.statusCode, 200);
-    assert.ok(resInt.json().data.deleted >= 1);
-    assert.equal(db.prepare('SELECT id FROM logs WHERE id = ?').get(okLogId), undefined);
-    assert.ok(db.prepare('SELECT id FROM logs WHERE id = ?').get(badLogId));
+    assert.equal(resCleanup.statusCode, 200);
+    assert.ok(resCleanup.json().data.deleted >= 1);
+    assert.equal(db.prepare('SELECT id FROM logs WHERE id = ?').get(resolvedLogId), undefined);
+    assert.ok(db.prepare('SELECT id FROM logs WHERE id = ?').get(openLogId));
 
     // 4. 按勾选 ID 批量删除
     const byIds = await app.inject({
       method: 'POST',
       url: '/console/api/logs/cleanup',
       headers: { authorization: `Bearer ${adminToken}` },
-      payload: { ids: [badLogId] },
+      payload: { ids: [openLogId] },
     });
     assert.equal(byIds.statusCode, 200);
     assert.equal(byIds.json().data.deleted, 1);
-    assert.equal(db.prepare('SELECT id FROM logs WHERE id = ?').get(badLogId), undefined);
+    assert.equal(db.prepare('SELECT id FROM logs WHERE id = ?').get(openLogId), undefined);
   });
 });

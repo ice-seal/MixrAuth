@@ -542,6 +542,7 @@ export function registerClientRoutes(fastify: FastifyInstance): void {
         cardKey: s.card_key,
         ip,
         detail: { hwid: s.hwid, reason: b.reason, detail: b.detail ?? '', banned },
+        resolution: banned ? { status: 'resolved', action: 'auto_ban_card', by: 'system' } : undefined,
       });
       return { recorded: true, banned };
     },

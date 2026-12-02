@@ -5,7 +5,7 @@ import type { EChartsCoreOption } from 'echarts/core';
 import { Plus, Download, Search, RotateCcw, ShieldAlert, Hash, Ban, Sparkles, Trash2, BookOpen } from 'lucide-vue-next';
 import { consoleApi } from '@/service';
 import { fmtTime } from '@/lib/format';
-import { auditActionLabel, auditActionTagType, auditDetailSummary, isIntegrityWhitelisted } from '@/lib/audit';
+import { auditActionLabel, auditActionTagType, auditDetailSummary, isRiskDisposed, resolutionMeta } from '@/lib/audit';
 import { useAppStore, useAuthStore } from '@/store';
 import { notify } from '@/ui/toast';
 import EChartBox from '@/components/EChartBox.vue';
@@ -58,6 +58,9 @@ const hashCppSnippet = [
 ].join('\n');
 const risks = ref<any[]>([]);
 const riskTotal = ref(0);
+const riskOpenCount = ref(0);
+const riskResolvedCount = ref(0);
+const riskStatusFilter = ref<'all' | 'open' | 'resolved'>('all');
 const riskDaily = ref<Array<{ date: string; count: number }>>([]);
 
 // 试用
@@ -131,7 +134,7 @@ const checkedLogIds = ref<number[]>([]);
 const deletingSelectedLogs = ref(false);
 
 // 清理审计日志弹窗状态
-type CleanupPreset = '30d' | '7d' | '90d' | 'resolved_integrity' | 'all';
+type CleanupPreset = '30d' | '7d' | '90d' | 'resolved_risk' | 'all';
 const cleanupModalOpen = ref(false);
 const cleanupLoading = ref(false);
 const cleanupPreviewLoading = ref(false);
@@ -147,7 +150,7 @@ const cleanupPresetOptions: Array<{ label: string; value: CleanupPreset }> = [
   { label: '清理 30 天前的历史日志（推荐）', value: '30d' },
   { label: '清理 7 天前的历史日志', value: '7d' },
   { label: '清理 90 天前的历史日志', value: '90d' },
-  { label: '仅清理「已加白」的完整性拦截事件', value: 'resolved_integrity' },
+  { label: '仅清理「已处置 / 已忽略」的风控事件', value: 'resolved_risk' },
   { label: '清空所选范围的全部日志', value: 'all' },
 ];
 
@@ -187,27 +190,36 @@ async function loadRisk() {
     hashes.value = [];
     risks.value = [];
     riskTotal.value = 0;
+    riskOpenCount.value = 0;
+    riskResolvedCount.value = 0;
     riskDaily.value = [];
     return;
   }
   try {
+    const statusParam = riskStatusFilter.value !== 'all' ? `&status=${riskStatusFilter.value}` : '';
     const [hList, r] = await Promise.all([
       consoleApi.get<any[]>(`/apps/${encodeURIComponent(store.activeAppId)}/hashes`),
-      consoleApi.get<{ total: number; items: any[]; daily?: Array<{ date: string; count: number }> }>(
-        `/risk-events?app_id=${encodeURIComponent(store.activeAppId)}&pageSize=30`,
-      ),
+      consoleApi.get<{
+        total: number;
+        open_count?: number;
+        resolved_count?: number;
+        items: any[];
+        daily?: Array<{ date: string; count: number }>;
+      }>(`/risk-events?app_id=${encodeURIComponent(store.activeAppId)}&pageSize=30${statusParam}`),
     ]);
     hashes.value = hList;
     risks.value = r.items;
     riskTotal.value = r.total;
+    riskOpenCount.value = Number(r.open_count ?? r.total);
+    riskResolvedCount.value = Number(r.resolved_count ?? 0);
     riskDaily.value = r.daily ?? [];
   } catch (e: any) {
     notify.error(e.message || '加载风控数据失败');
   }
 }
 
-async function refreshAfterHashChange() {
-  await Promise.all([loadRisk(), loadLogs()]);
+async function refreshAfterSecurityChange() {
+  await Promise.all([loadRisk(), loadLogs(), loadBl()]);
   if (detailRow.value) {
     const updated =
       risks.value.find((item) => item.id === detailRow.value?.id) ??
@@ -225,9 +237,9 @@ async function addHash() {
       hashForm,
     );
     const resolved = Number(res?.resolved_events ?? 0);
-    notify.success(resolved > 0 ? `SHA-256 指纹已登记，并同步更新 ${resolved} 条历史拦截事件` : 'SHA-256 指纹已登记');
+    notify.success(resolved > 0 ? `SHA-256 指纹已登记，并同步处置 ${resolved} 条历史拦截事件` : 'SHA-256 指纹已登记');
     Object.assign(hashForm, { sha256: '', version: '', note: '' });
-    await refreshAfterHashChange();
+    await refreshAfterSecurityChange();
   } catch (e: any) {
     notify.error(e.message);
   }
@@ -237,7 +249,7 @@ async function delHash(id: number) {
   try {
     await consoleApi.del(`/hashes/${id}`);
     notify.success('指纹已移除');
-    await refreshAfterHashChange();
+    await refreshAfterSecurityChange();
   } catch (e: any) {
     notify.error(e.message);
   }
@@ -297,7 +309,7 @@ async function addBl() {
   if (!blForm.global && !store.activeAppId) return notify.error('请先选择应用，或开启全局生效');
   blSaving.value = true;
   try {
-    await consoleApi.post('/blacklist', {
+    const res = await consoleApi.post<{ resolved_events?: number }>('/blacklist', {
       app_id: blForm.global ? null : store.activeAppId,
       list: blForm.list,
       type: blForm.type,
@@ -305,12 +317,13 @@ async function addBl() {
       note: blForm.note.trim(),
       expire_at: blForm.expire_at,
     });
-    notify.success('名单规则已添加');
+    const n = Number(res?.resolved_events ?? 0);
+    notify.success(n > 0 ? `名单规则已添加，并同步处置 ${n} 条关联风控事件` : '名单规则已添加');
     blModalOpen.value = false;
     blForm.value = '';
     blForm.note = '';
     blForm.expire_at = null;
-    await loadBl();
+    await Promise.all([loadBl(), loadRisk(), loadLogs()]);
   } catch (e: any) {
     notify.error(e.message);
   } finally {
@@ -358,8 +371,8 @@ function buildCleanupPayload(dryRun: boolean) {
   if (cleanupForm.scope === 'platform') payload.app_id = '__platform__';
   else if (cleanupForm.scope === 'app' && store.activeAppId) payload.app_id = store.activeAppId;
 
-  if (cleanupForm.preset === 'resolved_integrity') {
-    payload.resolved_integrity_only = true;
+  if (cleanupForm.preset === 'resolved_risk') {
+    payload.resolved_only = true;
     payload.older_than_days = 0;
   } else {
     if (cleanupForm.action !== 'all') payload.action = cleanupForm.action;
@@ -529,28 +542,50 @@ const riskBarOption = computed<EChartsCoreOption>(() => {
   };
 });
 
+function renderResolutionCell(row: any) {
+  const info = resolutionMeta(row);
+  if (info.kind === 'none') return h('span', { class: 'muted' }, '—');
+  return h(
+    'span',
+    {
+      class: 'flex-row',
+      style: 'gap: 6px; white-space: nowrap; font-size: 12px;',
+      title: info.fullLabel,
+    },
+    [
+      h('span', {
+        style: `width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; background: ${info.dotColor};`,
+      }),
+      h('span', { class: info.textClass, style: 'font-weight: 500;' }, info.label),
+    ],
+  );
+}
+
 const riskColumns: DataTableColumns<any> = [
   {
     title: '事件类型',
     key: 'action',
-    width: 118,
-    render: (r) => {
-      const resolved = isIntegrityWhitelisted(r);
-      return h(
+    width: 108,
+    render: (r) =>
+      h(
         NTag,
-        { size: 'small', bordered: false, type: resolved ? 'success' : 'error', title: r.action },
-        () => (resolved ? '拦截·已加白' : auditActionLabel(r.action)),
-      );
-    },
+        { size: 'small', bordered: false, type: isRiskDisposed(r) ? 'default' : 'error', title: r.action },
+        () => auditActionLabel(r.action),
+      ),
   },
-  { title: '卡密', key: 'card_key', width: 144, ellipsis: { tooltip: true }, render: (r) => h('span', { class: 'mono', style: 'font-size:12px;' }, r.card_key || '—') },
+  {
+    title: '处置状态',
+    key: 'resolution',
+    width: 96,
+    render: (r) => renderResolutionCell(r),
+  },
+  { title: '卡密', key: 'card_key', width: 140, ellipsis: { tooltip: true }, render: (r) => h('span', { class: 'mono', style: 'font-size:12px;' }, r.card_key || '—') },
   {
     title: '详情',
     key: 'detail',
-    minWidth: 160,
+    minWidth: 150,
     ellipsis: { tooltip: true },
-    render: (r) =>
-      h('span', { class: 'text-secondary', style: 'font-size:12px;' }, auditDetailSummary(r.detail, r.action, isIntegrityWhitelisted(r))),
+    render: (r) => h('span', { class: 'text-secondary', style: 'font-size:12px;' }, auditDetailSummary(r.detail, r.action)),
   },
   { title: '时间', key: 'created_at', width: 140, render: (r) => h('span', { class: 'mono muted', style: 'font-size:11.5px;white-space:nowrap;' }, fmtTime(r.created_at)) },
   {
@@ -649,25 +684,33 @@ const logColumns = computed<DataTableColumns<any>>(() => [
   {
     title: '事件',
     key: 'action',
-    width: 124,
-    render: (l) => {
-      const resolved = isIntegrityWhitelisted(l);
-      return h(
+    width: 116,
+    render: (l) =>
+      h(
         NTag,
-        { size: 'small', bordered: false, type: resolved ? 'success' : auditActionTagType(l.action), title: l.action },
-        () => (resolved ? '拦截·已加白' : auditActionLabel(l.action)),
-      );
-    },
+        {
+          size: 'small',
+          bordered: false,
+          type: isRiskDisposed(l) ? 'default' : auditActionTagType(l.action),
+          title: l.action,
+        },
+        () => auditActionLabel(l.action),
+      ),
   },
-  { title: '关联主体', key: 'card_key', minWidth: 160, ellipsis: { tooltip: true }, render: (l) => h('span', { class: 'mono', style: 'font-size:12.5px;' }, l.card_key || l.operator_name || (l.operator_type === 'client' ? '客户端' : l.operator_type)) },
-  { title: '来源 IP', key: 'ip', width: 140, render: (l) => h('span', { class: 'mono text-secondary', style: 'font-size:12px;' }, l.ip || '—') },
+  {
+    title: '处置状态',
+    key: 'resolution',
+    width: 96,
+    render: (l) => renderResolutionCell(l),
+  },
+  { title: '关联主体', key: 'card_key', minWidth: 154, ellipsis: { tooltip: true }, render: (l) => h('span', { class: 'mono', style: 'font-size:12.5px;' }, l.card_key || l.operator_name || (l.operator_type === 'client' ? '客户端' : l.operator_type)) },
+  { title: '来源 IP', key: 'ip', width: 136, render: (l) => h('span', { class: 'mono text-secondary', style: 'font-size:12px;' }, l.ip || '—') },
   {
     title: '详情',
     key: 'detail',
-    minWidth: 240,
+    minWidth: 220,
     ellipsis: { tooltip: true },
-    render: (l) =>
-      h('span', { class: 'text-secondary', style: 'font-size:12px;' }, auditDetailSummary(l.detail, l.action, isIntegrityWhitelisted(l))),
+    render: (l) => h('span', { class: 'text-secondary', style: 'font-size:12px;' }, auditDetailSummary(l.detail, l.action)),
   },
   {
     title: '操作',
@@ -726,7 +769,7 @@ const integrityLabel = computed(() => {
     </div>
 
     <n-tabs v-model:value="tab" type="line" style="flex-shrink: 0;">
-      <n-tab name="risk">指纹与风控 ({{ riskTotal }})</n-tab>
+      <n-tab name="risk">指纹与风控{{ riskOpenCount > 0 ? ` (${riskOpenCount} 待处理)` : '' }}</n-tab>
       <n-tab name="trials">免费试用 ({{ trialTotal }})</n-tab>
       <n-tab name="blacklist">黑白名单 ({{ blTotal }})</n-tab>
       <n-tab name="logs">审计日志 ({{ logTotal }})</n-tab>
@@ -737,13 +780,13 @@ const integrityLabel = computed(() => {
       <div class="grid-4-col">
         <n-card bordered class="kpi-card">
           <div class="kpi-top">
-            <span>近期风控拦截</span>
-            <span class="kpi-icon-badge" :class="riskTotal > 0 ? 'is-danger' : ''">
+            <span>待处理风控</span>
+            <span class="kpi-icon-badge" :class="riskOpenCount > 0 ? 'is-danger' : ''">
               <n-icon :size="14"><ShieldAlert /></n-icon>
             </span>
           </div>
-          <div class="kpi-value" :class="riskTotal > 0 ? 'text-danger' : ''">{{ riskTotal }}</div>
-          <div class="kpi-sub">反调试 / 脱机篡改 / 异常签名</div>
+          <div class="kpi-value" :class="riskOpenCount > 0 ? 'text-danger' : 'text-success'">{{ riskOpenCount }}</div>
+          <div class="kpi-sub">累计 {{ riskOpenCount + riskResolvedCount }} 条 · 已处置 {{ riskResolvedCount }} 条</div>
         </n-card>
 
         <n-card bordered class="kpi-card">
@@ -784,7 +827,11 @@ const integrityLabel = computed(() => {
         <!-- 左 50%：7 日拦截柱图 + 内部滚动表格 -->
         <n-card title="近期风控拦截事件" bordered class="eq-card sec-left">
           <template #header-extra>
-            <span class="mono muted" style="font-size: 12px;">最近 30 条</span>
+            <n-radio-group v-model:value="riskStatusFilter" size="small" @update:value="loadRisk">
+              <n-radio-button value="all">全部</n-radio-button>
+              <n-radio-button value="open">待处理 ({{ riskOpenCount }})</n-radio-button>
+              <n-radio-button value="resolved">已处置 ({{ riskResolvedCount }})</n-radio-button>
+            </n-radio-group>
           </template>
 
           <div style="height: 118px; flex-shrink: 0; margin-bottom: 10px;">
@@ -1105,7 +1152,7 @@ const integrityLabel = computed(() => {
           <n-form-item label="事件类型">
             <n-select
               v-model:value="cleanupForm.action"
-              :disabled="cleanupForm.preset === 'resolved_integrity'"
+              :disabled="cleanupForm.preset === 'resolved_risk'"
               :options="logActionOptions"
             />
           </n-form-item>
@@ -1151,7 +1198,7 @@ const integrityLabel = computed(() => {
     </n-modal>
 
     <!-- 事件 / 审计日志完整详情抽屉 -->
-    <AuditDetailDrawer v-model:show="detailOpen" :row="detailRow" @hash-added="refreshAfterHashChange" />
+    <AuditDetailDrawer v-model:show="detailOpen" :row="detailRow" @updated="refreshAfterSecurityChange" />
 
     <!-- 程序指纹校验 SDK 接入说明弹窗 -->
     <n-modal v-model:show="hashGuideOpen" preset="card" title="程序指纹校验（EXE SHA-256）接入说明" style="width: 600px; max-width: 94vw;">

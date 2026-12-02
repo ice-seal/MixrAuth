@@ -289,6 +289,10 @@ export interface LogRow {
   operator_id: number | null;
   operator_name: string;
   target_agent_id: number | null;
+  resolution: string;
+  resolution_action: string;
+  resolution_by: string;
+  resolution_at: number | null;
   created_at: number;
 }
 

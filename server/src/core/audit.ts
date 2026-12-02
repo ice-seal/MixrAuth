@@ -157,6 +157,17 @@ export function isWhitelistedIp(ip: string): boolean {
   return globalWhitelistCache.ips.has(ip);
 }
 
+export const RISK_ACTIONS = [
+  'client_warn',
+  'client_report',
+  'integrity_fail',
+  'blacklist_hit',
+  'func_limit',
+  'card_type_limit',
+] as const;
+
+export const RISK_ACTIONS_SQL = RISK_ACTIONS.map((a) => `'${a}'`).join(',');
+
 export function addLog(
   action: string,
   opts: {
@@ -166,12 +177,18 @@ export function addLog(
     detail?: unknown;
     operator?: Operator;
     targetAgentId?: number | null;
+    resolution?: { status: 'resolved' | 'ignored'; action: string; by?: string; at?: number };
   },
 ): void {
   const op = opts.operator ?? CLIENT_OP;
+  const now = Date.now();
+  const res = opts.resolution;
   run(
-    `INSERT INTO logs (app_id, card_key, action, ip, detail, operator_type, operator_id, operator_name, target_agent_id, created_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?)`,
+    `INSERT INTO logs (
+       app_id, card_key, action, ip, detail,
+       operator_type, operator_id, operator_name, target_agent_id,
+       resolution, resolution_action, resolution_by, resolution_at, created_at
+     ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     opts.appId ?? null,
     opts.cardKey ?? null,
     action,
@@ -181,7 +198,196 @@ export function addLog(
     op.id ?? null,
     op.name ?? '',
     opts.targetAgentId ?? null,
+    res ? res.status : '',
+    res ? res.action : '',
+    res ? (res.by ?? op.name ?? op.type) : '',
+    res ? (res.at ?? now) : null,
+    now,
+  );
+}
+
+/** 指纹加入/移除白名单时，联动更新历史 integrity_fail 事件的处置状态 */
+export function resolveIntegrityLogsByHash(appId: string, hash: string, whitelisted: boolean, op?: Operator): number {
+  const clean = hash.trim().toLowerCase();
+  const rows = all<{ id: number; detail: string | null; resolution: string; resolution_action: string }>(
+    "SELECT id, detail, resolution, resolution_action FROM logs WHERE app_id = ? AND action = 'integrity_fail' AND detail LIKE ?",
+    appId,
+    `%${clean}%`,
+  );
+  const now = Date.now();
+  const actor = op?.name || op?.type || 'admin';
+  let updated = 0;
+
+  for (const row of rows) {
+    if (!row.detail) continue;
+    let parsed: Record<string, unknown>;
+    try {
+      const obj = JSON.parse(row.detail);
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) continue;
+      parsed = obj as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    if (String(parsed.binary_hash ?? '').trim().toLowerCase() !== clean) continue;
+
+    if (whitelisted) {
+      if (row.resolution === '') {
+        run(
+          "UPDATE logs SET resolution = 'resolved', resolution_action = 'whitelist_hash', resolution_by = ?, resolution_at = ? WHERE id = ?",
+          actor,
+          now,
+          row.id,
+        );
+        updated += 1;
+      }
+    } else if (row.resolution === 'resolved' && row.resolution_action === 'whitelist_hash') {
+      run(
+        "UPDATE logs SET resolution = '', resolution_action = '', resolution_by = '', resolution_at = NULL WHERE id = ?",
+        row.id,
+      );
+      updated += 1;
+    }
+  }
+  return updated;
+}
+
+/** 封禁卡密时，联动将同应用同卡密的待处理风控事件标记为已处置 */
+export function resolveRiskLogsByCard(appId: string, cardKey: string, resolutionAction: string, op?: Operator): number {
+  const actor = op?.name || op?.type || 'admin';
+  const r = run(
+    `UPDATE logs SET resolution = 'resolved', resolution_action = ?, resolution_by = ?, resolution_at = ?
+     WHERE app_id = ? AND card_key = ? AND action IN (${RISK_ACTIONS_SQL}) AND resolution = ''`,
+    resolutionAction,
+    actor,
     Date.now(),
+    appId,
+    cardKey,
+  );
+  return Number(r.changes ?? 0);
+}
+
+/** 添加黑名单规则（IP / HWID）时，联动将匹配的待处理风控事件标记为已处置 */
+export function resolveRiskLogsByTarget(
+  appId: string | null,
+  targetType: 'ip' | 'hwid',
+  value: string,
+  resolutionAction: string,
+  op?: Operator,
+): number {
+  const actor = op?.name || op?.type || 'admin';
+  const now = Date.now();
+  if (targetType === 'ip') {
+    const r = appId
+      ? run(
+          `UPDATE logs SET resolution = 'resolved', resolution_action = ?, resolution_by = ?, resolution_at = ?
+           WHERE app_id = ? AND ip = ? AND action IN (${RISK_ACTIONS_SQL}) AND resolution = ''`,
+          resolutionAction,
+          actor,
+          now,
+          appId,
+          value,
+        )
+      : run(
+          `UPDATE logs SET resolution = 'resolved', resolution_action = ?, resolution_by = ?, resolution_at = ?
+           WHERE ip = ? AND action IN (${RISK_ACTIONS_SQL}) AND resolution = ''`,
+          resolutionAction,
+          actor,
+          now,
+          value,
+        );
+    return Number(r.changes ?? 0);
+  }
+
+  const escaped = `%${value.replace(/[\\%_]/g, (m) => '\\' + m)}%`;
+  const rows = appId
+    ? all<{ id: number; detail: string | null }>(
+        `SELECT id, detail FROM logs
+         WHERE app_id = ? AND action IN (${RISK_ACTIONS_SQL}) AND resolution = '' AND detail LIKE ? ESCAPE '\\'`,
+        appId,
+        escaped,
+      )
+    : all<{ id: number; detail: string | null }>(
+        `SELECT id, detail FROM logs
+         WHERE action IN (${RISK_ACTIONS_SQL}) AND resolution = '' AND detail LIKE ? ESCAPE '\\'`,
+        escaped,
+      );
+  let updated = 0;
+  for (const row of rows) {
+    if (!row.detail) continue;
+    try {
+      const d = JSON.parse(row.detail) as Record<string, unknown>;
+      if (String(d?.hwid ?? '').trim() !== value) continue;
+      run(
+        "UPDATE logs SET resolution = 'resolved', resolution_action = ?, resolution_by = ?, resolution_at = ? WHERE id = ?",
+        resolutionAction,
+        actor,
+        now,
+        row.id,
+      );
+      updated += 1;
+    } catch {
+      /* ignore */
+    }
+  }
+  return updated;
+}
+
+/** 重置卡种单机限用记录时，联动将对应的待处理 card_type_limit 事件标记为已处置 */
+export function resolveCardTypeLimitLogs(
+  appId: string,
+  cardTypeId: number,
+  hwid: string | undefined,
+  op?: Operator,
+): number {
+  const rows = all<{ id: number; detail: string | null }>(
+    "SELECT id, detail FROM logs WHERE app_id = ? AND action = 'card_type_limit' AND resolution = ''",
+    appId,
+  );
+  const actor = op?.name || op?.type || 'admin';
+  const now = Date.now();
+  let updated = 0;
+  for (const row of rows) {
+    if (!row.detail) continue;
+    try {
+      const d = JSON.parse(row.detail) as Record<string, unknown>;
+      if (Number(d?.card_type_id) !== cardTypeId) continue;
+      if (hwid && String(d?.hwid ?? '').trim() !== hwid) continue;
+      run(
+        "UPDATE logs SET resolution = 'resolved', resolution_action = 'reset_limit', resolution_by = ?, resolution_at = ? WHERE id = ?",
+        actor,
+        now,
+        row.id,
+      );
+      updated += 1;
+    } catch {
+      /* ignore */
+    }
+  }
+  return updated;
+}
+
+/** 手动更新单条风控事件的处置状态（resolved / ignored / '' 重新打开） */
+export function setRiskLogResolution(
+  id: number,
+  status: 'resolved' | 'ignored' | '',
+  resolutionAction: string,
+  op?: Operator,
+): void {
+  if (!status) {
+    run(
+      "UPDATE logs SET resolution = '', resolution_action = '', resolution_by = '', resolution_at = NULL WHERE id = ?",
+      id,
+    );
+    return;
+  }
+  const actor = op?.name || op?.type || 'admin';
+  run(
+    'UPDATE logs SET resolution = ?, resolution_action = ?, resolution_by = ?, resolution_at = ? WHERE id = ?',
+    status,
+    resolutionAction,
+    actor,
+    Date.now(),
+    id,
   );
 }
 
