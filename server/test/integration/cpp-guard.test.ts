@@ -41,7 +41,7 @@ describe('MixrGuard 独立防破解模块测试', { skip: !vcvars }, () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('阶段 1+2：/O2 /W4 /WX 独立编译，验证零明文、零敏感 IAT、加密内存、TLS 抢跑、反调试与内核缓解', async () => {
+  it('阶段 1+2+3：/O2 /W4 /WX 独立编译，验证零明文、零敏感 IAT、反调试、内核缓解与防 Hook/篡改/注入', async () => {
     const buildBat = path.join(tmpDir, 'build_guard.cmd');
     fs.writeFileSync(
       buildBat,
@@ -64,6 +64,10 @@ describe('MixrGuard 独立防破解模块测试', { skip: !vcvars }, () => {
       'SetProcessMitigationPolicy',
       'SetSecurityInfo',
       'ConvertStringSecurityDescriptorToSecurityDescriptorW',
+      'K32QueryWorkingSetEx',
+      'CreateToolhelp32Snapshot',
+      'Thread32First',
+      'OpenThread',
       'mixrauth_init',
     ];
     for (const s of forbiddenAscii) {
@@ -74,9 +78,9 @@ describe('MixrGuard 独立防破解模块测试', { skip: !vcvars }, () => {
       assert.equal(exeBytes.includes(Buffer.from(w, 'utf16le')), false, `二进制中不应出现明文 UTF-16LE: ${w}`);
     }
 
-    // 2. 运行常规主模式（验证 TLS 抢跑 + 阶段 1 + 阶段 2 默认档全部通过且零误报）
+    // 2. 运行常规主模式（验证 TLS 抢跑 + 阶段 1 + 阶段 2 + 阶段 3 真实模拟攻击检测全部通过且零误报）
     const out = (await execFileAsync(exePath, [], { encoding: 'utf8' })).stdout;
-    assert.match(out, /GUARD_PHASE2_OK/);
+    assert.match(out, /GUARD_PHASE3_OK/);
 
     // 3. 运行强力动态代码禁令子模式（验证内核直接拒绝 VirtualAlloc(RWX)）
     const outStrict = (await execFileAsync(exePath, ['--strict-dyn'], { encoding: 'utf8' })).stdout;

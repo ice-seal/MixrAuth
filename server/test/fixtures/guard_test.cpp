@@ -12,6 +12,7 @@
 #include "guard/protected_mem.hpp"
 #include "guard/process_hardening.hpp"
 #include "guard/anti_debug.hpp"
+#include "guard/anti_hook.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -48,6 +49,17 @@ static DWORD WINAPI hide_worker_proc(LPVOID param) {
   HideThreadResult* res = static_cast<HideThreadResult*>(param);
   res->flags            = debug::hide_thread_from_debugger(GetCurrentThread(), &res->verified);
   return 0;
+}
+
+MIXR_GUARD_NOINLINE static uint32_t verify_legit_caller_fn(void) noexcept {
+  return MIXR_VERIFY_CALLER_LEGIT();
+}
+
+MIXR_GUARD_NOINLINE static int patchable_target_fn(int x) noexcept {
+  volatile int v = x * 3 + 7;
+  v ^= 0x5A;
+  v += 11;
+  return v;
 }
 
 int main(int argc, char** argv) {
@@ -298,7 +310,134 @@ int main(int argc, char** argv) {
     }
   }
 
-  /* 7. 阶段 2: process_hardening 默认安全档（SetDllDirectoryW + 内核缓解策略 + DACL 收紧） */
+  /* 7. 阶段 3: anti_hook 全面实测（在 harden_process 禁用 RWX 前执行模拟攻击测试） */
+  {
+    /* 7a. 正常环境零误报：IAT / 系统 API 磁盘原件只读比对（含转发导出） / 返回地址 / 线程入口 / Manual-Map / 时钟 */
+    if (hook::check_iat_integrity() != THREAT_NONE) {
+      return fail("hook_iat_clean", "unexpected IAT anomaly on clean process");
+    }
+    if (MIXR_VERIFY_SYS_API_CLEAN(L"ntdll.dll", "NtQueryInformationProcess") != THREAT_NONE) {
+      return fail("hook_sys_ntqip_clean", "clean ntdll API flagged as hooked");
+    }
+    if (MIXR_VERIFY_SYS_API_CLEAN(L"kernel32.dll", "GetTickCount64") != THREAT_NONE) {
+      return fail("hook_sys_tick64_clean", "clean forwarded kernel32->kernelbase API flagged");
+    }
+    if (verify_legit_caller_fn() != THREAT_NONE) {
+      return fail("hook_caller_legit", "legitimate caller rejected");
+    }
+    if (hook::audit_process_threads() != THREAT_NONE) {
+      return fail("hook_audit_threads", "legitimate threads flagged");
+    }
+    if (hook::scan_manual_mapped_images() != THREAT_NONE) {
+      return fail("hook_manual_map_clean", "false positive in manual-map scan");
+    }
+
+    hook::ClockWatchdog cw;
+    Sleep(30);
+    if (cw.check(500ULL) != THREAT_NONE) {
+      return fail("hook_clock_clean", "clean clock flagged as speedhack");
+    }
+    if (hook::ClockWatchdog::evaluate_drift(100ULL, 5000ULL, 500ULL) != THREAT_SPEEDHACK) {
+      return fail("hook_clock_speedhack", "simulated speedhack missed");
+    }
+
+    /* 7b. 建立主模块 .text 代码基线 + 绑定到 ProtectedValue（校验值密钥派生耦合） */
+    hook::CodeRegionGuard text_guard;
+    if (!text_guard.init_module_text() || text_guard.check() != THREAT_NONE) {
+      return fail("hook_text_guard_init", "CodeRegionGuard init_module_text failed");
+    }
+    ProtectedValue<int> coupled_vip(42, text_guard.current_digest());
+    bool                vip_ok = false;
+    if (coupled_vip.get_with_integrity(text_guard.current_digest(), &vip_ok) != 42 || !vip_ok) {
+      return fail("hook_coupled_ok", "integrity-coupled ProtectedValue failed before tamper");
+    }
+
+    /* 确认干净函数与系统 API 的头部检测和 CoW 物理页均正常 */
+    if (patchable_target_fn(5) != ((5 * 3 + 7) ^ 0x5A) + 11) {
+      return fail("hook_target_sanity", "target sanity check failed");
+    }
+    if (hook::check_function_prologue(reinterpret_cast<const void*>(&patchable_target_fn)) != THREAT_NONE) {
+      return fail("hook_prologue_clean", "clean function prologue flagged");
+    }
+    bool ws_checked = false;
+    void* pNtQipAddr = MIXR_RESOLVE_SYS_API(L"ntdll.dll", "NtQueryInformationProcess", void*);
+    if (pNtQipAddr && hook::is_page_cow_modified(pNtQipAddr, &ws_checked) && ws_checked) {
+      return fail("hook_ntdll_cow_clean", "clean ntdll page unexpectedly marked non-shared");
+    }
+
+    /* 7c. 真实模拟攻击：对自身函数写入 0xCC 软断点与 12 字节 MinHook 跳板，验证 4 重防线同时抓获 */
+    uint8_t* fn_bytes = reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(&patchable_target_fn));
+    uint8_t  orig_16[16];
+    std::memcpy(orig_16, fn_bytes, sizeof(orig_16));
+    DWORD old_prot = 0;
+    if (!VirtualProtect(fn_bytes, sizeof(orig_16), PAGE_EXECUTE_READWRITE, &old_prot)) {
+      return fail("hook_sim_vprot", "VirtualProtect failed for tamper simulation");
+    }
+
+    /* 模拟 0xCC INT3 软断点 */
+    fn_bytes[0] = 0xCCu;
+    FlushInstructionCache(GetCurrentProcess(), fn_bytes, sizeof(orig_16));
+    if (hook::check_function_prologue(fn_bytes) != THREAT_CODE_TAMPER) {
+      std::memcpy(fn_bytes, orig_16, sizeof(orig_16));
+      VirtualProtect(fn_bytes, sizeof(orig_16), old_prot, &old_prot);
+      return fail("hook_sim_int3", "0xCC software breakpoint not detected");
+    }
+    if (text_guard.check() != THREAT_CODE_TAMPER) {
+      std::memcpy(fn_bytes, orig_16, sizeof(orig_16));
+      VirtualProtect(fn_bytes, sizeof(orig_16), old_prot, &old_prot);
+      return fail("hook_sim_text_hash", "CodeRegionGuard missed 1-byte .text patch");
+    }
+    /* 校验值密钥派生耦合：.text 仅被改 1 字节，加密业务变量静默失效 */
+    if (coupled_vip.get_with_integrity(text_guard.current_digest(), &vip_ok) != 0 || vip_ok) {
+      std::memcpy(fn_bytes, orig_16, sizeof(orig_16));
+      VirtualProtect(fn_bytes, sizeof(orig_16), old_prot, &old_prot);
+      return fail("hook_sim_coupled_fail", "integrity-coupled ProtectedValue did not poison on .text patch");
+    }
+
+    /* 模拟 MinHook / Frida 12 字节 mov rax, imm64; jmp rax 绝对跳板 */
+    const uint8_t fake_trampoline[12] = {0x48u, 0xB8u, 0x11u, 0x22u, 0x33u, 0x44u, 0x55u, 0x66u, 0x77u, 0x00u, 0xFFu, 0xE0u};
+    std::memcpy(fn_bytes, fake_trampoline, sizeof(fake_trampoline));
+    FlushInstructionCache(GetCurrentProcess(), fn_bytes, sizeof(orig_16));
+    if (hook::check_function_prologue(fn_bytes) != THREAT_CODE_TAMPER) {
+      std::memcpy(fn_bytes, orig_16, sizeof(orig_16));
+      VirtualProtect(fn_bytes, sizeof(orig_16), old_prot, &old_prot);
+      return fail("hook_sim_trampoline", "12-byte inline hook trampoline not detected");
+    }
+
+    /* 恢复原字节与只读执行权限：哈希复原，但 QueryWorkingSetEx CoW 仍能捕获该页发生过写时复制！ */
+    std::memcpy(fn_bytes, orig_16, sizeof(orig_16));
+    FlushInstructionCache(GetCurrentProcess(), fn_bytes, sizeof(orig_16));
+    VirtualProtect(fn_bytes, sizeof(orig_16), old_prot, &old_prot);
+
+    if (text_guard.check() != THREAT_NONE ||
+        coupled_vip.get_with_integrity(text_guard.current_digest(), &vip_ok) != 42 || !vip_ok) {
+      return fail("hook_sim_restore", "integrity did not recover after restoring bytes");
+    }
+    bool cow_checked = false;
+    bool cow_dirty   = hook::is_page_cow_modified(fn_bytes, &cow_checked);
+    if (!cow_checked || !cow_dirty) {
+      return fail("hook_sim_cow_detect", "QueryWorkingSetEx failed to detect CoW on written .text page");
+    }
+
+    /* 7d. 真实模拟 Manual-Map 反射注入 PE（MEM_PRIVATE 可执行页内写入 MZ + PE\0\0） */
+    void* fake_pe = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!fake_pe) return fail("hook_sim_mm_alloc", "VirtualAlloc failed");
+    std::memset(fake_pe, 0, 4096);
+    IMAGE_DOS_HEADER* fake_dos = static_cast<IMAGE_DOS_HEADER*>(fake_pe);
+    fake_dos->e_magic          = IMAGE_DOS_SIGNATURE;
+    fake_dos->e_lfanew         = 0x80;
+    *reinterpret_cast<DWORD*>(static_cast<uint8_t*>(fake_pe) + 0x80) = IMAGE_NT_SIGNATURE;
+    uint32_t mm_res = hook::scan_manual_mapped_images();
+    VirtualFree(fake_pe, 0, MEM_RELEASE);
+    if (mm_res != THREAT_FOREIGN_CALLER) {
+      return fail("hook_sim_mm_detect", "Manual-Map PE in MEM_PRIVATE not detected");
+    }
+    if (hook::scan_manual_mapped_images() != THREAT_NONE) {
+      return fail("hook_sim_mm_clean_after", "Manual-Map false positive after free");
+    }
+  }
+
+  /* 8. 阶段 2: process_hardening 默认安全档（SetDllDirectoryW + 内核缓解策略 + DACL 收紧） */
   {
     HardenReport rep = harden_process();
     if (rep.skipped_in_debug || !rep.cwd_dll_search_disabled || !rep.image_load_policy_applied ||
@@ -307,6 +446,6 @@ int main(int argc, char** argv) {
     }
   }
 
-  std::printf("GUARD_PHASE2_OK\n");
+  std::printf("GUARD_PHASE3_OK\n");
   return 0;
 }
