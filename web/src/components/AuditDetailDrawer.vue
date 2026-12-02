@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { Plus, Code2, RotateCcw } from 'lucide-vue-next';
+import { Plus, Code2, RotateCcw, CheckCircle2 } from 'lucide-vue-next';
 import { consoleApi } from '@/service';
 import { fmtTime } from '@/lib/format';
 import {
   auditActionLabel,
   auditActionTagType,
   auditDetailEntries,
+  isIntegrityWhitelisted,
   parseAuditDetail,
 } from '@/lib/audit';
 import { useAuthStore } from '@/store';
@@ -21,6 +22,7 @@ export interface AuditLogItem {
   operator_type?: string | null;
   operator_name?: string | null;
   detail?: unknown;
+  hash_whitelisted?: boolean;
   created_at: number;
 }
 
@@ -37,10 +39,24 @@ const emit = defineEmits<{
 const store = useAuthStore();
 const showRawJson = ref(false);
 const addingHash = ref(false);
+const justWhitelisted = ref(false);
 const resettingLimit = ref(false);
+
+watch([() => props.row?.id, () => props.row?.hash_whitelisted, () => props.show], () => {
+  justWhitelisted.value = false;
+});
 
 const parsedDetail = computed(() => parseAuditDetail(props.row?.detail));
 const entries = computed(() => (props.row ? auditDetailEntries(props.row.detail) : []));
+const isWhitelisted = computed(() => justWhitelisted.value || isIntegrityWhitelisted(props.row));
+
+const whitelistedMeta = computed(() => {
+  const by = parsedDetail.value?.whitelisted_by ? String(parsedDetail.value.whitelisted_by) : '';
+  const at = parsedDetail.value?.whitelisted_at ? fmtTime(Number(parsedDetail.value.whitelisted_at)) : '';
+  if (!by && !at) return '';
+  if (by && at) return `操作人：${by} · ${at}`;
+  return by ? `操作人：${by}` : at;
+});
 
 const rawJsonText = computed(() => {
   if (!props.row?.detail) return '';
@@ -92,12 +108,18 @@ async function quickAddWhitelist() {
   if (!props.row?.app_id || !reportedBinaryHash.value) return;
   addingHash.value = true;
   try {
-    await consoleApi.post(`/apps/${encodeURIComponent(props.row.app_id)}/hashes`, {
+    const res = await consoleApi.post<{ resolved_events?: number }>(`/apps/${encodeURIComponent(props.row.app_id)}/hashes`, {
       sha256: reportedBinaryHash.value,
       version: '',
       note: `由风控事件 #${props.row.id} 登记`,
     });
-    notify.success('已将该程序 SHA-256 加入白名单');
+    justWhitelisted.value = true;
+    const resolved = Number(res?.resolved_events ?? 0);
+    notify.success(
+      resolved > 0
+        ? `已将该程序 SHA-256 加入白名单，并同步更新 ${resolved} 条历史拦截事件`
+        : '已将该程序 SHA-256 加入白名单',
+    );
     emit('hash-added');
   } catch (e: any) {
     notify.error(e.message);
@@ -138,8 +160,8 @@ async function quickResetCardTypeLimit() {
       <template #header>
         <div class="flex-row" style="gap: 8px; flex-wrap: wrap;">
           <span>事件详情</span>
-          <n-tag size="small" :bordered="false" :type="auditActionTagType(row.action)">
-            {{ auditActionLabel(row.action) }}
+          <n-tag size="small" :bordered="false" :type="isWhitelisted ? 'success' : auditActionTagType(row.action)">
+            {{ isWhitelisted ? '拦截·已加白' : auditActionLabel(row.action) }}
           </n-tag>
           <span class="mono muted" style="font-size: 12px; font-weight: 400;">#{{ row.id }}</span>
         </div>
@@ -152,6 +174,18 @@ async function quickResetCardTypeLimit() {
           <div style="font-size: 12.5px; line-height: 1.55;">
             该请求未携带 <code class="mono">binary_hash</code> 字段（通常是旧版客户端或自定义请求未计算 EXE 指纹）。使用最新版 C/C++ SDK 调用 <code class="mono">mixrauth_init(...)</code> 即会自动上报。
           </div>
+        </n-alert>
+
+        <n-alert v-else-if="reportedBinaryHash && isWhitelisted" type="success" :show-icon="false">
+          <div class="flex-between" style="gap: 8px; margin-bottom: 6px;">
+            <strong class="flex-row" style="font-size: 13px; gap: 6px;">
+              <n-icon :size="15"><CheckCircle2 /></n-icon>
+              <span>该程序 SHA-256 已加入白名单</span>
+            </strong>
+            <n-tag size="tiny" :bordered="false" type="success">后续放行</n-tag>
+          </div>
+          <div class="mono" style="font-size: 11.5px; word-break: break-all;">{{ reportedBinaryHash }}</div>
+          <div v-if="whitelistedMeta" class="muted" style="font-size: 11.5px; margin-top: 4px;">{{ whitelistedMeta }}</div>
         </n-alert>
 
         <n-alert v-else-if="reportedBinaryHash" type="error" :show-icon="false">
@@ -192,8 +226,8 @@ async function quickResetCardTypeLimit() {
         <n-descriptions bordered label-placement="left" :column="1" size="small" label-style="width: 112px;">
           <n-descriptions-item label="事件类型">
             <div class="flex-row" style="gap: 8px;">
-              <n-tag size="small" :bordered="false" :type="auditActionTagType(row.action)">
-                {{ auditActionLabel(row.action) }}
+              <n-tag size="small" :bordered="false" :type="isWhitelisted ? 'success' : auditActionTagType(row.action)">
+                {{ isWhitelisted ? '拦截·已加白' : auditActionLabel(row.action) }}
               </n-tag>
               <span class="mono muted" style="font-size: 12px;">{{ row.action }}</span>
             </div>
@@ -234,7 +268,13 @@ async function quickResetCardTypeLimit() {
                 <span
                   :class="[
                     item.mono ? 'mono' : '',
-                    item.tone === 'danger' ? 'text-danger' : item.tone === 'warning' ? 'text-warning' : '',
+                    item.tone === 'danger'
+                      ? 'text-danger'
+                      : item.tone === 'warning'
+                        ? 'text-warning'
+                        : item.tone === 'success'
+                          ? 'text-success'
+                          : '',
                   ]"
                   style="font-size: 12.5px; word-break: break-all; white-space: pre-wrap;"
                 >

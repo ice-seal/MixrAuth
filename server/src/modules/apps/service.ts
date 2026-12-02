@@ -8,6 +8,7 @@ import type {
   AppRow,
   AppVersionRow,
   CardRow,
+  LogRow,
   Operator,
   VariableRow,
 } from '../../db/types.js';
@@ -333,35 +334,141 @@ export function listAppHashes(appId: string): AppHashRow[] {
   return all<AppHashRow>('SELECT * FROM app_hashes WHERE app_id = ? ORDER BY id DESC', appId);
 }
 
+/** 同步更新此前由该应用同一 SHA-256 触发的 integrity_fail 历史事件状态 */
+function syncIntegrityFailLogs(appId: string, hash: string, whitelisted: boolean, op?: Operator): number {
+  const rows = all<{ id: number; detail: string }>(
+    "SELECT id, detail FROM logs WHERE app_id = ? AND action = 'integrity_fail' AND detail LIKE ?",
+    appId,
+    `%${hash}%`,
+  );
+  const now = Date.now();
+  const actor = op?.name || op?.type || 'admin';
+  let updated = 0;
+
+  for (const row of rows) {
+    if (!row.detail) continue;
+    let parsed: Record<string, unknown>;
+    try {
+      const obj = JSON.parse(row.detail);
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) continue;
+      parsed = obj as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const bh = String(parsed.binary_hash ?? '').trim().toLowerCase();
+    if (bh !== hash) continue;
+
+    if (whitelisted) {
+      const already = parsed.whitelisted === true;
+      parsed.whitelisted = true;
+      if (!already || !parsed.whitelisted_at) {
+        parsed.whitelisted_at = now;
+        parsed.whitelisted_by = actor;
+      }
+      run('UPDATE logs SET detail = ? WHERE id = ?', JSON.stringify(parsed), row.id);
+      if (!already) updated += 1;
+    } else if (parsed.whitelisted || parsed.whitelisted_at || parsed.whitelisted_by) {
+      delete parsed.whitelisted;
+      delete parsed.whitelisted_at;
+      delete parsed.whitelisted_by;
+      run('UPDATE logs SET detail = ? WHERE id = ?', JSON.stringify(parsed), row.id);
+      updated += 1;
+    }
+  }
+  return updated;
+}
+
+/** 为查询返回的日志列表动态附加实时白名单状态，兼容历史已加白数据 */
+export function enrichIntegrityLogs<T extends LogRow>(rows: T[]): Array<T & { hash_whitelisted?: boolean }> {
+  const appIds = new Set<string>();
+  for (const row of rows) {
+    if (row.action === 'integrity_fail' && row.app_id) {
+      appIds.add(row.app_id);
+    }
+  }
+  if (appIds.size === 0) return rows;
+
+  const ids = [...appIds];
+  const placeholders = ids.map(() => '?').join(',');
+  const hashRows = all<{ app_id: string; sha256: string }>(
+    `SELECT app_id, sha256 FROM app_hashes WHERE app_id IN (${placeholders})`,
+    ...ids,
+  );
+  const whitelistSet = new Set(hashRows.map((h) => `${h.app_id}:${h.sha256.trim().toLowerCase()}`));
+
+  return rows.map((row) => {
+    if (row.action !== 'integrity_fail' || !row.app_id) return row;
+    let parsed: Record<string, unknown> | null = null;
+    try {
+      const obj = row.detail ? JSON.parse(row.detail) : null;
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        parsed = obj as Record<string, unknown>;
+      }
+    } catch {
+      parsed = null;
+    }
+    const bh = String(parsed?.binary_hash ?? '').trim().toLowerCase();
+    if (!/^[a-f0-9]{64}$/.test(bh)) {
+      return { ...row, hash_whitelisted: false };
+    }
+    const inWhitelist = whitelistSet.has(`${row.app_id}:${bh}`);
+    let detail = row.detail;
+    if (parsed) {
+      if (inWhitelist && parsed.whitelisted !== true) {
+        detail = JSON.stringify({ ...parsed, whitelisted: true });
+      } else if (!inWhitelist && parsed.whitelisted) {
+        const clone = { ...parsed };
+        delete clone.whitelisted;
+        delete clone.whitelisted_at;
+        delete clone.whitelisted_by;
+        detail = JSON.stringify(clone);
+      }
+    }
+    return { ...row, detail, hash_whitelisted: inWhitelist };
+  });
+}
+
 export function addAppHash(
   appId: string,
   input: { sha256: string; version?: string; note?: string },
   op: Operator,
   ip?: string,
-): AppHashRow {
+): AppHashRow & { resolved_events: number } {
   if (!getApp(appId)) throw new ApiError(E.APP_DISABLED, '应用不存在', undefined, 404);
   const hash = input.sha256.trim().toLowerCase();
   if (!/^[a-f0-9]{64}$/.test(hash)) {
     throw new ApiError(E.BAD_REQUEST, 'SHA-256 指纹必须为 64 位十六进制字符串');
   }
-  run(
-    `INSERT INTO app_hashes (app_id, sha256, version, note, created_at) VALUES (?,?,?,?,?)
-     ON CONFLICT(app_id, sha256) DO UPDATE SET version = excluded.version, note = excluded.note`,
-    appId,
-    hash,
-    input.version ?? '',
-    input.note ?? '',
-    Date.now(),
-  );
-  addLog('app_hash_add', { appId, ip, detail: { sha256: hash, version: input.version ?? '' }, operator: op });
-  return one<AppHashRow>('SELECT * FROM app_hashes WHERE app_id = ? AND sha256 = ?', appId, hash)!;
+  return transaction(() => {
+    run(
+      `INSERT INTO app_hashes (app_id, sha256, version, note, created_at) VALUES (?,?,?,?,?)
+       ON CONFLICT(app_id, sha256) DO UPDATE SET version = excluded.version, note = excluded.note`,
+      appId,
+      hash,
+      input.version ?? '',
+      input.note ?? '',
+      Date.now(),
+    );
+    const resolvedEvents = syncIntegrityFailLogs(appId, hash, true, op);
+    addLog('app_hash_add', {
+      appId,
+      ip,
+      detail: { sha256: hash, version: input.version ?? '', resolved_events: resolvedEvents },
+      operator: op,
+    });
+    const row = one<AppHashRow>('SELECT * FROM app_hashes WHERE app_id = ? AND sha256 = ?', appId, hash)!;
+    return { ...row, resolved_events: resolvedEvents };
+  });
 }
 
 export function deleteAppHash(id: number, op: Operator, ip?: string): void {
   const row = one<AppHashRow>('SELECT * FROM app_hashes WHERE id = ?', id);
   if (!row) throw new ApiError(E.BAD_REQUEST, '指纹记录不存在', undefined, 404);
-  run('DELETE FROM app_hashes WHERE id = ?', id);
-  addLog('app_hash_delete', { appId: row.app_id, ip, detail: { sha256: row.sha256 }, operator: op });
+  transaction(() => {
+    run('DELETE FROM app_hashes WHERE id = ?', id);
+    syncIntegrityFailLogs(row.app_id, row.sha256.trim().toLowerCase(), false);
+    addLog('app_hash_delete', { appId: row.app_id, ip, detail: { sha256: row.sha256 }, operator: op });
+  });
 }
 
 // ---------- 远程变量 ----------

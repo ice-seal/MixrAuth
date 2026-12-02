@@ -3,6 +3,7 @@
  * 统一用于概览页「最近操作记录」、安全风控「近期风控拦截事件」与「审计日志」及详情抽屉。
  */
 import type { NaiveTagType } from '@/theme/yingqing';
+import { fmtTime } from '@/lib/format';
 
 const ACTION_LABELS: Record<string, string> = {
   // 客户端登录与会话
@@ -146,6 +147,10 @@ const APP_STATUS_LABELS: Record<string, string> = {
 const DETAIL_FIELD_LABELS: Record<string, string> = {
   binary_hash: '上报程序指纹 (SHA-256)',
   sha256: '白名单指纹 (SHA-256)',
+  whitelisted: '白名单状态',
+  whitelisted_at: '加白时间',
+  whitelisted_by: '加白操作人',
+  resolved_events: '同步更新事件数',
   mode: '校验模式',
   integrity_mode: '程序指纹校验模式',
   code: '拦截状态码',
@@ -310,21 +315,35 @@ export function auditTargetSummary(row: {
   return row.ip || row.app_id || '系统';
 }
 
+/** 判断一条完整性拦截事件所上报的程序 SHA-256 当前是否已在白名单中 */
+export function isIntegrityWhitelisted(
+  row: { action?: string; detail?: unknown; hash_whitelisted?: boolean } | null | undefined,
+): boolean {
+  if (!row || row.action !== 'integrity_fail') return false;
+  if (row.hash_whitelisted === true) return true;
+  if (row.hash_whitelisted === false) return false;
+  const d = parseAuditDetail(row.detail);
+  return Boolean(d?.whitelisted);
+}
+
 /**
  * 为安全风控 / 审计日志的「详情」列生成具体、直白的可读摘要（不丢关键字段）。
  */
-export function auditDetailSummary(raw: unknown, action = ''): string {
+export function auditDetailSummary(raw: unknown, action = '', whitelisted?: boolean): string {
   if (!raw) return '—';
   const d = parseAuditDetail(raw);
   if (!d) return String(raw);
 
-  // 1. 完整性拦截：优先直白说明是否未上报指纹或未命中哪条指纹 + 当前模式
+  // 1. 完整性拦截：优先直白说明是否未上报指纹或未命中哪条指纹（若已加入白名单则同步展示已放行状态）
   if (action === 'integrity_fail' || 'binary_hash' in d) {
     const parts: string[] = [];
     const hash = String(d.binary_hash ?? '').trim();
     const modeText = d.mode ? formatModeLabel(d.mode) : '';
+    const isResolved = whitelisted ?? Boolean(d.whitelisted);
     if (!hash || hash === '(empty)') {
       parts.push(modeText ? `未上报指纹（${modeText}）` : '未上报程序指纹');
+    } else if (isResolved) {
+      parts.push(modeText ? `已加入白名单 ${hash.slice(0, 12)}…（原：${modeText}）` : `已加入白名单 ${hash.slice(0, 12)}…`);
     } else {
       parts.push(modeText ? `未在白名单 ${hash.slice(0, 12)}…（${modeText}）` : `未在白名单 ${hash.slice(0, 12)}…`);
     }
@@ -464,8 +483,17 @@ export function auditDetailEntries(raw: unknown): AuditDetailEntry[] {
         value = String(v);
         rawValue = String(v);
         copyable = true;
-        tone = 'warning';
+        tone = d.whitelisted ? 'success' : 'warning';
       }
+    } else if (k === 'whitelisted') {
+      value = v ? '已加入白名单（后续放行）' : '未加入白名单';
+      tone = v ? 'success' : 'warning';
+    } else if (k === 'whitelisted_at') {
+      mono = true;
+      value = fmtTime(Number(v));
+    } else if (k === 'resolved_events') {
+      value = `${Number(v)} 条历史拦截事件`;
+      tone = Number(v) > 0 ? 'success' : 'default';
     } else if (k === 'sha256') {
       mono = true;
       value = String(v);

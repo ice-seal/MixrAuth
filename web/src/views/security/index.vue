@@ -5,7 +5,7 @@ import type { EChartsCoreOption } from 'echarts/core';
 import { Plus, Download, Search, RotateCcw, ShieldAlert, Hash, Ban, Sparkles, Trash2, BookOpen } from 'lucide-vue-next';
 import { consoleApi } from '@/service';
 import { fmtTime } from '@/lib/format';
-import { auditActionLabel, auditActionTagType, auditDetailSummary } from '@/lib/audit';
+import { auditActionLabel, auditActionTagType, auditDetailSummary, isIntegrityWhitelisted } from '@/lib/audit';
 import { useAppStore, useAuthStore } from '@/store';
 import { notify } from '@/ui/toast';
 import EChartBox from '@/components/EChartBox.vue';
@@ -174,14 +174,28 @@ async function loadRisk() {
   }
 }
 
+async function refreshAfterHashChange() {
+  await Promise.all([loadRisk(), loadLogs()]);
+  if (detailRow.value) {
+    const updated =
+      risks.value.find((item) => item.id === detailRow.value?.id) ??
+      logs.value.find((item) => item.id === detailRow.value?.id);
+    if (updated) detailRow.value = updated;
+  }
+}
+
 async function addHash() {
   if (!store.activeAppId) return notify.error('请先选择应用');
   if (!hashForm.sha256.trim()) return notify.error('请粘贴 64 位 SHA-256 指纹');
   try {
-    await consoleApi.post(`/apps/${encodeURIComponent(store.activeAppId)}/hashes`, hashForm);
-    notify.success('SHA-256 指纹已登记');
+    const res = await consoleApi.post<{ resolved_events?: number }>(
+      `/apps/${encodeURIComponent(store.activeAppId)}/hashes`,
+      hashForm,
+    );
+    const resolved = Number(res?.resolved_events ?? 0);
+    notify.success(resolved > 0 ? `SHA-256 指纹已登记，并同步更新 ${resolved} 条历史拦截事件` : 'SHA-256 指纹已登记');
     Object.assign(hashForm, { sha256: '', version: '', note: '' });
-    await loadRisk();
+    await refreshAfterHashChange();
   } catch (e: any) {
     notify.error(e.message);
   }
@@ -191,7 +205,7 @@ async function delHash(id: number) {
   try {
     await consoleApi.del(`/hashes/${id}`);
     notify.success('指纹已移除');
-    await loadRisk();
+    await refreshAfterHashChange();
   } catch (e: any) {
     notify.error(e.message);
   }
@@ -392,12 +406,14 @@ const riskColumns: DataTableColumns<any> = [
     title: '事件类型',
     key: 'action',
     width: 118,
-    render: (r) =>
-      h(
+    render: (r) => {
+      const resolved = isIntegrityWhitelisted(r);
+      return h(
         NTag,
-        { size: 'small', bordered: false, type: 'error', title: r.action },
-        () => auditActionLabel(r.action),
-      ),
+        { size: 'small', bordered: false, type: resolved ? 'success' : 'error', title: r.action },
+        () => (resolved ? '拦截·已加白' : auditActionLabel(r.action)),
+      );
+    },
   },
   { title: '卡密', key: 'card_key', width: 144, ellipsis: { tooltip: true }, render: (r) => h('span', { class: 'mono', style: 'font-size:12px;' }, r.card_key || '—') },
   {
@@ -405,7 +421,8 @@ const riskColumns: DataTableColumns<any> = [
     key: 'detail',
     minWidth: 160,
     ellipsis: { tooltip: true },
-    render: (r) => h('span', { class: 'text-secondary', style: 'font-size:12px;' }, auditDetailSummary(r.detail, r.action)),
+    render: (r) =>
+      h('span', { class: 'text-secondary', style: 'font-size:12px;' }, auditDetailSummary(r.detail, r.action, isIntegrityWhitelisted(r))),
   },
   { title: '时间', key: 'created_at', width: 140, render: (r) => h('span', { class: 'mono muted', style: 'font-size:11.5px;white-space:nowrap;' }, fmtTime(r.created_at)) },
   {
@@ -504,16 +521,25 @@ const logColumns: DataTableColumns<any> = [
     title: '事件',
     key: 'action',
     width: 124,
-    render: (l) =>
-      h(
+    render: (l) => {
+      const resolved = isIntegrityWhitelisted(l);
+      return h(
         NTag,
-        { size: 'small', bordered: false, type: auditActionTagType(l.action), title: l.action },
-        () => auditActionLabel(l.action),
-      ),
+        { size: 'small', bordered: false, type: resolved ? 'success' : auditActionTagType(l.action), title: l.action },
+        () => (resolved ? '拦截·已加白' : auditActionLabel(l.action)),
+      );
+    },
   },
   { title: '关联主体', key: 'card_key', minWidth: 160, ellipsis: { tooltip: true }, render: (l) => h('span', { class: 'mono', style: 'font-size:12.5px;' }, l.card_key || l.operator_name || (l.operator_type === 'client' ? '客户端' : l.operator_type)) },
   { title: '来源 IP', key: 'ip', width: 140, render: (l) => h('span', { class: 'mono text-secondary', style: 'font-size:12px;' }, l.ip || '—') },
-  { title: '详情', key: 'detail', minWidth: 240, ellipsis: { tooltip: true }, render: (l) => h('span', { class: 'text-secondary', style: 'font-size:12px;' }, auditDetailSummary(l.detail, l.action)) },
+  {
+    title: '详情',
+    key: 'detail',
+    minWidth: 240,
+    ellipsis: { tooltip: true },
+    render: (l) =>
+      h('span', { class: 'text-secondary', style: 'font-size:12px;' }, auditDetailSummary(l.detail, l.action, isIntegrityWhitelisted(l))),
+  },
   {
     title: '操作',
     key: 'inspect',
@@ -914,7 +940,7 @@ const integrityLabel = computed(() => {
     </n-modal>
 
     <!-- 事件 / 审计日志完整详情抽屉 -->
-    <AuditDetailDrawer v-model:show="detailOpen" :row="detailRow" @hash-added="loadRisk" />
+    <AuditDetailDrawer v-model:show="detailOpen" :row="detailRow" @hash-added="refreshAfterHashChange" />
 
     <!-- 程序指纹校验 SDK 接入说明弹窗 -->
     <n-modal v-model:show="hashGuideOpen" preset="card" title="程序指纹校验（EXE SHA-256）接入说明" style="width: 600px; max-width: 94vw;">

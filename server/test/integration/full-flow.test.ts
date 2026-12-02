@@ -1362,4 +1362,107 @@ describe('MixrAuth 全链路集成测试', () => {
     assert.equal(unknownPost.statusCode, 404);
     assert.equal(unknownPost.json().code, 404);
   });
+
+  it('14. 程序指纹加入白名单后自动同步更新历史 integrity_fail 事件，移除后同步回退', async () => {
+    const baselineHash = '1'.repeat(64);
+    const blockedHash = 'e'.repeat(64);
+
+    // 1. 先登记一条基线白名单指纹并开启强制校验
+    const baseAdd = await app.inject({
+      method: 'POST',
+      url: '/console/api/apps/demo/hashes',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { sha256: baselineHash, version: '1.0.0', note: 'base' },
+    });
+    assert.equal(baseAdd.statusCode, 200);
+
+    const setEnforce = await app.inject({
+      method: 'PUT',
+      url: '/console/api/apps/demo',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { integrity_mode: 'enforce' },
+    });
+    assert.equal(setEnforce.statusCode, 200);
+
+    // 2. 用未登记的 blockedHash 连续触发 2 次 integrity_fail
+    for (let i = 0; i < 2; i += 1) {
+      const failRes = await v2Call('/api/v1/trial', 'demo', demoPub, {
+        hwid: `HWID-INT-SYNC-${i}`,
+        version: '1.0.0',
+        binary_hash: blockedHash,
+      });
+      assert.equal(failRes.code, E.INTEGRITY_FAILED);
+    }
+
+    // 3. 加白前：risk-events 中这 2 条事件应为 hash_whitelisted=false
+    const beforeRisks = await app.inject({
+      method: 'GET',
+      url: '/console/api/risk-events?app_id=demo&pageSize=30',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    const beforeMatches = beforeRisks
+      .json()
+      .data.items.filter((it: any) => it.action === 'integrity_fail' && String(it.detail).includes(blockedHash));
+    assert.equal(beforeMatches.length, 2);
+    assert.ok(beforeMatches.every((it: any) => it.hash_whitelisted === false));
+
+    // 4. 一键加入白名单 -> 应返回 resolved_events=2 并同步更新那 2 条历史事件
+    const addRes = await app.inject({
+      method: 'POST',
+      url: '/console/api/apps/demo/hashes',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { sha256: blockedHash, version: '1.0.1', note: 'from event' },
+    });
+    assert.equal(addRes.statusCode, 200);
+    const added = addRes.json().data;
+    assert.equal(added.resolved_events, 2);
+
+    const afterRisks = await app.inject({
+      method: 'GET',
+      url: '/console/api/risk-events?app_id=demo&pageSize=30',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    const afterMatches = afterRisks
+      .json()
+      .data.items.filter((it: any) => it.action === 'integrity_fail' && String(it.detail).includes(blockedHash));
+    assert.equal(afterMatches.length, 2);
+    for (const it of afterMatches) {
+      assert.equal(it.hash_whitelisted, true);
+      const parsed = JSON.parse(it.detail);
+      assert.equal(parsed.whitelisted, true);
+      assert.ok(parsed.whitelisted_at > 0);
+      assert.equal(parsed.whitelisted_by, 'super');
+    }
+
+    // 5. 从白名单移除该指纹 -> 历史事件自动回退为未加白状态
+    const delRes = await app.inject({
+      method: 'DELETE',
+      url: `/console/api/hashes/${added.id}`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(delRes.statusCode, 200);
+
+    const revertedRisks = await app.inject({
+      method: 'GET',
+      url: '/console/api/risk-events?app_id=demo&pageSize=30',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    const revertedMatches = revertedRisks
+      .json()
+      .data.items.filter((it: any) => it.action === 'integrity_fail' && String(it.detail).includes(blockedHash));
+    assert.equal(revertedMatches.length, 2);
+    for (const it of revertedMatches) {
+      assert.equal(it.hash_whitelisted, false);
+      const parsed = JSON.parse(it.detail);
+      assert.equal(parsed.whitelisted, undefined);
+    }
+
+    // 还原 integrity_mode
+    await app.inject({
+      method: 'PUT',
+      url: '/console/api/apps/demo',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { integrity_mode: 'off' },
+    });
+  });
 });

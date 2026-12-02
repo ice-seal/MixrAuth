@@ -15,6 +15,7 @@ import { addLog, getActiveAgentNotices, getApp, invalidateWhitelistCache } from 
 import { hashPasswordAsync } from '../../crypto/index.js';
 import { ApiError, E } from '../../errors.js';
 import { getDirectChildrenCount, getSubtreeIds } from '../agents/service.js';
+import { enrichIntegrityLogs } from '../apps/service.js';
 import { requireConsole } from '../auth/index.js';
 import { kickByHwid, kickByIp, onlineBreakdown } from '../cards/sessions.js';
 import { csvCell, idParam, nullableTs, ok, opOf, paging, parseOr400 } from '../shared.js';
@@ -225,9 +226,11 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       };
     });
 
-    const recentLogs = appId
-      ? all<LogRow>('SELECT * FROM logs WHERE app_id = ? OR app_id IS NULL ORDER BY id DESC LIMIT 12', appId)
-      : all<LogRow>('SELECT * FROM logs ORDER BY id DESC LIMIT 12');
+    const recentLogs = enrichIntegrityLogs(
+      appId
+        ? all<LogRow>('SELECT * FROM logs WHERE app_id = ? OR app_id IS NULL ORDER BY id DESC LIMIT 12', appId)
+        : all<LogRow>('SELECT * FROM logs ORDER BY id DESC LIMIT 12'),
+    );
 
     return ok(reply, {
       kind: 'admin',
@@ -268,11 +271,13 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     }
     const sqlWhere = where.join(' AND ');
     const total = count(`SELECT COUNT(*) AS c FROM logs WHERE ${sqlWhere}`, ...params);
-    const items = all<LogRow>(
-      `SELECT * FROM logs WHERE ${sqlWhere} ORDER BY id DESC LIMIT ? OFFSET ?`,
-      ...params,
-      p.pageSize,
-      p.offset,
+    const items = enrichIntegrityLogs(
+      all<LogRow>(
+        `SELECT * FROM logs WHERE ${sqlWhere} ORDER BY id DESC LIMIT ? OFFSET ?`,
+        ...params,
+        p.pageSize,
+        p.offset,
+      ),
     );
 
     const todayStart = new Date();
@@ -495,11 +500,13 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     const p = paging(q);
     const { sqlWhere, params } = buildLogFilter(q);
     const total = count(`SELECT COUNT(*) AS c FROM logs WHERE ${sqlWhere}`, ...params);
-    const items = all<LogRow>(
-      `SELECT * FROM logs WHERE ${sqlWhere} ORDER BY id DESC LIMIT ? OFFSET ?`,
-      ...params,
-      p.pageSize,
-      p.offset,
+    const items = enrichIntegrityLogs(
+      all<LogRow>(
+        `SELECT * FROM logs WHERE ${sqlWhere} ORDER BY id DESC LIMIT ? OFFSET ?`,
+        ...params,
+        p.pageSize,
+        p.offset,
+      ),
     );
     return ok(reply, { total, items });
   });

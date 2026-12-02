@@ -5,7 +5,7 @@ import type { EChartsCoreOption } from 'echarts/core';
 import { Radio, Activity, KeyRound, ShieldCheck, Plus, RefreshCw, ArrowRight, Code2 } from 'lucide-vue-next';
 import { consoleApi } from '@/service';
 import { buildCppSnippet, fmtDuration, fmtTime } from '@/lib/format';
-import { auditActionLabel, auditActionTagType, auditTargetSummary } from '@/lib/audit';
+import { auditActionLabel, auditActionTagType, auditTargetSummary, isIntegrityWhitelisted } from '@/lib/audit';
 import { useAppStore, useAuthStore } from '@/store';
 import { notify } from '@/ui/toast';
 import EChartBox from '@/components/EChartBox.vue';
@@ -19,6 +19,7 @@ interface AuditRow {
   card_key: string | null;
   ip: string | null;
   detail?: unknown;
+  hash_whitelisted?: boolean;
   operator_name: string;
   created_at: number;
 }
@@ -93,6 +94,14 @@ async function load() {
     notify.error(e.message || '加载运行概览失败');
   } finally {
     loading.value = false;
+  }
+}
+
+async function onHashAdded() {
+  await load();
+  if (detailRow.value && data.value?.recent_logs) {
+    const updated = data.value.recent_logs.find((r) => r.id === detailRow.value?.id);
+    if (updated) detailRow.value = updated;
   }
 }
 
@@ -254,12 +263,14 @@ const logColumns: DataTableColumns<AuditRow> = [
     title: '操作事件',
     key: 'action',
     width: 108,
-    render: (row) =>
-      h(
+    render: (row) => {
+      const resolved = isIntegrityWhitelisted(row);
+      return h(
         NTag,
-        { size: 'small', bordered: false, type: auditActionTagType(row.action), title: row.action },
-        () => auditActionLabel(row.action),
-      ),
+        { size: 'small', bordered: false, type: resolved ? 'success' : auditActionTagType(row.action), title: row.action },
+        () => (resolved ? '拦截·已加白' : auditActionLabel(row.action)),
+      );
+    },
   },
   {
     title: '关联对象',
@@ -619,7 +630,7 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
       </template>
     </n-modal>
 
-    <AuditDetailDrawer v-model:show="detailOpen" :row="detailRow" />
+    <AuditDetailDrawer v-model:show="detailOpen" :row="detailRow" @hash-added="onHashAdded" />
   </n-scrollbar>
 </template>
 
