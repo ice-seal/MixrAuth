@@ -204,10 +204,16 @@ static void collect_machine_hwid(char out_hwid[64]) {
   memset(raw, 0, sizeof(raw));
   auto sys_root = MIXR_WSTR(L"C:\\");
   GetVolumeInformationW(sys_root.c_str(), NULL, 0, &vol_serial, NULL, NULL, NULL, 0);
-  pos += (size_t)snprintf(raw + pos, sizeof(raw) - pos, "V=%08lX|", (unsigned long)vol_serial);
+  {
+    auto fmt_v = MIXR_STR("V=%08lX|");
+    pos += (size_t)snprintf(raw + pos, sizeof(raw) - pos, fmt_v.c_str(), (unsigned long)vol_serial);
+  }
 
   __cpuid(cpu_info, 1);
-  pos += (size_t)snprintf(raw + pos, sizeof(raw) - pos, "C=%08X%08X|", (unsigned)cpu_info[0], (unsigned)cpu_info[3]);
+  {
+    auto fmt_c = MIXR_STR("C=%08X%08X|");
+    pos += (size_t)snprintf(raw + pos, sizeof(raw) - pos, fmt_c.c_str(), (unsigned)cpu_info[0], (unsigned)cpu_info[3]);
+  }
 
   auto pRegOpen  = MIXR_LOAD_SYS_API(L"advapi32.dll", "RegOpenKeyExW", PfnRegOpenKeyExW);
   auto pRegQuery = MIXR_LOAD_SYS_API(L"advapi32.dll", "RegQueryValueExW", PfnRegQueryValueExW);
@@ -224,7 +230,10 @@ static void collect_machine_hwid(char out_hwid[64]) {
         wguid[127] = L'\0';
         char guid_u8[128];
         int  n = WideCharToMultiByte(CP_UTF8, 0, wguid, -1, guid_u8, (int)sizeof(guid_u8), NULL, NULL);
-        if (n > 0) pos += (size_t)snprintf(raw + pos, sizeof(raw) - pos, "G=%s", guid_u8);
+        if (n > 0) {
+          auto fmt_g = MIXR_STR("G=%s");
+          pos += (size_t)snprintf(raw + pos, sizeof(raw) - pos, fmt_g.c_str(), guid_u8);
+        }
         secure_zero(guid_u8, sizeof(guid_u8));
       }
       secure_zero(wguid, sizeof(wguid));
@@ -233,15 +242,17 @@ static void collect_machine_hwid(char out_hwid[64]) {
   }
 
   if (mixrauth_bytes_md5((const uint8_t*)raw, pos, md5_hex)) {
+    auto fmt_id = MIXR_STR("MC-%c%c%c%c-%c%c%c%c-%c%c%c%c-%c%c%c%c");
     snprintf(out_hwid,
              64,
-             "MC-%c%c%c%c-%c%c%c%c-%c%c%c%c-%c%c%c%c",
+             fmt_id.c_str(),
              md5_hex[0], md5_hex[1], md5_hex[2], md5_hex[3],
              md5_hex[4], md5_hex[5], md5_hex[6], md5_hex[7],
              md5_hex[8], md5_hex[9], md5_hex[10], md5_hex[11],
              md5_hex[12], md5_hex[13], md5_hex[14], md5_hex[15]);
   } else {
-    snprintf(out_hwid, 64, "MC-%08lX", (unsigned long)vol_serial);
+    auto fmt_fb = MIXR_STR("MC-%08lX");
+    snprintf(out_hwid, 64, fmt_fb.c_str(), (unsigned long)vol_serial);
   }
   secure_zero(raw, sizeof(raw));
   secure_zero(md5_hex, sizeof(md5_hex));
@@ -636,7 +647,10 @@ static void action_evaluate_expr(const char* line) {
 
   char params[160];
   char out_json[512];
-  snprintf(params, sizeof(params), "{\"a\":%.15g,\"b\":%.15g}", send_a, send_b);
+  {
+    auto fmt_ab = MIXR_STR("{\"a\":%.15g,\"b\":%.15g}");
+    snprintf(params, sizeof(params), fmt_ab.c_str(), send_a, send_b);
+  }
 
   auto fn_add = MIXR_STR("add_fn");
   int  rc     = mixrauth_call(fn_add.c_str(), params, out_json, sizeof(out_json));
@@ -699,7 +713,10 @@ static void action_sign_result(const char* arg) {
 
   char params[192];
   char out_json[1024];
-  snprintf(params, sizeof(params), "{\"symbol\":\"%s\"}", safe_sym);
+  {
+    auto fmt_sym = MIXR_STR("{\"symbol\":\"%s\"}");
+    snprintf(params, sizeof(params), fmt_sym.c_str(), safe_sym);
+  }
 
   auto fn_quote = MIXR_STR("quote");
   int  rc       = mixrauth_call(fn_quote.c_str(), params, out_json, sizeof(out_json));
