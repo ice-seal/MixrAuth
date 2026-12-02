@@ -21,9 +21,9 @@
 | `anti_hook.hpp` | 函数头 Inline Hook 检测、**全 `.text` 写时复制（CoW）批扫描**（即使改完还原仍留痕捕获）、系统 API 磁盘原件只读比对、IAT 合法性、防变速时钟、调用者 `_ReturnAddress()` 校验、线程起始地址审计与 Manual-Map 扫描 |
 | `anti_tooling.hpp` | 只读枚举 `\\.\pipe\*` 捕获 AI-MCP（CE-MCP / IDA-MCP / Frida）桥接管道、已加载注入模块审计、分析驱动与工具进程探针 |
 | `anti_ai.hpp` | 可选合规商业版权 / EULA / 标准 PE `VS_VERSION_INFO` 元数据宏（`MIXR_GUARD_PE_VERSION_INFO` / `MIXR_GUARD_AI_DRM_NOTICE` / `MIXR_GUARD_AI_SEAL`，无提示词痕迹，杀软零误报） |
-| `binary_seal.hpp` | **构建后 PE 静态完整性封签 + 去中心化多点内联分片互检**（配合 `tools/mixr_seal.cpp` 给 `.text` 8 分片 + PE EntryPoint/TLS 目录 RVA 加密封签，封死静态 patch 导出新 EXE） |
+| `binary_seal.hpp` | **构建后 PE 静态完整性封签 + 白盒密钥直解字符串 (`MIXR_SEAL_STR`) + 去中心化多点内联分片互检**（配合 `tools/mixr_seal.cpp` 给 `.text` 8 分片 + PE EntryPoint/TLS 目录 RVA 加密封签；静态/动态改 1 字节即令关键字符串无需 `Jcc` 直接解成乱码） |
 | `anti_net.hpp` | **零误报网络劫持检测**（动态调 `iphlpapi.dll!GetIpAddrTable` / `ws2_32.dll!getaddrinfo`，专打环回 IP 别名劫持与 hosts 重定向 mock server，不扫第三方端口、本地开发地址自动豁免） |
-| `obf_flow.hpp` | **抗静态反汇编结构混淆与主动蜜罐**（CFG 兼容间接加密调用 `MIXR_OBF_CALL`、无分支密钥解锁派发槽 `KeyedDispatchEntry`、MBA 控制流平坦化 `MIXR_CFF_*`、主动蜜罐诱饵 `HoneyTrapU64`） |
+| `obf_flow.hpp` | **抗静态反汇编结构混淆、入口动态解密凭据与主动蜜罐**（CFG 兼容间接加密调用 `MIXR_OBF_CALL`、无分支密钥派发槽 `KeyedDispatchEntry`、入口动态解密凭据 `EntryReceipt` 防 `return 1`、封签耦合控制流平坦化 `MIXR_CFF_SEAL_SELECT`、主动蜜罐 `HoneyTrapU64`） |
 
 ---
 

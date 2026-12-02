@@ -93,6 +93,12 @@ int main(int argc, char** argv) {
     if (!poisoned || (acc & THREAT_CODE_TAMPER) == 0u) {
       return fail("seal_tamper_engine", "GuardEngine did not poison on static .text patch");
     }
+    /* 白盒核心实测：静态篡改 .text 分片 0 仅 1 字节后，MIXR_SEAL_STR(0u, ...) 必须无需任何条件判断直接解成乱码！ */
+    constexpr uint32_t kWbExpHashTamper = hash::fnv1a_32("WHITEBOX_SEAL_SECRET_8842");
+    auto               wb_tampered      = MIXR_SEAL_STR(0u, "WHITEBOX_SEAL_SECRET_8842");
+    if (hash::fnv1a_32_rt(wb_tampered.c_str()) == kWbExpHashTamper) {
+      return fail("seal_whitebox_not_corrupted", "MIXR_SEAL_STR still decrypted plaintext despite static .text slice 0 patch");
+    }
     std::printf("GUARD_STATIC_PATCH_CAUGHT_OK\n");
     return 0;
   }
@@ -497,6 +503,39 @@ int main(int argc, char** argv) {
           seal::verify_slice_delta<0x3101u, 5u>(true) != 0ULL ||
           seal::verify_all_slices_delta<0x3102u>(true) != 0ULL) {
         return fail("seal_clean_verify", "clean sealed binary failed verify_slice_delta");
+      }
+
+      /* 白盒代码哈希直解字符串（无条件跳转）：完好封签下准确还原，且二进制中零明文 */
+      {
+        constexpr uint32_t kWbExpHash = hash::fnv1a_32("WHITEBOX_SEAL_SECRET_8842");
+        auto               wb_ok      = MIXR_SEAL_STR(0u, "WHITEBOX_SEAL_SECRET_8842");
+        if (hash::fnv1a_32_rt(wb_ok.c_str()) != kWbExpHash) {
+          return fail("seal_whitebox_str_ok", "MIXR_SEAL_STR failed to decrypt on intact sealed binary");
+        }
+        /* 若叠加非零 fault_mask，无分支自动解成乱码 */
+        auto wb_bad = MIXR_SEAL_STR_EX(0u, "WHITEBOX_SEAL_SECRET_8842", 0x1ULL);
+        if (hash::fnv1a_32_rt(wb_bad.c_str()) == kWbExpHash) {
+          return fail("seal_whitebox_str_fault", "MIXR_SEAL_STR_EX did not corrupt on non-zero fault_mask");
+        }
+      }
+
+      /* 函数入口动态解密凭据 flow::EntryReceipt：正常执行解出精确密钥；模拟入口 patch `return 1` 解不出密钥 */
+      {
+        const uint64_t exp_sec   = 0x9182736455A6B7C8ULL;
+        const uint64_t work_prf  = 0xF0E1D2C3B4A59687ULL;
+        flow::EntryReceipt rcpt;
+        rcpt.prepare(exp_sec);
+        /* 模拟入口被 patch 为 `mov eax, 1; ret`（未调用 begin_callee / fulfill） */
+        if (rcpt.consume(work_prf) == exp_sec) {
+          return fail("entry_receipt_bypass", "unfulfilled EntryReceipt unexpectedly matched secret");
+        }
+        /* 正常走完入口解算与业务履行 */
+        uint64_t em = rcpt.begin_callee<0x3190u, 0u>(true);
+        rcpt.fulfill(em, work_prf);
+        if (rcpt.consume(work_prf) != exp_sec) {
+          return fail("entry_receipt_ok", "fulfilled EntryReceipt failed to recover secret");
+        }
+        rcpt.clear();
       }
 
       /* anti_net：本地开发地址豁免（零误伤）、远端非本机公网 IP 放行、本机非环回网卡 IP 伪装远端立即触发 THREAT_NET_HIJACK */

@@ -1,14 +1,15 @@
 /**
- * mixr_seal — MixrGuard 零依赖构建后 PE 静态完整性封签工具（独立通用，支持任意 x64 Windows EXE/DLL）
+ * mixr_seal — MixrGuard 零依赖构建后 PE 静态完整性与白盒桥接封签工具（独立通用，支持任意 x64 Windows EXE/DLL）
  *
  * 用法：
  *   mixr_seal.exe <target.exe> [--key 0x7F4A7C159E3779B9]
  *
  * 原理：
- *   1. 解析目标 PE 文件（.text 节 RVA/VirtualSize/RawData，EntryPoint，ASLR 无关的 TLS 目录与回调 RVA，以及 .reloc 冲突校验）；
- *   2. 在非可执行只读节（.rdata 等）精确定位由 MIXR_GUARD_DEFINE_SEAL(...) 生成的 128 字节 SealManifest 占位槽；
- *   3. 用 Windows CSPRNG 生成 64 位随机 seal_nonce，计算 .text 8 等分切片的带密钥摘要、总摘要与 TLS RVA 摘要；
- *   4. 以 slot_mask 加密回填所有摘要并计算 Manifest MAC，最后覆写清除原始占位魔数，防止破解者搜魔数重签。
+ *   1. 解析目标 PE 文件（.text 节、EntryPoint、ASLR 无关的 TLS 目录与回调 RVA、以及 .reloc 冲突校验）；
+ *   2. 在非可执行只读节（.rdata 等）精确定位由 MIXR_GUARD_DEFINE_SEAL(...) 生成的 176 字节 SealManifest 占位槽；
+ *   3. 用 Windows CSPRNG 生成 64 位随机 seal_nonce，计算 .text 8 等分切片摘要、聚合总摘要、TLS RVA 摘要，
+ *      以及供 MIXR_SEAL_STR 白盒直解使用的 `slice_bridge_enc[0..7]`；
+ *   4. 计算 Manifest MAC 并覆写清除原始占位魔数，防止破解者搜魔数重签。
  */
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -49,8 +50,11 @@ struct alignas(16) SealManifest {
   uint64_t tls_hash_enc;
   uint64_t full_hash_enc;
   uint64_t slice_hash_enc[kSliceCount];
+  uint64_t slice_bridge_enc[kSliceCount];
 };
 #pragma pack(pop)
+
+static_assert(sizeof(SealManifest) == 176u, "Unexpected SealManifest size");
 
 constexpr uint64_t splitmix64(uint64_t x) noexcept {
   x += 0x9E3779B97F4A7C15ULL;
@@ -59,9 +63,20 @@ constexpr uint64_t splitmix64(uint64_t x) noexcept {
   return x ^ (x >> 31);
 }
 
+constexpr uint64_t compile_bridge_const(uint32_t slot, uint64_t build_key) noexcept {
+  return splitmix64(build_key ^
+                    (static_cast<uint64_t>((slot % kSliceCount) + 0x51u) * 0x94D049BB133111EBULL) ^
+                    0xC6BC279692B5C323ULL);
+}
+
 uint64_t derive_slot_mask(uint64_t nonce, uint64_t key, uint32_t slot) noexcept {
   return splitmix64(nonce ^ (key * 0x9E3779B97F4A7C15ULL) ^
                     (static_cast<uint64_t>(slot + 0x11u) * 0xBF58476D1CE4E5B9ULL));
+}
+
+uint64_t derive_live_master(uint64_t slice_hash, uint64_t tls_hash, uint64_t nonce, uint32_t slot) noexcept {
+  return splitmix64(slice_hash ^ tls_hash ^ nonce ^
+                    (static_cast<uint64_t>((slot % kSliceCount) + 1u) * 0xD6E8FEB86659FD93ULL));
 }
 
 uint64_t keyed_slice_hash(const uint8_t* data, size_t len, uint64_t nonce, uint64_t key, uint32_t slot) noexcept {
@@ -91,6 +106,7 @@ uint64_t compute_manifest_mac(const SealManifest& m, uint64_t key) noexcept {
   h             = splitmix64(h ^ m.full_hash_enc);
   for (uint32_t i = 0u; i < kSliceCount; ++i) {
     h = splitmix64(h ^ m.slice_hash_enc[i] ^ (static_cast<uint64_t>(i + 1u) * 0x9E3779B97F4A7C15ULL));
+    h = splitmix64(h ^ m.slice_bridge_enc[i] ^ (static_cast<uint64_t>(i + 0x21u) * 0xBF58476D1CE4E5B9ULL));
   }
   return splitmix64(h ^ key);
 }
@@ -293,7 +309,6 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  /* 在非可执行节中定位未封签的 SealManifest 占位槽（避免误匹配 .text） */
   size_t   manifest_off = 0u;
   uint32_t match_count  = 0u;
   uint8_t  pat[16];
@@ -319,25 +334,26 @@ int main(int argc, char** argv) {
   }
 
   const uint64_t nonce = random_u64();
-  SealManifest   m{};
+  const uint64_t tls_h = compute_pe_tls_rva_hash_file(buf, nt, secs, num_secs, nonce, build_key);
+
+  SealManifest m{};
   m.seal_nonce    = nonce;
   m.text_rva_enc  = text_rva ^ static_cast<uint32_t>(nonce & 0xFFFFFFFFULL);
   m.text_size_enc = text_size ^ static_cast<uint32_t>(nonce >> 32);
+  m.tls_hash_enc  = tls_h ^ derive_slot_mask(nonce, build_key, kSliceCount);
 
   uint64_t agg = splitmix64(nonce ^ build_key ^ 0xC41B29384756A0E1ULL);
   for (uint32_t s = 0u; s < kSliceCount; ++s) {
-    const size_t   start = (static_cast<size_t>(text_size) * s) / kSliceCount;
-    const size_t   end   = (static_cast<size_t>(text_size) * (s + 1u)) / kSliceCount;
-    const uint64_t h     = keyed_slice_hash(buf.data() + text_off + start, end - start, nonce, build_key, s);
-    m.slice_hash_enc[s]  = h ^ derive_slot_mask(nonce, build_key, s);
-    agg                  = splitmix64(agg ^ h ^ (static_cast<uint64_t>(s + 1u) * 0x9E3779B97F4A7C15ULL));
+    const size_t   start   = (static_cast<size_t>(text_size) * s) / kSliceCount;
+    const size_t   end     = (static_cast<size_t>(text_size) * (s + 1u)) / kSliceCount;
+    const uint64_t h       = keyed_slice_hash(buf.data() + text_off + start, end - start, nonce, build_key, s);
+    m.slice_hash_enc[s]    = h ^ derive_slot_mask(nonce, build_key, s);
+    const uint64_t master  = derive_live_master(h, tls_h, nonce, s);
+    m.slice_bridge_enc[s]  = master ^ compile_bridge_const(s, build_key);
+    agg                    = splitmix64(agg ^ h ^ (static_cast<uint64_t>(s + 1u) * 0x9E3779B97F4A7C15ULL));
   }
   m.full_hash_enc = agg ^ derive_slot_mask(nonce, build_key, kSliceCount + 1u);
 
-  const uint64_t tls_h = compute_pe_tls_rva_hash_file(buf, nt, secs, num_secs, nonce, build_key);
-  m.tls_hash_enc       = tls_h ^ derive_slot_mask(nonce, build_key, kSliceCount);
-
-  /* 覆写清除原始占位魔数，并写入 Manifest MAC */
   m.tag0 = nonce ^ kSealedTagMask;
   m.tag1 = compute_manifest_mac(m, build_key);
 
@@ -350,7 +366,7 @@ int main(int argc, char** argv) {
   }
   ofs.close();
 
-  std::printf("[mixr_seal] Sealed %s (.text RVA=0x%X size=%u slices=%u manifest@0x%zX)\n",
+  std::printf("[mixr_seal] Sealed %s (.text RVA=0x%X size=%u slices=%u whitebox=on manifest@0x%zX)\n",
               target_path, text_rva, text_size, kSliceCount, manifest_off);
   return 0;
 }

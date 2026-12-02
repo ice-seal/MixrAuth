@@ -22,6 +22,7 @@
 #include "guard_common.hpp"
 #include "opaque_mba.hpp"
 #include "protected_mem.hpp"
+#include "binary_seal.hpp"
 
 namespace mixr {
 namespace guard {
@@ -165,6 +166,68 @@ class HoneyTrapU64 {
   ProtectedValue<uint64_t>  shadow_expected_;
 };
 
+/* ==================== 5. 函数入口动态解密凭据（彻底击碎 patch 入口为 mov eax, 1; ret） ==================== */
+
+/**
+ * 通用函数入口/输出动态解包凭据：
+ * - 调用方调用 prepare(expected_secret) 生成带运行期随机挑战的加密载体（初始 unlocked_ 为随机垃圾）；
+ * - 被调函数必须真实执行入口解密与核心业务，并调用 fulfill(work_proof, seal_delta) 在内部原位解出 secret；
+ * - 若攻击者把被调函数入口直接 patch 为 `mov eax, 1; ret`，unlocked_ 永远不会解密，
+ *   调用方直接拿 unlocked_ 当后续密钥/状态机输入时自动崩溃或落入毒化桩（0 条 `if (ret == 1)` 门控可 NOP）。
+ */
+class EntryReceipt {
+ public:
+  MIXR_GUARD_FORCEINLINE EntryReceipt() noexcept
+      : challenge_(0ULL),
+        nonce_(0ULL),
+        enc_secret_(0ULL),
+        unlocked_(0ULL),
+        entry_mask_(0ULL) {}
+
+  MIXR_GUARD_FORCEINLINE void prepare(uint64_t expected_secret) noexcept {
+    challenge_  = runtime_random_u64();
+    nonce_      = runtime_random_u64();
+    entry_mask_ = hash::splitmix64(challenge_ ^ nonce_ ^ 0x4E8D219A5C73B601ULL);
+    enc_secret_ = expected_secret ^ entry_mask_;
+    unlocked_   = runtime_random_u64() | 1ULL; /* 未被被调函数真实解开前必为随机垃圾 */
+  }
+
+  /* 放在被调函数入口：动态计算运行期入口掩码（破坏标准函数入口模式并绑定 .text 分片差值） */
+  template <uint32_t SiteId, uint32_t SliceIdx>
+  MIXR_GUARD_FORCEINLINE uint64_t begin_callee(bool force_in_debug = false) noexcept {
+    const uint64_t sd   = seal::verify_slice_delta<SiteId, SliceIdx>(force_in_debug);
+    const uint64_t mask = hash::splitmix64(opaque_barrier(challenge_) ^ opaque_barrier(nonce_) ^ 0x4E8D219A5C73B601ULL);
+    return seal::fold_delta_branchless<SiteId>(mask, sd);
+  }
+
+  /* 被调函数核心逻辑真实完成后调用：用入口解出的 mask 与真实业务证明 work_proof 解开载体 */
+  MIXR_GUARD_FORCEINLINE void fulfill(uint64_t callee_mask, uint64_t work_proof) noexcept {
+    const uint64_t wp_mix = hash::splitmix64(work_proof ^ opaque_barrier(challenge_));
+    unlocked_             = (opaque_barrier(enc_secret_) ^ callee_mask) ^ wp_mix;
+  }
+
+  /* 调用方取回：用预期业务证明反演还原 secret（仅当被调函数真实执行且未篡改时严格等于 expected_secret） */
+  MIXR_GUARD_FORCEINLINE uint64_t consume(uint64_t expected_work_proof) const noexcept {
+    const uint64_t wp_mix = hash::splitmix64(expected_work_proof ^ opaque_barrier(challenge_));
+    return opaque_barrier(unlocked_) ^ wp_mix;
+  }
+
+  MIXR_GUARD_FORCEINLINE void clear() noexcept {
+    challenge_  = 0ULL;
+    nonce_      = 0ULL;
+    enc_secret_ = 0ULL;
+    unlocked_   = 0ULL;
+    entry_mask_ = 0ULL;
+  }
+
+ private:
+  uint64_t          challenge_;
+  uint64_t          nonce_;
+  uint64_t          enc_secret_;
+  volatile uint64_t unlocked_;
+  uint64_t          entry_mask_;
+};
+
 } /* namespace flow */
 } /* namespace guard */
 } /* namespace mixr */
@@ -203,6 +266,19 @@ class HoneyTrapU64 {
         const uint32_t _mc_st = (static_cast<uint32_t>((ok_state)) & ~_mc_m) |                                         \
                                 (static_cast<uint32_t>((bad_state)) & _mc_m);                                          \
         _mixr_cff_enc         = ::mixr::guard::flow::detail::cff_encode<(cff_key)>(_mc_st);                            \
+      } while (0);                                                                                                     \
+      break
+
+/* 封签耦合无分支切态：同时把实时 .text 分片封签差值无分支折入状态选择，静态补丁自动导向 bad_state（0 条 Jcc） */
+#define MIXR_CFF_SEAL_SELECT(cff_key, site_id, slice_idx, cond_zero_is_ok_u64, ok_state, bad_state)                    \
+      do {                                                                                                             \
+        const uint64_t _ms_sd = ::mixr::guard::seal::verify_slice_delta<(site_id), (slice_idx)>();                     \
+        const uint64_t _ms_c  = static_cast<uint64_t>((cond_zero_is_ok_u64)) | _ms_sd;                                 \
+        const uint64_t _ms_nz = (_ms_c | (0ULL - _ms_c)) >> 63;                                                        \
+        const uint32_t _ms_m  = 0u - static_cast<uint32_t>(_ms_nz);                                                    \
+        const uint32_t _ms_st = (static_cast<uint32_t>((ok_state)) & ~_ms_m) |                                         \
+                                (static_cast<uint32_t>((bad_state)) & _ms_m);                                          \
+        _mixr_cff_enc         = ::mixr::guard::flow::detail::cff_encode<(cff_key)>(_ms_st);                            \
       } while (0);                                                                                                     \
       break
 

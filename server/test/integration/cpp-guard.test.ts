@@ -60,6 +60,7 @@ describe('MixrGuard 独立防破解模块测试', { skip: !vcvars }, () => {
     const exeBytes = fs.readFileSync(exePath);
     const forbiddenAscii = [
       'MXSEAL01',
+      'WHITEBOX_SEAL_SECRET_8842',
       'SECRET_MIXR_URL_998172',
       'SUPER_SECRET_PUBKEY_XYZ',
       'DEMO-SECRET-TOKEN-4421',
@@ -130,15 +131,16 @@ describe('MixrGuard 独立防破解模块测试', { skip: !vcvars }, () => {
       }
     }
     assert.ok(textRaw > 0 && textLen > 0x1000, '未能解析 .text 节范围');
+    const slice0End = textRaw + Math.floor(textLen / 8);
     let flipped = false;
-    for (let p = textRaw + 0x400; p + 4 < textRaw + textLen; p++) {
+    for (let p = textRaw + 0x100; p + 4 < slice0End; p++) {
       if (patchedBuf[p] === 0xcc && patchedBuf[p + 1] === 0xcc && patchedBuf[p + 2] === 0xcc && patchedBuf[p + 3] === 0xcc) {
         patchedBuf[p + 1] = 0x90;
         flipped = true;
         break;
       }
     }
-    assert.ok(flipped, '未在 .text 中找到用于模拟 1 字节静态补丁的对齐填充字节');
+    assert.ok(flipped, '未在 .text 分片 0 中找到用于模拟 1 字节静态补丁的对齐填充字节');
     fs.writeFileSync(patchedPath, patchedBuf);
     const outPatched = (await execFileAsync(patchedPath, ['--expect-seal-tamper'], { encoding: 'utf8' })).stdout;
     assert.match(outPatched, /GUARD_STATIC_PATCH_CAUGHT_OK/);

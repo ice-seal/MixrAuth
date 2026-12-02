@@ -1995,14 +1995,20 @@ static __forceinline uint64_t compute_sig_tag(const char* nonce, const uint8_t p
   return sdk_obf::splitmix(h2 ^ seed);
 }
 
-/** 校验服务端响应头 X-Sig（内置纯 C SHA-256 + ECDSA P-256），成功返回运行期动态签名标签并派生 32 字节签名证明 */
+/**
+ * 校验服务端响应头 X-Sig（内置纯 C SHA-256 + ECDSA P-256）+ 响应体原位动态解密耦合：
+ * - 调用方在传入前已用随机流种子 body_seed 对 raw_body 原位加掩码；
+ * - 本函数在流式计算 SHA-256 并通过纯 C ECDSA P-256 验签后，才原位解开 raw_body 恢复合法 JSON 并派生 32 字节证明；
+ * - 若攻击者将本函数入口 patch 为 `mov rax, 1; ret` 或跳过调用，raw_body 仍为密文乱码，下游 JSON 解析必然失效。
+ */
 static uint64_t verify_signature(
     const char* pub_b64,
     const char* app_id,
     const char* endpoint,
     const char* nonce,
-    const char* raw_body,
+    char*       raw_body,
     size_t      raw_body_len,
+    uint64_t    body_seed,
     const char* sig_b64,
     uint8_t     out_proof[32]) {
   static const uint8_t kBar = '|';
@@ -2033,12 +2039,31 @@ static uint64_t verify_signature(
   sha256_update(&sha, (const uint8_t*)nonce, strlen(nonce));
   sha256_update(&sha, &kBar, 1u);
   if (raw_body && raw_body_len > 0) {
-    sha256_update(&sha, (const uint8_t*)raw_body, raw_body_len);
+    uint8_t chunk[256];
+    size_t  off = 0u;
+    while (off < raw_body_len) {
+      size_t n = raw_body_len - off;
+      if (n > sizeof(chunk)) n = sizeof(chunk);
+      for (size_t j = 0u; j < n; ++j) {
+        uint8_t ks = (uint8_t)(sdk_obf::splitmix(body_seed + (uint64_t)(off + j)) & 0xFFu);
+        chunk[j]   = (uint8_t)raw_body[off + j] ^ ks;
+      }
+      sha256_update(&sha, chunk, n);
+      off += n;
+    }
+    SecureZeroMemory(chunk, sizeof(chunk));
   }
   sha256_final(&sha, digest);
 
   ok = p256_ecdsa_verify(pub, digest, sig);
   if (ok) {
+    /* 仅在真实通过 ECDSA P-256 椭圆曲线验签后，原位解开 raw_body 供上游解析 */
+    if (raw_body && raw_body_len > 0) {
+      for (size_t i = 0u; i < raw_body_len; ++i) {
+        uint8_t ks  = (uint8_t)(sdk_obf::splitmix(body_seed + (uint64_t)i) & 0xFFu);
+        raw_body[i] = (char)((uint8_t)raw_body[i] ^ ks);
+      }
+    }
     Sha256Ctx ps;
     sha256_init(&ps);
     sha256_update(&ps, digest, 32);
@@ -3577,22 +3602,34 @@ static int post_signed_with_cfg_ex(
     }
   }
 
-  /* 在解析任何 JSON 之前强制校验服务端响应签名，并与响应体原位无分支数据耦合（防 NOP 跳转绕过验签） */
-  sig_res = verify_signature(
-      rcfg->sign_pub,
-      rcfg->app_id,
-      endpoint,
-      nonce,
-      resp_body.data ? resp_body.data : "",
-      resp_body.len,
-      x_sig,
-      sig_proof);
+  /* 先对响应体原位加运行期流掩码，再交由 verify_signature 验签通过后原位解开（防入口 patch return 1 与 NOP 绕过） */
   {
+    uint64_t body_seed = sdk_obf::splitmix(
+                             (uint64_t)(unsigned char)nonce[0] ^ sdk_mono_ms() ^ (uint64_t)(uintptr_t)&sig_res ^
+                             0x9E3779B97F4A7C15ULL) |
+                         1ULL;
+    if (resp_body.data && resp_body.len > 0u) {
+      for (size_t pi = 0u; pi < resp_body.len; ++pi) {
+        uint8_t ks         = (uint8_t)(sdk_obf::splitmix(body_seed + (uint64_t)pi) & 0xFFu);
+        resp_body.data[pi] = (char)((uint8_t)resp_body.data[pi] ^ ks);
+      }
+    }
+    sig_res = verify_signature(
+        rcfg->sign_pub,
+        rcfg->app_id,
+        endpoint,
+        nonce,
+        resp_body.data,
+        resp_body.len,
+        body_seed,
+        x_sig,
+        sig_proof);
     uint64_t tag_diff  = sig_res ^ compute_sig_tag(nonce, sig_proof);
     uint64_t zero_flag = (sig_res == 0ULL || !proof_is_nonzero(sig_proof)) ? 1ULL : 0ULL;
     uint64_t bad_sig   = tag_diff | zero_flag;
     if (resp_body.data && resp_body.len > 0u) {
-      uint8_t poison_b = (bad_sig != 0ULL) ? (uint8_t)((sdk_obf::splitmix(bad_sig) & 0x7Fu) | 0x81u) : 0u;
+      uint64_t nz_m     = 0ULL - ((bad_sig | (0ULL - bad_sig)) >> 63);
+      uint8_t  poison_b = (uint8_t)(((sdk_obf::splitmix(bad_sig) & 0x7Fu) | 0x81u) & (uint8_t)nz_m);
       for (size_t pi = 0u; pi < resp_body.len; ++pi) {
         resp_body.data[pi] = (char)((uint8_t)resp_body.data[pi] ^ poison_b);
       }
