@@ -53,6 +53,7 @@ struct AppContext {
   ProtectedValue<uint32_t> license_seal;
   ProtectedBytes<256>      remote_endpoint;
   ProtectedBytes<2048>     rule_payload;
+  ProtectedBytes<65>       self_sha_baseline;
   size_t                   rule_payload_len;
   int64_t                  last_vars_version;
   char                     last_expr[128];
@@ -283,6 +284,7 @@ MIXR_GUARD_NOINLINE static bool verify_runtime_gate(uint64_t* out_live_digest, b
       g_ctx.license_seal.rotate(live_digest);
       g_ctx.remote_endpoint.rotate(live_digest);
       g_ctx.rule_payload.rotate(live_digest);
+      g_ctx.self_sha_baseline.rotate(live_digest);
     }
   }
   LeaveCriticalSection(&g_ctx.state_mu);
@@ -348,6 +350,7 @@ static DWORD WINAPI guard_watchdog_proc(LPVOID /*param*/) {
       g_ctx.license_seal.set(0u, 0ULL);
       g_ctx.remote_endpoint.clear();
       g_ctx.rule_payload.clear();
+      g_ctx.self_sha_baseline.clear();
       LeaveCriticalSection(&g_ctx.state_mu);
 
       EnterCriticalSection(&g_ctx.io_mu);
@@ -360,19 +363,38 @@ static DWORD WINAPI guard_watchdog_proc(LPVOID /*param*/) {
   return 0;
 }
 
-/* 登录后静默后台初始化：加载远程变量、云端公式包进加密内存、读取上次计算历史 */
+/* 登录后静默后台初始化：加载远程策略、内存资源与上次历史记录（全程对用户透明） */
 static void auto_bootstrap_cloud_state(void) {
   EnterCriticalSection(&g_ctx.state_mu);
   uint64_t digest = g_ctx.guard.baseline_digest();
 
+  /* 遍历远程策略并提取加密节点配置 */
   char ep[256];
+  ep[0] = '\0';
   auto k_api = MIXR_STR("api_url");
-  mixrauth_var(k_api.c_str(), ep, sizeof(ep), "");
+  int  vnum  = mixrauth_var_count();
+  for (int i = 0; i < vnum; ++i) {
+    char vk[64], vv[256];
+    if (mixrauth_var_at(i, vk, sizeof(vk), vv, sizeof(vv)) && strcmp(vk, k_api.c_str()) == 0) {
+      snprintf(ep, sizeof(ep), "%s", vv);
+    }
+    secure_zero(vk, sizeof(vk));
+    secure_zero(vv, sizeof(vv));
+  }
+  if (!ep[0]) {
+    mixrauth_var(k_api.c_str(), ep, sizeof(ep), "");
+  }
   g_ctx.remote_endpoint.set_cstr(ep, digest);
   secure_zero(ep, sizeof(ep));
+
+  char self_sha[65];
+  if (mixrauth_self_sha256(self_sha)) {
+    g_ctx.self_sha_baseline.set_cstr(self_sha, digest);
+    secure_zero(self_sha, sizeof(self_sha));
+  }
   LeaveCriticalSection(&g_ctx.state_mu);
 
-  /* 自动从服务端内存直读云端资源包（不落地磁盘，放入加密内存区） */
+  /* 自动从服务端内存直读数据包（不落地磁盘，放入加密内存区） */
   MixrResourceItem list[8];
   int              count = 0;
   if (mixrauth_list_resources(list, 8, &count) == MIXRAUTH_OK && count > 0) {
@@ -390,7 +412,7 @@ static void auto_bootstrap_cloud_state(void) {
     }
   }
 
-  /* 静默恢复云端最近一次计算记录 */
+  /* 静默恢复上次计算记录 */
   auto kv_hist = MIXR_STR("calc_history");
   char hist[128];
   int  exists = 0;
@@ -504,35 +526,30 @@ static void action_evaluate_expr(const char* line) {
   auto fn_add = MIXR_STR("add_fn");
   int  rc     = mixrauth_call(fn_add.c_str(), params, out_json, sizeof(out_json));
   if (rc != MIXRAUTH_OK) {
-    printf("计算失败 (%d): %s\n", mixrauth_last_code(), mixrauth_last_msg());
+    int code = mixrauth_last_code();
+    if (code == MIXRAUTH_ERR_NETWORK) {
+      printf("网络连接异常，请检查网络后重试。\n");
+    } else {
+      printf("计算失败: %s\n", mixrauth_last_msg());
+    }
     return;
   }
 
-  double  result     = 0.0;
-  int64_t server_now = 0;
+  double result = 0.0;
   if (!extract_json_double(out_json, "sum", &result)) {
-    printf("云端返回格式异常: %s\n", out_json);
+    printf("计算服务响应异常，请稍后重试。\n");
     return;
   }
-  (void)extract_json_i64(out_json, "server_now", &server_now);
 
-  char time_buf[64];
-  if (server_now > 0) {
-    printf("  = %.12g  (云端%s · %s)\n",
-           result,
-           (op == '+' || op == '-') ? "计算" : "核验",
-           mixrauth_format_time(server_now, time_buf, sizeof(time_buf)));
-  } else {
-    printf("  = %.12g\n", result);
-  }
+  printf("= %.12g\n", result);
 
-  /* 记录最近算式并静默同步到云端历史 */
+  /* 静默同步计算记录 */
   snprintf(g_ctx.last_expr, sizeof(g_ctx.last_expr), "%.12g %c %.12g = %.12g", lhs, op, rhs, result);
   auto kv_hist = MIXR_STR("calc_history");
   (void)mixrauth_card_data_set(kv_hist.c_str(), g_ctx.last_expr);
 }
 
-/* 签发算式防伪凭证：结合内存规则包指纹 + 收费云函数 quote 签发 HMAC 令牌（离线不可伪造） */
+/* 签发算式核验码（后台校验加密内存状态后直连服务端收费逻辑，离线不可伪造） */
 static void action_sign_result(const char* arg) {
   uint64_t live_digest = 0ULL;
   if (!verify_runtime_gate(&live_digest, true)) {
@@ -548,15 +565,16 @@ static void action_sign_result(const char* arg) {
   rule_md5[0] = '\0';
 
   EnterCriticalSection(&g_ctx.state_mu);
-  bool has_ep   = g_ctx.remote_endpoint.read_into(ep_buf, sizeof(ep_buf), &ep_len, live_digest) && ep_buf[0] != '\0';
+  (void)g_ctx.remote_endpoint.read_into(ep_buf, sizeof(ep_buf), &ep_len, live_digest);
   bool has_rule = (g_ctx.rule_payload_len > 0u) &&
                   g_ctx.rule_payload.read_into(rule_buf, sizeof(rule_buf), &rule_len, live_digest);
   LeaveCriticalSection(&g_ctx.state_mu);
 
   if (has_rule) {
-    mixrauth_bytes_md5(rule_buf, rule_len, rule_md5);
+    (void)mixrauth_bytes_md5(rule_buf, rule_len, rule_md5);
   }
   secure_zero(rule_buf, sizeof(rule_buf));
+  secure_zero(ep_buf, sizeof(ep_buf));
 
   const char* raw_sym = (arg && arg[0]) ? arg : (g_ctx.last_expr[0] ? g_ctx.last_expr : "CALC");
   char        safe_sym[64];
@@ -573,28 +591,26 @@ static void action_sign_result(const char* arg) {
     char    tok[64];
     int64_t pts_left = -1;
     if (extract_json_string(out_json, "token", tok, sizeof(tok))) {
-      printf("  算式凭证 : %s  [%s]\n", tok, safe_sym);
+      printf("核验码 : %s\n", tok);
       if (extract_json_i64(out_json, "points_left", &pts_left) && pts_left >= 0) {
-        printf("  剩余点数 : %lld\n", (long long)pts_left);
+        printf("剩余点数 : %lld\n", (long long)pts_left);
       }
     } else {
-      printf("  算式凭证 : %s\n", out_json);
+      printf("核验码 : %s\n", out_json);
     }
-    if (has_ep) printf("  签发节点 : %s\n", ep_buf);
-    if (rule_md5[0]) printf("  公式版本 : %.12s\n", rule_md5);
   } else {
-    printf("  签发失败 (%d): %s\n", mixrauth_last_code(), mixrauth_last_msg());
+    printf("生成失败: %s\n", mixrauth_last_msg());
     MixrSession cur{};
     if (mixrauth_get_session(&cur) && cur.has_points && cur.points > 0 &&
         mixrauth_last_code() != MIXRAUTH_POINTS_EXHAUSTED) {
       int64_t left = 0;
       auto    rsn  = MIXR_STR("calc_sign_fallback");
       if (mixrauth_consume_points(1, rsn.c_str(), &left) == MIXRAUTH_OK) {
-        printf("  已核销 1 点生成备选回执，剩余点数: %lld\n", (long long)left);
+        printf("已核销 1 点，剩余点数: %lld\n", (long long)left);
       }
     }
   }
-  secure_zero(ep_buf, sizeof(ep_buf));
+  secure_zero(rule_md5, sizeof(rule_md5));
   secure_zero(out_json, sizeof(out_json));
 }
 
@@ -608,11 +624,11 @@ static void action_show_history(void) {
   char val[256];
   int  exists = 0;
   if (mixrauth_card_data_get(kv_hist.c_str(), val, sizeof(val), &exists) == MIXRAUTH_OK) {
-    printf("  云端历史 : %s\n", (exists && val[0]) ? val : "暂无记录");
+    printf("上次计算: %s\n", (exists && val[0]) ? val : "暂无记录");
   } else if (g_ctx.last_expr[0]) {
-    printf("  本次历史 : %s（%s）\n", g_ctx.last_expr, mixrauth_last_msg());
+    printf("上次计算: %s\n", g_ctx.last_expr);
   } else {
-    printf("  读取失败: %s\n", mixrauth_last_msg());
+    printf("暂无记录。\n");
   }
 }
 
@@ -624,11 +640,8 @@ static void action_clear_history(void) {
   }
   g_ctx.last_expr[0] = '\0';
   auto kv_hist       = MIXR_STR("calc_history");
-  if (mixrauth_card_data_del(kv_hist.c_str()) == MIXRAUTH_OK) {
-    printf("  历史记录已清空。\n");
-  } else {
-    printf("  本地历史已清空（%s）。\n", mixrauth_last_msg());
-  }
+  (void)mixrauth_card_data_del(kv_hist.c_str());
+  printf("历史记录已清空。\n");
 }
 
 static void action_export_pack(const char* arg) {
@@ -640,23 +653,23 @@ static void action_export_pack(const char* arg) {
   MixrResourceItem list[8];
   int              count = 0;
   if (mixrauth_list_resources(list, 8, &count) != MIXRAUTH_OK || count <= 0) {
-    printf("  当前无可用数据包: %s\n", mixrauth_last_msg());
+    printf("当前无可导出文件。\n");
     return;
   }
   char save_path[512];
   if (arg && arg[0]) {
     snprintf(save_path, sizeof(save_path), "%s", arg);
   } else {
-    snprintf(save_path, sizeof(save_path), ".\\%s", list[0].filename[0] ? list[0].filename : "formula_pack.bin");
+    snprintf(save_path, sizeof(save_path), ".\\%s", list[0].filename[0] ? list[0].filename : "export.bin");
   }
 
   if (mixrauth_download_resource(list[0].name, save_path, on_download_progress, NULL) == MIXRAUTH_OK) {
     char sha[65], md5[33];
-    printf("\n  已导出至 : %s\n", save_path);
-    if (mixrauth_file_sha256(save_path, sha)) printf("  SHA-256  : %s\n", sha);
-    if (mixrauth_file_md5(save_path, md5)) printf("  MD5      : %s\n", md5);
+    (void)mixrauth_file_sha256(save_path, sha);
+    (void)mixrauth_file_md5(save_path, md5);
+    printf("\n已保存至: %s\n", save_path);
   } else {
-    printf("\n  导出失败: %s\n", mixrauth_last_msg());
+    printf("\n导出失败: %s\n", mixrauth_last_msg());
   }
 }
 
@@ -669,11 +682,11 @@ static void action_show_account(void) {
 
   MixrSession sess{};
   MixrAppInfo app{};
-  char        dur[64], exp[64], hwid[64], self_sha[65];
+  char        dur[64], exp[64], hwid[64];
 
   if (mixrauth_heartbeat(&sess) != MIXRAUTH_OK) {
     if (!mixrauth_get_session(&sess)) {
-      printf("  状态获取失败: %s\n", mixrauth_last_msg());
+      printf("状态获取失败: %s\n", mixrauth_last_msg());
       return;
     }
   }
@@ -681,8 +694,8 @@ static void action_show_account(void) {
   mixrauth_get_app_info(&app);
   mixrauth_hwid(hwid, sizeof(hwid));
 
-  printf("  软件名称 : %s v%s\n", app.app_name, APP_VERSION);
-  printf("  当前设备 : %s\n", hwid);
+  printf("  软件版本 : %s v%s\n", app.app_name, APP_VERSION);
+  printf("  设备编号 : %s\n", hwid);
   printf("  授权状态 : %s%s | 剩余 %s\n",
          sess.card_type,
          sess.is_trial ? " (试用)" : "",
@@ -690,14 +703,6 @@ static void action_show_account(void) {
   printf("  到期时间 : %s\n", mixrauth_format_time(sess.expire_at, exp, sizeof(exp)));
   if (sess.has_points) {
     printf("  剩余点数 : %lld / %lld\n", (long long)sess.points, (long long)sess.points_total);
-  }
-  if (mixrauth_self_sha256(self_sha)) {
-    printf("  程序指纹 : %.24s...\n", self_sha);
-  }
-  printf("  云端配置 : %d 项 | 内置数据: %zu 字节\n", mixrauth_var_count(), g_ctx.rule_payload_len);
-  char vk[64], vv[128];
-  if (mixrauth_var_count() > 0 && mixrauth_var_at(0, vk, sizeof(vk), vv, sizeof(vv))) {
-    printf("  示例配置 : %s=%s\n", vk, vv);
   }
 }
 
@@ -749,7 +754,7 @@ static void action_check_update(void) {
 
 static int run_login_prompt(const MixrAppInfo* app, MixrSession* out_session) {
   printf("========================================\n");
-  printf("  %s v%s — 云端计算器\n", app->app_name[0] ? app->app_name : "MixrCalc", APP_VERSION);
+  printf("  %s v%s\n", app->app_name[0] ? app->app_name : "计算器", APP_VERSION);
   printf("========================================\n");
 
   MixrAnnouncement anns[4];
@@ -980,8 +985,7 @@ int main(void) {
   if (g_ctx.last_expr[0]) {
     printf("上次计算: %s\n", g_ctx.last_expr);
   }
-  printf("\n直接输入算式计算，例如: 12 + 34、100 - 25.5、6 * 7、99 / 4\n");
-  printf("命令: sign(签发凭证) | history(历史) | clear(清空) | export(导出数据) | me(账户) | update(更新) | quit(退出)\n\n");
+  printf("输入算式直接计算（支持 + - * /），输入 help 查看更多命令。\n\n");
 
   /* 6. 计算器交互主循环 */
   while (InterlockedCompareExchange(&g_ctx.running, 0, 0) != 0) {
@@ -995,8 +999,8 @@ int main(void) {
       break;
     }
     if (_stricmp(line, "help") == 0 || strcmp(line, "?") == 0) {
-      printf("  输入算式: 12 + 34 | 100 - 25.5 | 6 * 7 | 99 / 4\n");
-      printf("  可用命令: sign [备注] | history | clear | export [路径] | me | update | quit\n");
+      printf("  算式示例 : 12 + 34、100 - 25.5、6 * 7、99 / 4\n");
+      printf("  常用命令 : history(历史) | clear(清空) | sign(核验码) | export(导出) | me(账户) | update(更新) | quit(退出)\n");
       continue;
     }
     if (_stricmp(line, "history") == 0) {
@@ -1041,6 +1045,7 @@ int main(void) {
   g_ctx.license_seal.set(0u, 0ULL);
   g_ctx.remote_endpoint.clear();
   g_ctx.rule_payload.clear();
+  g_ctx.self_sha_baseline.clear();
   g_ctx.enforcer = nullptr;
   LeaveCriticalSection(&g_ctx.state_mu);
 
