@@ -131,11 +131,18 @@ class GuardEngine {
         enforced_(0),
         watchdog_booted_(0),
         peer_enabled_(0),
+        worker_enabled_(0),
         endpoint_watched_(0),
         watchdog_spawn_ms_(0ULL),
         wd_last_ms_atomic_(0LL),
         peer_last_ms_atomic_(0LL),
         peer_max_gap_ms_(120000ULL),
+        worker_start_ms_(0LL),
+        worker_pulse_ms_(0LL),
+        worker_boot_proof_(0LL),
+        worker_expect_proof_(0LL),
+        worker_boot_grace_ms_(3000ULL),
+        worker_max_gap_ms_(15000ULL),
         ptr_mask_(0u),
         async_flags_(THREAT_NONE),
         poison_seed_(0ULL),
@@ -326,6 +333,7 @@ class GuardEngine {
 
     InterlockedExchange(&stopping_, 1);
     InterlockedExchange(&peer_enabled_, 0);
+    InterlockedExchange(&worker_enabled_, 0);
     if (stop_event_) SetEvent(stop_event_);
 
     HANDLE th = nullptr;
@@ -374,6 +382,72 @@ class GuardEngine {
 
   void disable_peer_watchdog() noexcept {
     InterlockedExchange(&peer_enabled_, 0);
+  }
+
+  /**
+   * 通用无分支工作线程防杀死/防挂起绑定（完全独立于任何 SDK，适用于任意后台定时/心跳/渲染线程）：
+   * - 启动工作线程前调用 enable_worker_liveness(...)；
+   * - 工作线程入口第一行调用 worker_boot_handshake()，循环中调用 worker_pulse()；
+   * - 若攻击者把工作线程入口 patch 为 `ret` 使其永不启动或挂起该线程，
+   *   所有去中心化内联门控、SealedVar 与白盒派发将无分支静默失真（0 条 Jcc 可 NOP）。
+   */
+  void enable_worker_liveness(uint64_t max_pulse_gap_ms = 15000ULL, uint64_t boot_grace_ms = 3000ULL) noexcept {
+    const uint64_t now_m   = kuser::interrupt_time_ms();
+    const uint64_t exp_prf = runtime_random_u64() | 1ULL;
+    worker_max_gap_ms_     = (max_pulse_gap_ms >= 2000ULL) ? max_pulse_gap_ms : 2000ULL;
+    worker_boot_grace_ms_  = (boot_grace_ms >= 500ULL) ? boot_grace_ms : 500ULL;
+    InterlockedExchange64(&worker_expect_proof_, static_cast<LONG64>(exp_prf));
+    InterlockedExchange64(&worker_boot_proof_, 0LL);
+    InterlockedExchange64(&worker_start_ms_, static_cast<LONG64>(now_m));
+    InterlockedExchange64(&worker_pulse_ms_, static_cast<LONG64>(now_m));
+    InterlockedExchange(&worker_enabled_, 1);
+  }
+
+  void disable_worker_liveness() noexcept {
+    InterlockedExchange(&worker_enabled_, 0);
+    InterlockedExchange64(&worker_boot_proof_, 0LL);
+    InterlockedExchange64(&worker_expect_proof_, 0LL);
+  }
+
+  /* 放在受保护工作线程入口：写入加密启动证明、刷新首跳并隐藏当前线程防调试 */
+  void worker_boot_handshake(bool hide_thread = true) noexcept {
+    const LONG64 exp_prf = InterlockedCompareExchange64(&worker_expect_proof_, 0LL, 0LL);
+    if (exp_prf != 0LL) {
+      InterlockedExchange64(&worker_boot_proof_, exp_prf);
+      InterlockedExchange64(&worker_pulse_ms_, static_cast<LONG64>(kuser::interrupt_time_ms()));
+    }
+    if (hide_thread) {
+      hide_current_thread();
+    }
+  }
+
+  /* 放在受保护工作线程主循环中周期打卡（无锁原子更新） */
+  void worker_pulse() noexcept {
+    InterlockedExchange64(&worker_pulse_ms_, static_cast<LONG64>(kuser::interrupt_time_ms()));
+  }
+
+  /* 纯无分支计算工作线程活性故障掩码（0ULL=健康，~0ULL=工作线程入口被杀或挂起） */
+  MIXR_GUARD_FORCEINLINE uint64_t worker_fault_mask_branchless() const noexcept {
+    const uint64_t en = static_cast<uint64_t>(
+        static_cast<uint32_t>(InterlockedCompareExchange(const_cast<volatile LONG*>(&worker_enabled_), 0, 0)));
+    const uint64_t en_mask  = 0ULL - ((en | (0ULL - en)) >> 63);
+    const uint64_t now_m    = kuser::interrupt_time_ms();
+    const uint64_t start_m  = static_cast<uint64_t>(InterlockedCompareExchange64(const_cast<volatile LONG64*>(&worker_start_ms_), 0LL, 0LL));
+    const uint64_t pulse_m  = static_cast<uint64_t>(InterlockedCompareExchange64(const_cast<volatile LONG64*>(&worker_pulse_ms_), 0LL, 0LL));
+    const uint64_t boot_p   = static_cast<uint64_t>(InterlockedCompareExchange64(const_cast<volatile LONG64*>(&worker_boot_proof_), 0LL, 0LL));
+    const uint64_t exp_p    = static_cast<uint64_t>(InterlockedCompareExchange64(const_cast<volatile LONG64*>(&worker_expect_proof_), 0LL, 0LL));
+
+    const uint64_t dt_start  = now_m - start_m;
+    const uint64_t past_boot = ((worker_boot_grace_ms_ - dt_start) >> 63) & (1ULL - (dt_start >> 63)) &
+                               ((start_m | (0ULL - start_m)) >> 63);
+    const uint64_t prf_diff  = boot_p ^ exp_p;
+    const uint64_t bad_prf   = ((prf_diff | (0ULL - prf_diff)) >> 63) | (1ULL - ((boot_p | (0ULL - boot_p)) >> 63));
+    const uint64_t f_boot    = past_boot & bad_prf;
+
+    const uint64_t dt_pulse  = now_m - pulse_m;
+    const uint64_t f_pulse   = ((worker_max_gap_ms_ - dt_pulse) >> 63) & (1ULL - (dt_pulse >> 63)) &
+                               ((pulse_m | (0ULL - pulse_m)) >> 63);
+    return (0ULL - ((f_boot | f_pulse) & 1ULL)) & en_mask;
   }
 
   /**
@@ -583,7 +657,9 @@ class GuardEngine {
     }
 
     /* 4. 100% 纯无分支差值密钥折叠（0 条 Jcc 条件跳转可被 NOP） */
+    const uint64_t wk_fault  = worker_fault_mask_branchless();
     const uint64_t fault_acc = seal_delta |
+                               wk_fault |
                                static_cast<uint64_t>(hard_or_masked) |
                                static_cast<uint64_t>(static_cast<uint32_t>(async_flags_) & cfg_.enforce_mask) |
                                poison_seed();
@@ -823,6 +899,11 @@ class GuardEngine {
       }
     }
 
+    /* 4. 通用工作线程防杀死/挂起活性核验 */
+    if (worker_fault_mask_branchless() != 0ULL) {
+      flags |= THREAT_THREAD_UNHIDDEN;
+    }
+
     return flags;
   }
 
@@ -891,11 +972,18 @@ class GuardEngine {
   volatile LONG            enforced_;
   volatile LONG            watchdog_booted_;
   volatile LONG            peer_enabled_;
+  volatile LONG            worker_enabled_;
   volatile LONG            endpoint_watched_;
   uint64_t                 watchdog_spawn_ms_;
   volatile LONG64          wd_last_ms_atomic_;
   volatile LONG64          peer_last_ms_atomic_;
   uint64_t                 peer_max_gap_ms_;
+  volatile LONG64          worker_start_ms_;
+  volatile LONG64          worker_pulse_ms_;
+  volatile LONG64          worker_boot_proof_;
+  volatile LONG64          worker_expect_proof_;
+  uint64_t                 worker_boot_grace_ms_;
+  uint64_t                 worker_max_gap_ms_;
   uintptr_t                ptr_mask_;
   volatile uint32_t        async_flags_;
   volatile LONG64          poison_seed_;

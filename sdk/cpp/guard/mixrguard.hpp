@@ -307,7 +307,8 @@ class InterlockedGuard {
 } /* namespace guard */
 } /* namespace mixr */
 
-/* 开箱即用通用运行时门面（GuardEngine + MIXR_GUARD_INSTALL_TLS / MIXR_GUARD_GATE / MIXR_GUARD_WATCH_SYS_API） */
+/* 开箱即用通用运行时门面（GuardEngine）与零样板一键接入层（MIXR_GUARD_BOOTSTRAP / START / RUN_PROTECTED / SealedVar） */
 #include "guard_engine.hpp"
+#include "guard_easy.hpp"
 
 #endif /* MIXR_GUARD_HPP */

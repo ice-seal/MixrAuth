@@ -58,7 +58,6 @@ struct AppContext {
   volatile LONG                          session_lost;
   volatile LONG                          hb_hidden;
   volatile LONG                          threat_reported;
-  GuardEngine                            engine;
   ProtectedValue<uint32_t>               license_seal;
   ProtectedValue<uint64_t>               session_dispatch_key;
   ProtectedBytes<256>                    remote_endpoint;
@@ -72,27 +71,15 @@ struct AppContext {
 
 static AppContext g_ctx{};
 
-/* 主动蜜罐诱饵（在 .data 中呈现逼真的明文缓存变量，memscan.py / CE / 补丁修改即刻触发静默毒化） */
-static flow::HoneyTrapU64 g_license_cache_state(0ULL);
-static flow::HoneyTrapU64 g_expire_cache_epoch(0ULL);
-
-/* 1 行注册启动前 TLS 反调试探针与防 PE 头清零证明（由 GuardEngine 自动核验） */
-MIXR_GUARD_INSTALL_TLS()
-/* 1 行注册构建后 PE 静态完整性与白盒桥接封签槽（Release 强制校验 mixr_seal.exe 封签，Debug 自动放行方便 F5） */
-#ifdef _DEBUG
-MIXR_GUARD_DEFINE_SEAL(false)
-#else
-MIXR_GUARD_DEFINE_SEAL(true)
-#endif
-/* 1 行嵌入合规闭源商业版权 / EULA 与 17 U.S.C. 1201 技术保护元数据（纯自然版权声明，零杀软误报） */
-MIXR_GUARD_AI_DRM_NOTICE("CloudCalc Technologies Inc.", "CloudCalc Pro", "legal@cloudcalc-soft.com")
+/* 1 行全局接入：自动安装 TLS 启动前反调试 + Release 白盒静态封签槽 + 合规商业版权元数据 + 默认内置蜜罐 */
+MIXR_GUARD_BOOTSTRAP("CloudCalc Technologies Inc.", "CloudCalc Pro", "legal@cloudcalc-soft.com")
 
 /* ==================== 去中心化多态无分支内联门控原语（织入业务逻辑内部，0 独立检查块） ==================== */
 
 #define APP_WEAVE_SITE_KEY(site_id, slice_idx, out_digest_var, out_fault_mask_var)                                     \
   do {                                                                                                                 \
     uint64_t    _ag_digest = 0ULL;                                                                                     \
-    const bool  _ag_gate   = MIXR_GUARD_INLINE_GATE(g_ctx.engine, (site_id), (slice_idx), &_ag_digest);                \
+    const bool  _ag_gate   = MIXR_GUARD_INLINE_GATE(default_engine(), (site_id), (slice_idx), &_ag_digest);            \
     MixrSession _ag_sess{};                                                                                            \
     const bool  _ag_has_s  = (mixrauth_get_session(&_ag_sess) != 0) && (strlen(_ag_sess.token) >= 16u);                \
     SecureZeroMemory(&_ag_sess, sizeof(_ag_sess));                                                                     \
@@ -105,16 +92,16 @@ MIXR_GUARD_AI_DRM_NOTICE("CloudCalc Technologies Inc.", "CloudCalc Pro", "legal@
                              static_cast<uint64_t>(!_ag_has_s) |                                                       \
                              static_cast<uint64_t>(!_ag_seal_ok) |                                                     \
                              static_cast<uint64_t>(_ag_seal ^ kSealValidMagic) |                                       \
-                             g_ctx.engine.poison_seed();                                                               \
+                             default_engine().poison_seed();                                                           \
     (out_digest_var)     = _ag_digest;                                                                                 \
     (out_fault_mask_var) = 0ULL - ((_ag_bad | (0ULL - _ag_bad)) >> 63);                                                \
   } while (0)
 
 /* 静默毒化命令桩：当上游门控被篡改 / 跳过登录 / 静态补丁 / 环回劫持时，无分支无缝落入此桩 */
 MIXR_GUARD_NOINLINE static void action_silent_poison_cmd(const char* /*arg*/) {
-  (void)g_license_cache_state.peek_decoy();
+  (void)easy::honey_bank().license_decoy.peek_decoy();
   printf("服务暂时不可用，请稍后重试。\n");
-  if (g_ctx.engine.is_enforced()) {
+  if (default_engine().is_enforced()) {
     InterlockedExchange(&g_ctx.session_lost, 1);
     InterlockedExchange(&g_ctx.running, 0);
   }
@@ -358,11 +345,11 @@ static void on_guard_enforce(uint32_t /*flags*/, void* /*userdata*/) {
 /* 登录后静默后台初始化：白盒直解远程配置键名，加载内存资源与上次历史记录 */
 static void auto_bootstrap_cloud_state(void) {
   EnterCriticalSection(&g_ctx.state_mu);
-  uint64_t digest = g_ctx.engine.baseline_digest();
+  uint64_t digest = default_engine().baseline_digest();
 
   char ep[256];
   ep[0] = '\0';
-  auto k_api = MIXR_SEAL_STR_EX(5u, "api_url", g_ctx.engine.poison_seed());
+  auto k_api = MIXR_SEAL_STR_EX(5u, "api_url", default_engine().poison_seed());
   int  vnum  = mixrauth_var_count();
   for (int i = 0; i < vnum; ++i) {
     char vk[64], vv[256];
@@ -393,7 +380,7 @@ static void auto_bootstrap_cloud_state(void) {
     if (mixrauth_download_resource_mem(list[0].name, &raw, &len, NULL, NULL) == MIXRAUTH_OK) {
       EnterCriticalSection(&g_ctx.state_mu);
       if (len <= g_ctx.rule_payload.capacity()) {
-        g_ctx.rule_payload.set(raw, len, g_ctx.engine.baseline_digest());
+        g_ctx.rule_payload.set(raw, len, default_engine().baseline_digest());
         g_ctx.rule_payload_len = len;
       }
       LeaveCriticalSection(&g_ctx.state_mu);
@@ -402,7 +389,7 @@ static void auto_bootstrap_cloud_state(void) {
     }
   }
 
-  auto kv_hist = MIXR_SEAL_STR_EX(6u, "calc_history", g_ctx.engine.poison_seed());
+  auto kv_hist = MIXR_SEAL_STR_EX(6u, "calc_history", default_engine().poison_seed());
   char hist[128];
   int  exists = 0;
   if (mixrauth_card_data_get(kv_hist.c_str(), hist, sizeof(hist), &exists) == MIXRAUTH_OK && exists && hist[0]) {
@@ -415,21 +402,21 @@ static void auto_bootstrap_cloud_state(void) {
 static void on_heartbeat_tick(int code, const char* /*msg*/, const MixrSession* sess, void* /*userdata*/) {
   MIXR_GUARD_AI_SEAL();
   if (InterlockedCompareExchange(&g_ctx.hb_hidden, 1, 0) == 0) {
-    g_ctx.engine.hide_current_thread();
+    default_engine().hide_current_thread();
   }
   if (code == MIXRAUTH_OK && sess) {
     uint64_t hb_seal_delta = seal::verify_slice_delta<0x2007u, 7u>();
     if (hb_seal_delta != 0ULL) {
-      g_ctx.engine.record_external_threat(THREAT_CODE_TAMPER);
+      default_engine().record_external_threat(THREAT_CODE_TAMPER);
     }
-    (void)g_ctx.engine.peer_ping(calc_peer_hb_gap_ms(sess->heartbeat_interval));
+    (void)default_engine().peer_ping(calc_peer_hb_gap_ms(sess->heartbeat_interval));
     if (sess->vars_version != g_ctx.last_vars_version) {
       g_ctx.last_vars_version = sess->vars_version;
       EnterCriticalSection(&g_ctx.state_mu);
       char ep[256];
-      auto k_api = MIXR_SEAL_STR_EX(7u, "api_url", hb_seal_delta | g_ctx.engine.poison_seed());
+      auto k_api = MIXR_SEAL_STR_EX(7u, "api_url", hb_seal_delta | default_engine().poison_seed());
       mixrauth_var(k_api.c_str(), ep, sizeof(ep), "");
-      g_ctx.remote_endpoint.set_cstr(ep, g_ctx.engine.baseline_digest());
+      g_ctx.remote_endpoint.set_cstr(ep, default_engine().baseline_digest());
       secure_zero(ep, sizeof(ep));
       LeaveCriticalSection(&g_ctx.state_mu);
     }
@@ -439,7 +426,7 @@ static void on_heartbeat_tick(int code, const char* /*msg*/, const MixrSession* 
 static void on_session_invalid(int /*code*/, const char* msg, void* /*userdata*/) {
   InterlockedExchange(&g_ctx.session_lost, 1);
   InterlockedExchange(&g_ctx.running, 0);
-  g_ctx.engine.disable_peer_watchdog();
+  default_engine().disable_peer_watchdog();
 
   EnterCriticalSection(&g_ctx.io_mu);
   printf("\n\n授权会话已失效: %s\n", (msg && msg[0]) ? msg : "请重新启动登录");
@@ -743,7 +730,7 @@ MIXR_GUARD_NOINLINE static void action_show_account(const char* /*arg*/) {
     return;
   }
   if (mixrauth_heartbeat(&sess) == MIXRAUTH_OK) {
-    (void)g_ctx.engine.peer_ping(calc_peer_hb_gap_ms(sess.heartbeat_interval));
+    (void)default_engine().peer_ping(calc_peer_hb_gap_ms(sess.heartbeat_interval));
   } else {
     if (!mixrauth_get_session(&sess)) {
       printf("状态获取失败: %s\n", mixrauth_last_msg());
@@ -853,7 +840,7 @@ MIXR_GUARD_NOINLINE static int run_login_prompt(
         printf("[更新] 发现新版本 %s（当前 %s）\n", upd.latest_version, APP_VERSION);
       }
       printf("\n");
-      MIXR_CFF_SEAL_SELECT(kLoginCffKey, 0x3101u, 3u, g_ctx.engine.poison_seed(), LG_PROMPT, LG_EXIT);
+      MIXR_CFF_SEAL_SELECT(kLoginCffKey, 0x3101u, 3u, default_engine().poison_seed(), LG_PROMPT, LG_EXIT);
     }
 
     MIXR_CFF_CASE(LG_PROMPT) {
@@ -980,7 +967,7 @@ MIXR_GUARD_NOINLINE static int run_login_prompt(
 template <uint32_t DispatchSiteId, uint32_t SliceIdx>
 MIXR_GUARD_FORCEINLINE void dispatch_command_keyed(CmdSlot slot, const char* arg) noexcept {
   uint64_t live_digest = 0ULL;
-  (void)MIXR_GUARD_INLINE_GATE(g_ctx.engine, DispatchSiteId, SliceIdx, &live_digest);
+  (void)MIXR_GUARD_INLINE_GATE(default_engine(), DispatchSiteId, SliceIdx, &live_digest);
 
   MixrSession    cur{};
   const bool     has_sess = (mixrauth_get_session(&cur) != 0) && (strlen(cur.token) >= 16u);
@@ -992,7 +979,7 @@ MIXR_GUARD_FORCEINLINE void dispatch_command_keyed(CmdSlot slot, const char* arg
 
   const uint64_t bad_bit  = static_cast<uint64_t>(!has_sess) | static_cast<uint64_t>(!k_ok);
   const uint64_t ok_mask  = (0ULL - bad_bit) & 0xBAD0000000000001ULL;
-  const uint64_t live_key = stored_k ^ tok_h ^ ok_mask ^ g_ctx.engine.poison_seed();
+  const uint64_t live_key = stored_k ^ tok_h ^ ok_mask ^ default_engine().poison_seed();
 
   CmdHandlerFn fn = g_ctx.cmd_dispatch[slot].resolve(live_key);
   fn(arg);
@@ -1001,9 +988,9 @@ MIXR_GUARD_FORCEINLINE void dispatch_command_keyed(CmdSlot slot, const char* arg
 /* ==================== 主入口（乱序 MBA 控制流平坦化 + 白盒直解配置 + EntryReceipt 耦合） ==================== */
 
 static void stop_background_workers(void) {
-  g_ctx.engine.disable_peer_watchdog();
+  default_engine().disable_peer_watchdog();
   mixrauth_stop_heartbeat();
-  g_ctx.engine.stop();
+  default_engine().stop();
 }
 
 int main(void) {
@@ -1044,25 +1031,23 @@ int main(void) {
   MIXR_CFF_BEGIN(kMainCffKey, ST_BOOT_GUARD)
 
     MIXR_CFF_CASE(ST_BOOT_GUARD) {
-      g_ctx.engine.watch_function(&mixrauth_init);
-      g_ctx.engine.watch_function(&mixrauth_login);
-      g_ctx.engine.watch_function(&mixrauth_trial);
-      g_ctx.engine.watch_function(&mixrauth_query);
-      g_ctx.engine.watch_function(&mixrauth_unbind);
-      g_ctx.engine.watch_function(&mixrauth_call);
-      g_ctx.engine.watch_function(&mixrauth_heartbeat);
-      g_ctx.engine.watch_function(&action_evaluate_expr);
-      g_ctx.engine.watch_function(&action_sign_result);
-      g_ctx.engine.watch_function(&run_login_prompt);
-      MIXR_GUARD_WATCH_SYS_API(g_ctx.engine, L"winhttp.dll", "WinHttpConnect");
-      MIXR_GUARD_WATCH_SYS_API(g_ctx.engine, L"winhttp.dll", "WinHttpOpenRequest");
-      MIXR_GUARD_WATCH_SYS_API(g_ctx.engine, L"winhttp.dll", "WinHttpSendRequest");
-      MIXR_GUARD_WATCH_SYS_API(g_ctx.engine, L"winhttp.dll", "WinHttpReceiveResponse");
-      MIXR_GUARD_WATCH_SYS_API(g_ctx.engine, L"winhttp.dll", "WinHttpQueryDataAvailable");
-      MIXR_GUARD_WATCH_SYS_API(g_ctx.engine, L"winhttp.dll", "WinHttpReadData");
-      MIXR_GUARD_WATCH_ENDPOINT(g_ctx.engine, APP_SERVER_URL);
-      g_ctx.engine.watch_honey_trap(&g_license_cache_state);
-      g_ctx.engine.watch_honey_trap(&g_expire_cache_epoch);
+      MIXR_GUARD_WATCH_FN(&mixrauth_init);
+      MIXR_GUARD_WATCH_FN(&mixrauth_login);
+      MIXR_GUARD_WATCH_FN(&mixrauth_trial);
+      MIXR_GUARD_WATCH_FN(&mixrauth_query);
+      MIXR_GUARD_WATCH_FN(&mixrauth_unbind);
+      MIXR_GUARD_WATCH_FN(&mixrauth_call);
+      MIXR_GUARD_WATCH_FN(&mixrauth_heartbeat);
+      MIXR_GUARD_WATCH_FN(&action_evaluate_expr);
+      MIXR_GUARD_WATCH_FN(&action_sign_result);
+      MIXR_GUARD_WATCH_FN(&run_login_prompt);
+      MIXR_GUARD_WATCH_API(L"winhttp.dll", "WinHttpConnect");
+      MIXR_GUARD_WATCH_API(L"winhttp.dll", "WinHttpOpenRequest");
+      MIXR_GUARD_WATCH_API(L"winhttp.dll", "WinHttpSendRequest");
+      MIXR_GUARD_WATCH_API(L"winhttp.dll", "WinHttpReceiveResponse");
+      MIXR_GUARD_WATCH_API(L"winhttp.dll", "WinHttpQueryDataAvailable");
+      MIXR_GUARD_WATCH_API(L"winhttp.dll", "WinHttpReadData");
+      MIXR_GUARD_PROTECT_ENDPOINT(APP_SERVER_URL);
 
       GuardConfig gcfg{};
       gcfg.policy                       = POLICY_PARANOID;
@@ -1074,11 +1059,11 @@ int main(void) {
       gcfg.max_enforce_delay_ms         = 10000ULL;
       gcfg.on_threat                    = on_silent_threat;
       gcfg.on_enforce                   = on_guard_enforce;
-      g_ctx.engine.start(gcfg);
+      MIXR_GUARD_START_CFG(gcfg);
 
       const uint64_t boot_delta = seal::verify_slice_delta<0x2001u, 0u>();
       if (boot_delta != 0ULL) {
-        g_ctx.engine.record_external_threat(THREAT_CODE_TAMPER);
+        default_engine().record_external_threat(THREAT_CODE_TAMPER);
       }
       MIXR_CFF_NEXT(kMainCffKey, ST_INIT_NET);
     }
@@ -1086,7 +1071,7 @@ int main(void) {
     MIXR_CFF_CASE(ST_INIT_NET) {
       /* 白盒直解服务端地址/应用 ID/校验公钥（分片 0/1/2/3）：任何静态补丁或环回毒化直接令配置解成乱码 */
       collect_machine_hwid(hwid);
-      const uint64_t ps = g_ctx.engine.poison_seed();
+      const uint64_t ps = default_engine().poison_seed();
       int            rc = MIXRAUTH_ERR_NETWORK;
       if (ps == 0ULL) {
         auto url = MIXR_SEAL_STR_EX(0u, APP_SERVER_URL, ps);
@@ -1100,11 +1085,11 @@ int main(void) {
 
       const uint64_t init_fail = static_cast<uint64_t>(rc != MIXRAUTH_OK) |
                                  static_cast<uint64_t>(!mixrauth_is_initialized()) |
-                                 g_ctx.engine.poison_seed();
+                                 default_engine().poison_seed();
       const uint64_t force_upd = (init_fail == 0ULL && app.update.has_update && app.update.force_update) ? 1ULL : 0ULL;
       const uint64_t net_abort = init_fail | force_upd;
       if (init_fail != 0ULL) {
-        printf("无法连接服务器: %s\n", g_ctx.engine.is_poisoned() ? "网络连接异常，请稍后重试" : mixrauth_last_msg());
+        printf("无法连接服务器: %s\n", default_engine().is_poisoned() ? "网络连接异常，请稍后重试" : mixrauth_last_msg());
       } else if (force_upd != 0ULL) {
         printf("当前版本 (%s) 已停用，请更新至 %s。\n", APP_VERSION, app.update.latest_version);
         if (app.update.update_url[0]) printf("下载地址: %s\n", app.update.update_url);
@@ -1128,7 +1113,7 @@ int main(void) {
       MixrSession    verified_sess{};
       const uint64_t bind_seal_d = seal::verify_slice_delta<0x2002u, 4u>();
       if (bind_seal_d != 0ULL) {
-        g_ctx.engine.record_external_threat(THREAT_CODE_TAMPER);
+        default_engine().record_external_threat(THREAT_CODE_TAMPER);
       }
       const bool     got_sess     = (mixrauth_get_session(&verified_sess) != 0);
       const size_t   tok_len      = got_sess ? strlen(verified_sess.token) : 0u;
@@ -1137,9 +1122,9 @@ int main(void) {
       const uint64_t rec_secret   = login_receipt.consume(tok_h);
       const uint64_t receipt_diff = rec_secret ^ expected_auth_secret;
       const uint64_t bind_bad     = static_cast<uint64_t>(!tok_match) | receipt_diff;
-      const uint64_t bind_tainted = bind_bad | bind_seal_d | g_ctx.engine.poison_seed();
+      const uint64_t bind_tainted = bind_bad | bind_seal_d | default_engine().poison_seed();
 
-      const uint64_t base_d     = g_ctx.engine.baseline_digest();
+      const uint64_t base_d     = default_engine().baseline_digest();
       const uint64_t s_key      = hash::splitmix64(base_d ^ tok_h ^ runtime_random_u64());
       const uint64_t taint_mask = 0ULL - ((bind_tainted | (0ULL - bind_tainted)) >> 63);
       const uint64_t bind_k     = (s_key ^ tok_h) ^ ((runtime_random_u64() | 1ULL) & taint_mask);
@@ -1160,11 +1145,11 @@ int main(void) {
         g_ctx.cmd_dispatch[CMD_UPDATE].bind(&action_check_update, &action_silent_poison_cmd, bind_k);
         LeaveCriticalSection(&g_ctx.state_mu);
 
-        uint32_t pending_flags = g_ctx.engine.accumulated_flags();
+        uint32_t pending_flags = default_engine().accumulated_flags();
         if (pending_flags != THREAT_NONE) on_silent_threat(pending_flags, nullptr, nullptr);
 
         auto_bootstrap_cloud_state();
-        g_ctx.engine.enable_peer_watchdog(calc_peer_hb_gap_ms(session.heartbeat_interval));
+        default_engine().enable_peer_watchdog(calc_peer_hb_gap_ms(session.heartbeat_interval));
         MIXR_OBF_CALL(&mixrauth_start_heartbeat, 0xA81BFE29082FED7CULL)(on_session_invalid, 0, on_heartbeat_tick, NULL);
 
         {
@@ -1187,7 +1172,7 @@ int main(void) {
     }
 
     MIXR_CFF_CASE(ST_CMD_LOOP) {
-      auto p_calc = MIXR_SEAL_STR_EX(5u, "calc> ", g_ctx.engine.poison_seed());
+      auto p_calc = MIXR_SEAL_STR_EX(5u, "calc> ", default_engine().poison_seed());
       while (InterlockedCompareExchange(&g_ctx.running, 0, 0) != 0) {
         char line[256];
         if (!read_line_trimmed(p_calc.c_str(), line, sizeof(line))) break;

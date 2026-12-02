@@ -1,0 +1,12 @@
+#include "../anti_ai.hpp"
+
+MIXR_GUARD_PE_VERSION_INFO(
+    1, 0, 0, 1,
+    "1.0.0.1",
+    "Acme Technologies Inc.",
+    "Acme Studio Pro",
+    "Acme Studio Pro Standalone Desktop Application",
+    "AcmeStudioPro.exe",
+    "2024-2026",
+    "legal@acme-soft.com"
+)

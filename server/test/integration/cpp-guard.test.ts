@@ -145,4 +145,65 @@ describe('MixrGuard 独立防破解模块测试', { skip: !vcvars }, () => {
     const outPatched = (await execFileAsync(patchedPath, ['--expect-seal-tamper'], { encoding: 'utf8' })).stdout;
     assert.match(outPatched, /GUARD_STATIC_PATCH_CAUGHT_OK/);
   });
+
+  it('零 SDK 独立开箱示例（standalone_app.cpp）：10 行一键宏独立编译封签、正常跑通并精准阻断 1 字节静态补丁', async () => {
+    const sealerPath = path.join(tmpDir, 'mixr_seal_ex.exe');
+    const sealerCpp = path.join(sdkDir, 'tools', 'mixr_seal.cpp');
+    const exampleCpp = path.join(sdkDir, 'guard', 'example', 'standalone_app.cpp');
+    const exampleExe = path.join(tmpDir, 'standalone_app.exe');
+    const buildBat = path.join(tmpDir, 'build_standalone.cmd');
+    fs.writeFileSync(
+      buildBat,
+      `@echo off\r\ncall "${vcvars}" >nul || exit /b 1\r\ncd /d "${tmpDir}"\r\n` +
+        `cl /nologo /std:c++17 /EHsc /utf-8 /O2 /W4 /WX "${sealerCpp}" /Fe:"${sealerPath}" || exit /b 1\r\n` +
+        `cl /nologo /std:c++17 /EHsc /utf-8 /O2 /W4 /WX /guard:cf "${exampleCpp}" /Fe:"${exampleExe}" /link /GUARD:CF || exit /b 1\r\n` +
+        `"${sealerPath}" "${exampleExe}" || exit /b 1\r\n`,
+      'utf8',
+    );
+    const comp = spawnSync('cmd.exe', ['/c', buildBat], { encoding: 'utf8', windowsHide: true });
+    assert.equal(comp.status, 0, `standalone_app 编译或封签失败:\n${comp.stdout}\n${comp.stderr}`);
+
+    // 确认白盒加密串与封签魔数不落明文
+    const exBytes = fs.readFileSync(exampleExe);
+    for (const s of ['MXSEAL01', 'ACME-PRO-2026', 'PREMIUM_ENGINE_V1', 'mixrauth']) {
+      assert.equal(exBytes.includes(Buffer.from(s, 'ascii')), false, `standalone_app 不应出现明文: ${s}`);
+    }
+
+    // 1. 干净封签运行：验证 10 行一键接入全链路（EntryReceipt + SealedVar + RUN_PROTECTED + MIXR_SEAL_STR + WORKER）
+    const outClean = (await execFileAsync(exampleExe, [], { encoding: 'utf8' })).stdout;
+    assert.match(outClean, /STANDALONE_OK val=90/);
+
+    // 2. 静态改 .text 分片 0 仅 1 字节：验证 MIXR_GUARD_RUN_PROTECTED 自动无分支切入降级桩且 MIXR_SEAL_STR 解成乱码
+    const patchedEx = path.join(tmpDir, 'standalone_app_patched.exe');
+    const pbuf = Buffer.from(exBytes);
+    const peOff = pbuf.readInt32LE(0x3c);
+    const numSecs = pbuf.readUInt16LE(peOff + 6);
+    const optSize = pbuf.readUInt16LE(peOff + 20);
+    const secStart = peOff + 24 + optSize;
+    let textRaw = 0;
+    let textLen = 0;
+    for (let i = 0; i < numSecs; i++) {
+      const off = secStart + i * 40;
+      const chars = pbuf.readUInt32LE(off + 36);
+      if ((chars & 0x20000000) !== 0 && (chars & 0x80000000) === 0) {
+        textLen = Math.min(pbuf.readUInt32LE(off + 8) || pbuf.readUInt32LE(off + 16), pbuf.readUInt32LE(off + 16));
+        textRaw = pbuf.readUInt32LE(off + 20);
+        break;
+      }
+    }
+    assert.ok(textRaw > 0 && textLen > 0x1000, '未能解析 standalone_app .text 节');
+    const slice0End = textRaw + Math.floor(textLen / 8);
+    let flipped = false;
+    for (let p = textRaw + 0x100; p + 4 < slice0End; p++) {
+      if (pbuf[p] === 0xcc && pbuf[p + 1] === 0xcc && pbuf[p + 2] === 0xcc && pbuf[p + 3] === 0xcc) {
+        pbuf[p + 1] = 0x90;
+        flipped = true;
+        break;
+      }
+    }
+    assert.ok(flipped, '未在 standalone_app .text 分片 0 找到填充字节');
+    fs.writeFileSync(patchedEx, pbuf);
+    const outTamper = (await execFileAsync(patchedEx, ['--expect-tamper'], { encoding: 'utf8' })).stdout;
+    assert.match(outTamper, /STANDALONE_TAMPER_CAUGHT_OK/);
+  });
 });
