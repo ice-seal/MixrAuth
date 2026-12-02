@@ -292,6 +292,27 @@ int main(int argc, char** argv) {
     }
     VirtualFree(guard_page, 0, MEM_RELEASE);
 
+    /* 实测独立工作线程存活并发期间执行全线程 DR0-DR3 硬件断点扫描（零死锁、零误报） */
+    HANDLE evt = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!evt) return fail("all_threads_evt", "CreateEventW failed");
+    auto wait_proc = [](LPVOID p) -> DWORD {
+      WaitForSingleObject(static_cast<HANDLE>(p), 5000);
+      return 0;
+    };
+    HANDLE sibling = CreateThread(nullptr, 0, wait_proc, evt, 0, nullptr);
+    if (!sibling) {
+      CloseHandle(evt);
+      return fail("all_threads_spawn", "CreateThread failed");
+    }
+    uint32_t hwbp_all = debug::check_all_threads_hardware_breakpoints();
+    SetEvent(evt);
+    WaitForSingleObject(sibling, 5000);
+    CloseHandle(sibling);
+    CloseHandle(evt);
+    if (hwbp_all != THREAT_NONE) {
+      return fail("all_threads_hwbp_clean", "unexpected HWBP hit on clean sibling thread");
+    }
+
     /* 实测独立工作线程设置 ThreadHideFromDebugger 并反向核验置位成功 */
     HideThreadResult hres{0xFFFFFFFFu, false};
     HANDLE           ht = CreateThread(nullptr, 0, hide_worker_proc, &hres, 0, nullptr);

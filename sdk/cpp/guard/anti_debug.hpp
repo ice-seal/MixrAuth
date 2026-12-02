@@ -18,6 +18,8 @@
 #include "obf_string.hpp"
 #include "api_resolver.hpp"
 
+#include <tlhelp32.h>
+
 namespace mixr {
 namespace guard {
 namespace debug {
@@ -27,6 +29,10 @@ namespace detail {
 using PfnIsDebuggerPresent           = BOOL(WINAPI*)(void);
 using PfnCheckRemoteDebuggerPresent  = BOOL(WINAPI*)(HANDLE, PBOOL);
 using PfnGetThreadContext            = BOOL(WINAPI*)(HANDLE, LPCONTEXT);
+using PfnOpenThread                  = HANDLE(WINAPI*)(DWORD, BOOL, DWORD);
+using PfnCreateToolhelp32Snapshot    = HANDLE(WINAPI*)(DWORD, DWORD);
+using PfnThread32First               = BOOL(WINAPI*)(HANDLE, LPTHREADENTRY32);
+using PfnThread32Next                = BOOL(WINAPI*)(HANDLE, LPTHREADENTRY32);
 using PfnSetHandleInformation        = BOOL(WINAPI*)(HANDLE, DWORD, DWORD);
 using PfnCloseHandle                 = BOOL(WINAPI*)(HANDLE);
 using PfnNtQueryInformationProcess   = LONG(NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
@@ -50,15 +56,63 @@ MIXR_GUARD_NOINLINE inline int seh_close_protected_handle_trapped(PfnCloseHandle
   return trapped;
 }
 
+/* 直接内联读取 PEB.BeingDebugged / NtGlobalFlag / ProcessHeap 调试标志（零 Win32 API 调用，抗 API Hook） */
+MIXR_GUARD_NOINLINE inline uint32_t seh_check_peb_inline(uint32_t nt_major) noexcept {
+  uint32_t hit = 0u;
+  __try {
+#if defined(_M_X64) || defined(_WIN64)
+    const uint8_t* peb = reinterpret_cast<const uint8_t*>(__readgsqword(0x60));
+    if (peb) {
+      if (peb[0x02] != 0u) hit |= 1u;
+      uint32_t nt_global = *reinterpret_cast<const uint32_t*>(peb + 0xBC);
+      if ((nt_global & 0x70u) != 0u) hit |= 2u;
+      if (nt_major >= 6u) {
+        const uint8_t* heap = *reinterpret_cast<const uint8_t* const*>(peb + 0x30);
+        if (heap) {
+          uint32_t heap_flags = *reinterpret_cast<const uint32_t*>(heap + 0x70);
+          uint32_t force_flags = *reinterpret_cast<const uint32_t*>(heap + 0x74);
+          if ((heap_flags & 0x40000060u) != 0u || force_flags != 0u) hit |= 4u;
+        }
+      }
+    }
+#elif defined(_M_IX86)
+    const uint8_t* peb = reinterpret_cast<const uint8_t*>(__readfsdword(0x30));
+    if (peb) {
+      if (peb[0x02] != 0u) hit |= 1u;
+      uint32_t nt_global = *reinterpret_cast<const uint32_t*>(peb + 0x68);
+      if ((nt_global & 0x70u) != 0u) hit |= 2u;
+      if (nt_major >= 6u) {
+        const uint8_t* heap = *reinterpret_cast<const uint8_t* const*>(peb + 0x18);
+        if (heap) {
+          uint32_t heap_flags = *reinterpret_cast<const uint32_t*>(heap + 0x40);
+          uint32_t force_flags = *reinterpret_cast<const uint32_t*>(heap + 0x44);
+          if ((heap_flags & 0x40000060u) != 0u || force_flags != 0u) hit |= 4u;
+        }
+      }
+    }
+#else
+    (void)nt_major;
+#endif
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    hit = 0u;
+  }
+  return hit;
+}
+
 MIXR_GUARD_NOINLINE inline const void* probe_code_anchor() noexcept {
   return reinterpret_cast<const void*>(&probe_code_anchor);
 }
 
 } /* namespace detail */
 
-/** 1. 基础用户态调试器 + 活跃内核调试器检测 */
+/** 1. 基础用户态调试器（直接内联 PEB + 动态 API 双重核验）+ 活跃内核调试器检测 */
 MIXR_GUARD_FORCEINLINE uint32_t check_basic() noexcept {
   uint32_t flags = THREAT_NONE;
+
+  /* 零 API 调用直读 PEB（BeingDebugged / NtGlobalFlag / ProcessHeap 调试标志），免疫 IsDebuggerPresent Hook */
+  if (detail::seh_check_peb_inline(kuser::nt_major_version()) != 0u) {
+    flags |= THREAT_DEBUGGER_PEB;
+  }
 
   auto pIsDbg = MIXR_RESOLVE_SYS_API(L"kernel32.dll", "IsDebuggerPresent", detail::PfnIsDebuggerPresent);
   if (pIsDbg && pIsDbg()) {
@@ -115,7 +169,7 @@ MIXR_GUARD_FORCEINLINE uint32_t check_nt_process() noexcept {
   return flags;
 }
 
-/** 3. CPU 调试寄存器（DR0-DR3 / DR7）硬件断点检测 */
+/** 3. CPU 调试寄存器（DR0-DR3 / DR7）硬件断点检测（单线程） */
 MIXR_GUARD_FORCEINLINE uint32_t check_hardware_breakpoints(HANDLE thread = GetCurrentThread()) noexcept {
   auto pGetCtx = MIXR_RESOLVE_SYS_API(L"kernel32.dll", "GetThreadContext", detail::PfnGetThreadContext);
   if (!pGetCtx) return THREAT_NONE;
@@ -128,6 +182,49 @@ MIXR_GUARD_FORCEINLINE uint32_t check_hardware_breakpoints(HANDLE thread = GetCu
     return THREAT_HW_BREAKPOINT;
   }
   return THREAT_NONE;
+}
+
+/** 3b. 全进程线程硬件断点扫描（捕获挂在主线程/心跳线程/守护线程任意线程上的 DR0-DR3，无需挂起线程防死锁） */
+MIXR_GUARD_NOINLINE inline uint32_t check_all_threads_hardware_breakpoints() noexcept {
+  if (check_hardware_breakpoints(GetCurrentThread()) != THREAT_NONE) {
+    return THREAT_HW_BREAKPOINT;
+  }
+
+  auto pSnap  = MIXR_RESOLVE_SYS_API(L"kernel32.dll", "CreateToolhelp32Snapshot", detail::PfnCreateToolhelp32Snapshot);
+  auto pFirst = MIXR_RESOLVE_SYS_API(L"kernel32.dll", "Thread32First", detail::PfnThread32First);
+  auto pNext  = MIXR_RESOLVE_SYS_API(L"kernel32.dll", "Thread32Next", detail::PfnThread32Next);
+  auto pOpen  = MIXR_RESOLVE_SYS_API(L"kernel32.dll", "OpenThread", detail::PfnOpenThread);
+  auto pClose = MIXR_RESOLVE_SYS_API(L"kernel32.dll", "CloseHandle", detail::PfnCloseHandle);
+  if (!pSnap || !pFirst || !pNext || !pOpen || !pClose) return THREAT_NONE;
+
+  HANDLE snap = pSnap(TH32CS_SNAPTHREAD, 0u);
+  if (snap == INVALID_HANDLE_VALUE || !snap) return THREAT_NONE;
+
+  DWORD self_pid = GetCurrentProcessId();
+  DWORD self_tid = GetCurrentThreadId();
+  THREADENTRY32 te{};
+  te.dwSize = sizeof(te);
+  uint32_t found = THREAT_NONE;
+
+  if (pFirst(snap, &te)) {
+    do {
+      if (te.dwSize >= offsetof(THREADENTRY32, th32OwnerProcessID) + sizeof(te.th32OwnerProcessID) &&
+          te.th32OwnerProcessID == self_pid && te.th32ThreadID != self_tid) {
+        HANDLE ht = pOpen(THREAD_GET_CONTEXT, FALSE, te.th32ThreadID);
+        if (ht) {
+          if (check_hardware_breakpoints(ht) != THREAT_NONE) {
+            found = THREAT_HW_BREAKPOINT;
+          }
+          pClose(ht);
+          if (found != THREAT_NONE) break;
+        }
+      }
+      te.dwSize = sizeof(te);
+    } while (pNext(snap, &te));
+  }
+
+  pClose(snap);
+  return found;
 }
 
 /** 4. 代码页 PAGE_GUARD 检测（抓内存断点与页保护型 VEH Hook） */
@@ -236,11 +333,13 @@ MIXR_GUARD_FORCEINLINE uint32_t check_timing_step(uint64_t max_ms = 250ULL) noex
 MIXR_GUARD_FORCEINLINE uint32_t scan_all(
     const void* guarded_code_addr = nullptr,
     bool        include_timing    = true,
-    bool        force_in_debug    = false) noexcept {
+    bool        force_in_debug    = false,
+    bool        scan_all_threads  = true) noexcept {
 #if !MIXR_GUARD_ENABLED
   if (!force_in_debug) {
     (void)guarded_code_addr;
     (void)include_timing;
+    (void)scan_all_threads;
     return THREAT_NONE;
   }
 #else
@@ -250,7 +349,7 @@ MIXR_GUARD_FORCEINLINE uint32_t scan_all(
   uint32_t flags = THREAT_NONE;
   flags |= check_basic();
   flags |= check_nt_process();
-  flags |= check_hardware_breakpoints();
+  flags |= scan_all_threads ? check_all_threads_hardware_breakpoints() : check_hardware_breakpoints();
   flags |= check_page_guard(guarded_code_addr);
   flags |= check_protected_handle_trap();
   if (include_timing) {
@@ -284,7 +383,7 @@ MIXR_GUARD_FORCEINLINE uint32_t scan_all(
     MIXR_GUARD_TLS_PRAGMAS(_mixr_guard_tls_slot)                                                                       \
     static void NTAPI _mixr_guard_tls_entry(PVOID /*h*/, DWORD reason, PVOID /*res*/) noexcept {                       \
       if (reason == DLL_PROCESS_ATTACH) {                                                                              \
-        uint32_t _f = ::mixr::guard::debug::scan_all(nullptr, false);                                                  \
+        uint32_t _f = ::mixr::guard::debug::scan_all(nullptr, false, false, false);                                    \
         probe_fn(_f);                                                                                                  \
       }                                                                                                                \
     }                                                                                                                  \
@@ -296,7 +395,7 @@ MIXR_GUARD_FORCEINLINE uint32_t scan_all(
     MIXR_GUARD_TLS_PRAGMAS(_mixr_guard_tls_slot)                                                                       \
     static void NTAPI _mixr_guard_tls_entry(PVOID /*h*/, DWORD reason, PVOID /*res*/) noexcept {                       \
       if (reason == DLL_PROCESS_ATTACH) {                                                                              \
-        uint32_t _f = ::mixr::guard::debug::scan_all(nullptr, false);                                                  \
+        uint32_t _f = ::mixr::guard::debug::scan_all(nullptr, false, false, false);                                    \
         if (_f != ::mixr::guard::THREAT_NONE) {                                                                        \
           handler_fn(_f);                                                                                              \
         }                                                                                                              \
