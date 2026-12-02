@@ -76,6 +76,7 @@
   <ItemGroup>
     <ClInclude Include="..\mixrauth.h" />
     <ClInclude Include="..\guard\mixrguard.hpp" />
+    <ClInclude Include="..\guard\guard_engine.hpp" />
     <ClInclude Include="..\guard\guard_common.hpp" />
     <ClInclude Include="..\guard\obf_string.hpp" />
     <ClInclude Include="..\guard\api_resolver.hpp" />

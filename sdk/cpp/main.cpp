@@ -44,45 +44,27 @@ struct AppContext {
   volatile LONG            running;
   volatile LONG            session_lost;
   volatile LONG            hb_hidden;
-  volatile LONG            hb_started;
-  volatile LONG            watchdog_booted;
   volatile LONG            threat_reported;
-  volatile uint32_t        async_flags;
-  uint64_t                 watchdog_spawn_ms;
-  HANDLE                   stop_event;
-  HANDLE                   watchdog_thread;
-  InterlockedGuard         guard;
-  DelayedEnforcer*         enforcer;
+  GuardEngine              engine;
   ProtectedValue<uint32_t> license_seal;
-  ProtectedValue<uint64_t> watchdog_alive_ms;
-  ProtectedValue<uint64_t> hb_alive_ms;
   ProtectedBytes<256>      remote_endpoint;
   ProtectedBytes<2048>     rule_payload;
   ProtectedBytes<65>       self_sha_baseline;
   size_t                   rule_payload_len;
-  int                      hb_interval_sec;
   int64_t                  last_vars_version;
   char                     last_expr[128];
 };
 
-static AppContext         g_ctx{};
-static volatile uint32_t  g_tls_early_flags = THREAT_NONE;
-static volatile uint64_t  g_tls_ran_proof   = 0ULL;
-static constexpr uint64_t kTlsProofSalt     = 0x7B3E91C4D5A208F6ULL;
+static AppContext g_ctx{};
 
-/* 启动前 TLS Callback 抢跑检测（Release 早于 main() 执行；同时写入进程绑定执行证明，防 PE 头清零 TLS 目录） */
-static void on_tls_early_probe(uint32_t flags) noexcept {
-  g_tls_early_flags |= flags;
-  g_tls_ran_proof = hash::splitmix64(kTlsProofSalt ^ static_cast<uint64_t>(GetCurrentProcessId()));
-}
-MIXR_GUARD_REGISTER_TLS_PROBE(on_tls_early_probe)
+/* 1 行注册启动前 TLS 反调试探针与防 PE 头清零证明（由 GuardEngine 自动核验） */
+MIXR_GUARD_INSTALL_TLS()
 
 /* ==================== 控制台、输入与轻量 JSON 解析辅助 ==================== */
 
 static BOOL WINAPI on_console_ctrl(DWORD ctrl_type) {
   if (ctrl_type == CTRL_C_EVENT || ctrl_type == CTRL_BREAK_EVENT || ctrl_type == CTRL_CLOSE_EVENT) {
     InterlockedExchange(&g_ctx.running, 0);
-    if (g_ctx.stop_event) SetEvent(g_ctx.stop_event);
     return TRUE;
   }
   return FALSE;
@@ -258,113 +240,70 @@ static void collect_machine_hwid(char out_hwid[64]) {
   secure_zero(md5_hex, sizeof(md5_hex));
 }
 
-/* ==================== 全静默防破解引擎与独立后台守护线程 ==================== */
+/* ==================== GuardEngine 回调对接（极简接入示例） ==================== */
 
-static void on_silent_threat(uint32_t flags, void* /*userdata*/) {
+static uint64_t calc_peer_hb_gap_ms(int interval_sec) noexcept {
+  int      iv  = (interval_sec > 0) ? interval_sec : 30;
+  uint64_t cap = static_cast<uint64_t>(iv) * 3500ULL;
+  if (cap < 120000ULL) cap = 120000ULL;
+  if (cap > 600000ULL) cap = 600000ULL;
+  return cap;
+}
+
+static void on_silent_threat(uint32_t flags, const char* reason, void* /*userdata*/) {
   if (!mixrauth_is_logged_in()) return;
   if (InterlockedCompareExchange(&g_ctx.threat_reported, 1, 0) != 0) return;
-  char reason[128];
-  format_threat_reason(flags, reason, sizeof(reason));
+  char fallback[160];
+  fallback[0] = '\0';
+  if (!reason || !reason[0]) {
+    format_threat_reason(flags, fallback, sizeof(fallback));
+    reason = fallback;
+  }
   int  hard     = has_hard_threat(flags) ? 1 : 0;
   int  ban_card = (hard && APP_BAN_ON_HARD_THREAT) ? 1 : 0;
   auto rep_t    = MIXR_STR("report");
   auto warn_t   = MIXR_STR("warn");
   auto src_tag  = MIXR_STR("mixrcalc");
-  mixrauth_report(hard ? rep_t.c_str() : warn_t.c_str(), reason[0] ? reason : "env", src_tag.c_str(), ban_card);
-  secure_zero(reason, sizeof(reason));
+  mixrauth_report(hard ? rep_t.c_str() : warn_t.c_str(), (reason && reason[0]) ? reason : "env", src_tag.c_str(), ban_card);
+  secure_zero(fallback, sizeof(fallback));
 }
 
-static uint32_t check_sdk_and_net_integrity(void) noexcept;
-static DWORD WINAPI guard_watchdog_proc(LPVOID param);
+static void on_guard_enforce(uint32_t /*flags*/, void* /*userdata*/) {
+  InterlockedExchange(&g_ctx.session_lost, 1);
+  InterlockedExchange(&g_ctx.running, 0);
 
-/* 校验 TLS 执行证明 + 守护线程与心跳线程的双向存活戳（防 PE 清零 TLS、Hook CreateThread、挂起守护或 patch 心跳） */
-static uint32_t check_worker_liveness_locked(uint64_t live_digest, bool check_watchdog, bool check_heartbeat) noexcept {
-#if !MIXR_GUARD_ENABLED
-  (void)live_digest;
-  (void)check_watchdog;
-  (void)check_heartbeat;
-  return THREAT_NONE;
-#else
-  using PfnGetExitCodeThread = BOOL(WINAPI*)(HANDLE, LPDWORD);
+  mixrauth_stop_heartbeat();
+  EnterCriticalSection(&g_ctx.state_mu);
+  g_ctx.license_seal.set(0u, 0ULL);
+  g_ctx.remote_endpoint.clear();
+  g_ctx.rule_payload.clear();
+  g_ctx.self_sha_baseline.clear();
+  LeaveCriticalSection(&g_ctx.state_mu);
 
-  uint32_t flags  = THREAT_NONE;
-  uint64_t now_ms = kuser::interrupt_time_ms();
-
-  /* 1. 验证 PE TLS Callback 在进入 main() 前确实运行过（防清零 PE TLS 目录表） */
-  uint64_t expect_tls = hash::splitmix64(kTlsProofSalt ^ static_cast<uint64_t>(GetCurrentProcessId()));
-  if (opaque_barrier(g_tls_ran_proof) != opaque_barrier(expect_tls)) {
-    flags |= THREAT_CODE_TAMPER;
-  }
-
-  /* 2. 校验守护线程处于 OS 活跃状态、已实际启动且最近 15 秒内健康打卡 */
-  if (check_watchdog) {
-    if (g_ctx.watchdog_thread == NULL) {
-      flags |= THREAT_THREAD_UNHIDDEN;
-    } else {
-      auto  pGetExit = MIXR_RESOLVE_SYS_API(L"kernel32.dll", "GetExitCodeThread", PfnGetExitCodeThread);
-      DWORD ec       = STILL_ACTIVE;
-      if (pGetExit && pGetExit(g_ctx.watchdog_thread, &ec) && ec != STILL_ACTIVE) {
-        flags |= THREAT_THREAD_UNHIDDEN;
-      }
-      if (InterlockedCompareExchange(&g_ctx.watchdog_booted, 0, 0) == 0 &&
-          now_ms > g_ctx.watchdog_spawn_ms + 3000ULL) {
-        flags |= THREAT_THREAD_UNHIDDEN;
-      }
-      bool     wd_ok = false;
-      uint64_t wd_ms = g_ctx.watchdog_alive_ms.get_with_integrity(live_digest, &wd_ok);
-      if (!wd_ok || (now_ms > wd_ms && (now_ms - wd_ms) > 15000ULL)) {
-        flags |= THREAT_THREAD_UNHIDDEN;
-      }
-    }
-  }
-
-  /* 3. 校验心跳线程周期打卡（防 patch 心跳入口为 ret 或挂起心跳线程） */
-  if (check_heartbeat && InterlockedCompareExchange(&g_ctx.hb_started, 0, 0) != 0 && mixrauth_is_logged_in()) {
-    bool     hb_ok  = false;
-    uint64_t hb_ms  = g_ctx.hb_alive_ms.get_with_integrity(live_digest, &hb_ok);
-    int      iv_sec = g_ctx.hb_interval_sec > 0 ? g_ctx.hb_interval_sec : 30;
-    uint64_t cap_ms = static_cast<uint64_t>(iv_sec) * 3500ULL;
-    if (cap_ms < 120000ULL) cap_ms = 120000ULL;
-    if (cap_ms > 600000ULL) cap_ms = 600000ULL;
-    if (!hb_ok || (now_ms > hb_ms && (now_ms - hb_ms) > cap_ms)) {
-      flags |= THREAT_THREAD_UNHIDDEN;
-    }
-  }
-  return flags;
-#endif
+  EnterCriticalSection(&g_ctx.io_mu);
+  printf("\n\n网络会话已断开，请重新启动程序。\n");
+  fflush(stdout);
+  LeaveCriticalSection(&g_ctx.io_mu);
 }
 
-MIXR_GUARD_NOINLINE static bool verify_runtime_gate(uint64_t* out_live_digest, bool check_caller) {
+MIXR_GUARD_NOINLINE static bool verify_runtime_gate(uint64_t* out_live_digest, bool /*check_caller*/) {
   if (out_live_digest) *out_live_digest = 0ULL;
 
-  uint32_t caller_flag = check_caller ? MIXR_VERIFY_CALLER_LEGIT() : THREAT_NONE;
+  uint64_t live_digest = 0ULL;
+  if (!MIXR_GUARD_GATE(g_ctx.engine, &live_digest)) {
+    InterlockedExchange(&g_ctx.session_lost, 1);
+    InterlockedExchange(&g_ctx.running, 0);
+    return false;
+  }
 
+  bool seal_valid = false;
   EnterCriticalSection(&g_ctx.state_mu);
-  uint32_t pulse_flags    = THREAT_NONE;
-  uint64_t live_digest    = g_ctx.guard.pulse(POLICY_PARANOID, &pulse_flags, kAppEnforceMask);
-  uint32_t extra_flags    = check_sdk_and_net_integrity();
-  uint32_t liveness_flags = check_worker_liveness_locked(live_digest, check_caller, true);
-  uint32_t all_flags      = caller_flag | pulse_flags | extra_flags | liveness_flags;
-
-  if ((extra_flags & kAppEnforceMask) != 0u || (liveness_flags & kAppEnforceMask) != 0u || caller_flag != THREAT_NONE) {
-    live_digest ^= hash::splitmix64(all_flags);
-  }
-  if (g_ctx.enforcer && all_flags != THREAT_NONE) {
-    g_ctx.enforcer->record(all_flags);
-  }
-
-  bool should_kill = (g_ctx.enforcer && g_ctx.enforcer->should_enforce());
-  bool seal_valid  = false;
-  if (!should_kill && mixrauth_is_logged_in()) {
+  if (mixrauth_is_logged_in()) {
     bool     ok   = false;
     uint32_t seal = g_ctx.license_seal.get_with_integrity(live_digest, &ok);
     seal_valid    = MIXR_OPAQUE_TRUE(ok) && MIXR_OPAQUE_EQ(seal, kSealValidMagic);
-    if (seal_valid && all_flags == THREAT_NONE) {
+    if (seal_valid) {
       g_ctx.license_seal.rotate(live_digest);
-      g_ctx.watchdog_alive_ms.rotate(live_digest);
-      if (InterlockedCompareExchange(&g_ctx.hb_started, 0, 0) != 0) {
-        g_ctx.hb_alive_ms.rotate(live_digest);
-      }
       g_ctx.remote_endpoint.rotate(live_digest);
       g_ctx.rule_payload.rotate(live_digest);
       g_ctx.self_sha_baseline.rotate(live_digest);
@@ -372,106 +311,14 @@ MIXR_GUARD_NOINLINE static bool verify_runtime_gate(uint64_t* out_live_digest, b
   }
   LeaveCriticalSection(&g_ctx.state_mu);
 
-  if (should_kill) {
-    InterlockedExchange(&g_ctx.session_lost, 1);
-    InterlockedExchange(&g_ctx.running, 0);
-    return false;
-  }
   if (out_live_digest) *out_live_digest = live_digest;
   return seal_valid;
-}
-
-static uint32_t check_sdk_and_net_integrity(void) noexcept {
-#if !MIXR_GUARD_ENABLED
-  return THREAT_NONE;
-#else
-  uint32_t flags = THREAT_NONE;
-
-  const void* p_init   = reinterpret_cast<const void*>(&mixrauth_init);
-  const void* p_login  = reinterpret_cast<const void*>(&mixrauth_login);
-  const void* p_trial  = reinterpret_cast<const void*>(&mixrauth_trial);
-  const void* p_query  = reinterpret_cast<const void*>(&mixrauth_query);
-  const void* p_unbind = reinterpret_cast<const void*>(&mixrauth_unbind);
-  const void* p_call   = reinterpret_cast<const void*>(&mixrauth_call);
-  const void* p_hb     = reinterpret_cast<const void*>(&mixrauth_heartbeat);
-  const void* p_gate   = reinterpret_cast<const void*>(&verify_runtime_gate);
-  const void* p_wd     = reinterpret_cast<const void*>(&guard_watchdog_proc);
-
-  flags |= hook::check_function_prologue(p_init);
-  flags |= hook::check_function_prologue(p_login);
-  flags |= hook::check_function_prologue(p_trial);
-  flags |= hook::check_function_prologue(p_query);
-  flags |= hook::check_function_prologue(p_unbind);
-  flags |= hook::check_function_prologue(p_call);
-  flags |= hook::check_function_prologue(p_hb);
-  flags |= hook::check_function_prologue(p_gate);
-  flags |= hook::check_function_prologue(p_wd);
-
-  bool checked = false;
-  if (hook::is_page_cow_modified(p_init, &checked) && checked) flags |= THREAT_CODE_TAMPER;
-  if (hook::is_page_cow_modified(p_login, &checked) && checked) flags |= THREAT_CODE_TAMPER;
-  if (hook::is_page_cow_modified(p_hb, &checked) && checked) flags |= THREAT_CODE_TAMPER;
-  if (hook::is_page_cow_modified(p_gate, &checked) && checked) flags |= THREAT_CODE_TAMPER;
-
-  flags |= MIXR_VERIFY_SYS_API_CLEAN(L"winhttp.dll", "WinHttpConnect");
-  flags |= MIXR_VERIFY_SYS_API_CLEAN(L"winhttp.dll", "WinHttpOpenRequest");
-  flags |= MIXR_VERIFY_SYS_API_CLEAN(L"winhttp.dll", "WinHttpSendRequest");
-  flags |= MIXR_VERIFY_SYS_API_CLEAN(L"winhttp.dll", "WinHttpReceiveResponse");
-  flags |= MIXR_VERIFY_SYS_API_CLEAN(L"winhttp.dll", "WinHttpQueryDataAvailable");
-  flags |= MIXR_VERIFY_SYS_API_CLEAN(L"winhttp.dll", "WinHttpReadData");
-
-  flags |= g_ctx.async_flags;
-  return flags;
-#endif
-}
-
-/* 后台独立隐藏防破解守护线程：自程序启动起每 2 秒自动静默巡检（登录前后均生效） */
-static DWORD WINAPI guard_watchdog_proc(LPVOID /*param*/) {
-  InterlockedExchange(&g_ctx.watchdog_booted, 1);
-  uint32_t hf = debug::hide_thread_from_debugger(GetCurrentThread());
-  if (hf != THREAT_NONE) g_ctx.async_flags |= hf;
-
-  while (WaitForSingleObject(g_ctx.stop_event, 2000u) == WAIT_TIMEOUT) {
-    if (InterlockedCompareExchange(&g_ctx.running, 0, 0) == 0) break;
-
-    uint64_t live_d = 0ULL;
-    (void)verify_runtime_gate(&live_d, false);
-
-    EnterCriticalSection(&g_ctx.state_mu);
-    if (live_d == g_ctx.guard.baseline_digest()) {
-      g_ctx.watchdog_alive_ms.set(kuser::interrupt_time_ms(), live_d);
-    }
-    bool enforce_now = (g_ctx.enforcer && g_ctx.enforcer->should_enforce());
-    LeaveCriticalSection(&g_ctx.state_mu);
-
-    if (enforce_now) {
-      InterlockedExchange(&g_ctx.session_lost, 1);
-      InterlockedExchange(&g_ctx.running, 0);
-
-      mixrauth_stop_heartbeat();
-      EnterCriticalSection(&g_ctx.state_mu);
-      g_ctx.license_seal.set(0u, 0ULL);
-      g_ctx.watchdog_alive_ms.set(0ULL, 0ULL);
-      g_ctx.hb_alive_ms.set(0ULL, 0ULL);
-      g_ctx.remote_endpoint.clear();
-      g_ctx.rule_payload.clear();
-      g_ctx.self_sha_baseline.clear();
-      LeaveCriticalSection(&g_ctx.state_mu);
-
-      EnterCriticalSection(&g_ctx.io_mu);
-      printf("\n\n网络会话已断开，请重新启动程序。\n");
-      fflush(stdout);
-      LeaveCriticalSection(&g_ctx.io_mu);
-      ExitProcess(2u);
-    }
-  }
-  return 0;
 }
 
 /* 登录后静默后台初始化：加载远程策略、内存资源与上次历史记录（全程对用户透明） */
 static void auto_bootstrap_cloud_state(void) {
   EnterCriticalSection(&g_ctx.state_mu);
-  uint64_t digest = g_ctx.guard.baseline_digest();
+  uint64_t digest = g_ctx.engine.baseline_digest();
 
   /* 遍历远程策略并提取加密节点配置 */
   char ep[256];
@@ -508,7 +355,7 @@ static void auto_bootstrap_cloud_state(void) {
     if (mixrauth_download_resource_mem(list[0].name, &raw, &len, NULL, NULL) == MIXRAUTH_OK) {
       EnterCriticalSection(&g_ctx.state_mu);
       if (len <= g_ctx.rule_payload.capacity()) {
-        g_ctx.rule_payload.set(raw, len, g_ctx.guard.baseline_digest());
+        g_ctx.rule_payload.set(raw, len, g_ctx.engine.baseline_digest());
         g_ctx.rule_payload_len = len;
       }
       LeaveCriticalSection(&g_ctx.state_mu);
@@ -526,42 +373,23 @@ static void auto_bootstrap_cloud_state(void) {
   }
 }
 
-/* ==================== 后台心跳回调（无感保活 + 远程变量热更新） ==================== */
+/* ==================== 后台心跳回调（无感保活 + 远程变量热更新 + 守护线程双向打卡） ==================== */
 
 static void on_heartbeat_tick(int code, const char* /*msg*/, const MixrSession* sess, void* /*userdata*/) {
   if (InterlockedCompareExchange(&g_ctx.hb_hidden, 1, 0) == 0) {
-    uint32_t hf = debug::hide_thread_from_debugger(GetCurrentThread());
-    if (hf != THREAT_NONE) g_ctx.async_flags |= hf;
+    g_ctx.engine.hide_current_thread();
   }
   if (code == MIXRAUTH_OK && sess) {
-    bool watchdog_dead = false;
-    EnterCriticalSection(&g_ctx.state_mu);
-    uint64_t base_d = g_ctx.guard.baseline_digest();
-    g_ctx.hb_alive_ms.set(kuser::interrupt_time_ms(), base_d);
-    if (sess->heartbeat_interval > 0) {
-      g_ctx.hb_interval_sec = sess->heartbeat_interval;
-    }
-    /* 反向校验守护线程是否被挂起或强杀（双向存活互锁） */
-    if (check_worker_liveness_locked(base_d, true, false) != THREAT_NONE) {
-      g_ctx.async_flags |= THREAT_THREAD_UNHIDDEN;
-      if (g_ctx.enforcer) g_ctx.enforcer->record(THREAT_THREAD_UNHIDDEN);
-      watchdog_dead = true;
-    }
+    (void)g_ctx.engine.peer_ping(calc_peer_hb_gap_ms(sess->heartbeat_interval));
     if (sess->vars_version != g_ctx.last_vars_version) {
       g_ctx.last_vars_version = sess->vars_version;
+      EnterCriticalSection(&g_ctx.state_mu);
       char ep[256];
       auto k_api = MIXR_STR("api_url");
       mixrauth_var(k_api.c_str(), ep, sizeof(ep), "");
-      g_ctx.remote_endpoint.set_cstr(ep, base_d);
+      g_ctx.remote_endpoint.set_cstr(ep, g_ctx.engine.baseline_digest());
       secure_zero(ep, sizeof(ep));
-    }
-    LeaveCriticalSection(&g_ctx.state_mu);
-
-    if (watchdog_dead) {
-      on_silent_threat(THREAT_THREAD_UNHIDDEN, nullptr);
-      InterlockedExchange(&g_ctx.session_lost, 1);
-      InterlockedExchange(&g_ctx.running, 0);
-      ExitProcess(2u);
+      LeaveCriticalSection(&g_ctx.state_mu);
     }
   }
 }
@@ -569,7 +397,7 @@ static void on_heartbeat_tick(int code, const char* /*msg*/, const MixrSession* 
 static void on_session_invalid(int /*code*/, const char* msg, void* /*userdata*/) {
   InterlockedExchange(&g_ctx.session_lost, 1);
   InterlockedExchange(&g_ctx.running, 0);
-  if (g_ctx.stop_event) SetEvent(g_ctx.stop_event);
+  g_ctx.engine.disable_peer_watchdog();
 
   EnterCriticalSection(&g_ctx.io_mu);
   printf("\n\n授权会话已失效: %s\n", (msg && msg[0]) ? msg : "请重新启动登录");
@@ -820,10 +648,7 @@ static void action_show_account(void) {
   char        dur[64], exp[64], hwid[64];
 
   if (mixrauth_heartbeat(&sess) == MIXRAUTH_OK) {
-    EnterCriticalSection(&g_ctx.state_mu);
-    g_ctx.hb_alive_ms.set(kuser::interrupt_time_ms(), g_ctx.guard.baseline_digest());
-    if (sess.heartbeat_interval > 0) g_ctx.hb_interval_sec = sess.heartbeat_interval;
-    LeaveCriticalSection(&g_ctx.state_mu);
+    (void)g_ctx.engine.peer_ping(calc_peer_hb_gap_ms(sess.heartbeat_interval));
   } else {
     if (!mixrauth_get_session(&sess)) {
       printf("状态获取失败: %s\n", mixrauth_last_msg());
@@ -1012,14 +837,9 @@ static int run_login_prompt(const MixrAppInfo* app, MixrSession* out_session) {
 /* ==================== 主入口 ==================== */
 
 static void stop_background_workers(void) {
-  InterlockedExchange(&g_ctx.hb_started, 0);
-  if (g_ctx.stop_event) SetEvent(g_ctx.stop_event);
-  if (g_ctx.watchdog_thread) {
-    WaitForSingleObject(g_ctx.watchdog_thread, 3000u);
-    CloseHandle(g_ctx.watchdog_thread);
-    g_ctx.watchdog_thread = NULL;
-  }
+  g_ctx.engine.disable_peer_watchdog();
   mixrauth_stop_heartbeat();
+  g_ctx.engine.stop();
 }
 
 int main(void) {
@@ -1036,42 +856,41 @@ int main(void) {
   g_ctx.running           = 1;
   g_ctx.session_lost      = 0;
   g_ctx.hb_hidden         = 0;
-  g_ctx.hb_started        = 0;
-  g_ctx.watchdog_booted   = 0;
   g_ctx.threat_reported   = 0;
-  g_ctx.async_flags       = THREAT_NONE;
-  g_ctx.watchdog_spawn_ms = 0ULL;
-  g_ctx.stop_event        = CreateEventW(NULL, TRUE, FALSE, NULL);
-  g_ctx.watchdog_thread   = NULL;
   g_ctx.rule_payload_len  = 0u;
-  g_ctx.hb_interval_sec   = 30;
   g_ctx.last_vars_version = 0;
   g_ctx.last_expr[0]      = '\0';
   SetConsoleCtrlHandler(on_console_ctrl, TRUE);
 
-  /* 1. 静默启动满配内核加固 + 主线程反调试隐藏 + 互锁 Guard 基线 + TLS 回调执行证明核验 */
-  HardenOptions hopts{};
-  hopts.prohibit_dynamic_code = true;
-  hopts.microsoft_signed_only = true;
-  (void)harden_process(hopts);
+  /* 1. 注册本软件的关键业务/SDK 函数与网络 API，并一键启动独立防破解引擎 GuardEngine */
+  g_ctx.engine.watch_function(&mixrauth_init);
+  g_ctx.engine.watch_function(&mixrauth_login);
+  g_ctx.engine.watch_function(&mixrauth_trial);
+  g_ctx.engine.watch_function(&mixrauth_query);
+  g_ctx.engine.watch_function(&mixrauth_unbind);
+  g_ctx.engine.watch_function(&mixrauth_call);
+  g_ctx.engine.watch_function(&mixrauth_heartbeat);
+  g_ctx.engine.watch_function(&verify_runtime_gate);
+  MIXR_GUARD_WATCH_SYS_API(g_ctx.engine, L"winhttp.dll", "WinHttpConnect");
+  MIXR_GUARD_WATCH_SYS_API(g_ctx.engine, L"winhttp.dll", "WinHttpOpenRequest");
+  MIXR_GUARD_WATCH_SYS_API(g_ctx.engine, L"winhttp.dll", "WinHttpSendRequest");
+  MIXR_GUARD_WATCH_SYS_API(g_ctx.engine, L"winhttp.dll", "WinHttpReceiveResponse");
+  MIXR_GUARD_WATCH_SYS_API(g_ctx.engine, L"winhttp.dll", "WinHttpQueryDataAvailable");
+  MIXR_GUARD_WATCH_SYS_API(g_ctx.engine, L"winhttp.dll", "WinHttpReadData");
 
-  uint32_t hide_flag = debug::hide_thread_from_debugger(GetCurrentThread());
-  g_ctx.guard.init();
+  GuardConfig gcfg{};
+  gcfg.policy                       = POLICY_PARANOID;
+  gcfg.enforce_mask                 = kAppEnforceMask;
+  gcfg.harden.prohibit_dynamic_code = true;
+  gcfg.harden.microsoft_signed_only = true;
+  gcfg.watchdog_interval_ms         = 2000u;
+  gcfg.min_enforce_delay_ms         = 4000ULL;
+  gcfg.max_enforce_delay_ms         = 10000ULL;
+  gcfg.on_threat                    = on_silent_threat;
+  gcfg.on_enforce                   = on_guard_enforce;
+  g_ctx.engine.start(gcfg);
 
-  DelayedEnforcer enforcer(4000ULL, 10000ULL, kAppEnforceMask, on_silent_threat, nullptr);
-  g_ctx.enforcer = &enforcer;
-  if (g_tls_early_flags != THREAT_NONE) enforcer.record(g_tls_early_flags);
-  if (hide_flag != THREAT_NONE) enforcer.record(hide_flag);
-#if MIXR_GUARD_ENABLED
-  {
-    uint64_t expect_tls = hash::splitmix64(kTlsProofSalt ^ static_cast<uint64_t>(GetCurrentProcessId()));
-    if (opaque_barrier(g_tls_ran_proof) != opaque_barrier(expect_tls)) {
-      enforcer.record(THREAT_CODE_TAMPER);
-    }
-  }
-#endif
-
-  /* 2. 采集本机真实硬件指纹并连接服务端（自动上报 EXE SHA-256 指纹） */
+  /* 2. 采集本机真实硬件指纹并连接服务端（自动上报 EXE 指纹） */
   collect_machine_hwid(hwid);
   {
     auto url = MIXR_STR(APP_SERVER_URL);
@@ -1084,7 +903,7 @@ int main(void) {
 
   if (!MIXR_OPAQUE_EQ(rc, MIXRAUTH_OK) || !mixrauth_is_initialized()) {
     printf("无法连接服务器: %s\n", mixrauth_last_msg());
-    if (g_ctx.stop_event) CloseHandle(g_ctx.stop_event);
+    stop_background_workers();
     DeleteCriticalSection(&g_ctx.state_mu);
     DeleteCriticalSection(&g_ctx.io_mu);
     return 1;
@@ -1093,32 +912,17 @@ int main(void) {
   if (app.update.has_update && app.update.force_update) {
     printf("当前版本 (%s) 已停用，请更新至 %s。\n", APP_VERSION, app.update.latest_version);
     if (app.update.update_url[0]) printf("下载地址: %s\n", app.update.update_url);
+    stop_background_workers();
     mixrauth_cleanup();
-    if (g_ctx.stop_event) CloseHandle(g_ctx.stop_event);
     DeleteCriticalSection(&g_ctx.state_mu);
     DeleteCriticalSection(&g_ctx.io_mu);
     return 1;
   }
 
-  /* 3. 登录前即动态创建后台隐藏防破解守护线程（停在卡密输入界面同样受保护） */
-  {
-    using PfnCreateThread = HANDLE(WINAPI*)(LPSECURITY_ATTRIBUTES, SIZE_T, LPTHREAD_START_ROUTINE, LPVOID, DWORD, LPDWORD);
-    auto pCreateThread    = MIXR_RESOLVE_SYS_API(L"kernel32.dll", "CreateThread", PfnCreateThread);
-    g_ctx.watchdog_spawn_ms = kuser::interrupt_time_ms();
-    EnterCriticalSection(&g_ctx.state_mu);
-    g_ctx.watchdog_alive_ms.set(g_ctx.watchdog_spawn_ms, g_ctx.guard.baseline_digest());
-    LeaveCriticalSection(&g_ctx.state_mu);
-    g_ctx.watchdog_thread = pCreateThread ? pCreateThread(NULL, 0, guard_watchdog_proc, NULL, 0, NULL) : NULL;
-    if (!g_ctx.watchdog_thread) {
-      enforcer.record(THREAT_THREAD_UNHIDDEN);
-    }
-  }
-
-  /* 4. 直接输入卡密登录 + 双重核验已建立真实会话凭证 */
+  /* 3. 直接输入卡密登录 + 双重核验已建立真实会话凭证 */
   if (!run_login_prompt(&app, &session)) {
     stop_background_workers();
     mixrauth_cleanup();
-    if (g_ctx.stop_event) CloseHandle(g_ctx.stop_event);
     DeleteCriticalSection(&g_ctx.state_mu);
     DeleteCriticalSection(&g_ctx.io_mu);
     return 0;
@@ -1132,7 +936,6 @@ int main(void) {
       secure_zero(&verified_sess, sizeof(verified_sess));
       stop_background_workers();
       mixrauth_cleanup();
-      if (g_ctx.stop_event) CloseHandle(g_ctx.stop_event);
       DeleteCriticalSection(&g_ctx.state_mu);
       DeleteCriticalSection(&g_ctx.io_mu);
       return 2;
@@ -1140,19 +943,17 @@ int main(void) {
     secure_zero(&verified_sess, sizeof(verified_sess));
   }
 
-  /* 5. 登录成功后全自动就绪：绑定授权印章 + 补报登录前命中风控 + 加载云端配置/规则/历史 + 启动心跳 */
-  uint32_t pending_flags = THREAT_NONE;
+  /* 4. 登录成功后全自动就绪：绑定授权印章 + 补报登录前命中风控 + 加载云端配置/规则/历史 + 启动双向互锁心跳 */
   EnterCriticalSection(&g_ctx.state_mu);
-  g_ctx.license_seal.set(kSealValidMagic, g_ctx.guard.baseline_digest());
-  g_ctx.hb_alive_ms.set(kuser::interrupt_time_ms(), g_ctx.guard.baseline_digest());
-  g_ctx.hb_interval_sec   = session.heartbeat_interval > 0 ? session.heartbeat_interval : 30;
+  g_ctx.license_seal.set(kSealValidMagic, g_ctx.engine.baseline_digest());
   g_ctx.last_vars_version = session.vars_version;
-  if (g_ctx.enforcer) pending_flags = g_ctx.enforcer->accumulated_flags();
   LeaveCriticalSection(&g_ctx.state_mu);
-  if (pending_flags != THREAT_NONE) on_silent_threat(pending_flags, nullptr);
+
+  uint32_t pending_flags = g_ctx.engine.accumulated_flags();
+  if (pending_flags != THREAT_NONE) on_silent_threat(pending_flags, nullptr, nullptr);
 
   auto_bootstrap_cloud_state();
-  InterlockedExchange(&g_ctx.hb_started, 1);
+  g_ctx.engine.enable_peer_watchdog(calc_peer_hb_gap_ms(session.heartbeat_interval));
   mixrauth_start_heartbeat(on_session_invalid, 0, on_heartbeat_tick, NULL);
 
   {
@@ -1226,16 +1027,12 @@ int main(void) {
 
   EnterCriticalSection(&g_ctx.state_mu);
   g_ctx.license_seal.set(0u, 0ULL);
-  g_ctx.watchdog_alive_ms.set(0ULL, 0ULL);
-  g_ctx.hb_alive_ms.set(0ULL, 0ULL);
   g_ctx.remote_endpoint.clear();
   g_ctx.rule_payload.clear();
   g_ctx.self_sha_baseline.clear();
-  g_ctx.enforcer = nullptr;
   LeaveCriticalSection(&g_ctx.state_mu);
 
   mixrauth_cleanup();
-  if (g_ctx.stop_event) CloseHandle(g_ctx.stop_event);
   DeleteCriticalSection(&g_ctx.state_mu);
   DeleteCriticalSection(&g_ctx.io_mu);
   return InterlockedCompareExchange(&g_ctx.session_lost, 0, 0) ? 2 : 0;

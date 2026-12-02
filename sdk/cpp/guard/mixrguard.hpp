@@ -14,9 +14,9 @@
  *   7. AI-MCP 命名管道与逆向工具环境探针（anti_tooling.hpp）
  *   8. 互锁 Guard 网络、校验值密钥派生耦合与延迟静默处置（本文件）
  *
- * 与 mixrauth 的松耦合对接方式：
- *   在 DelayedEnforcer 回调里调用 mixrauth_report("report", reason, detail, 1) 即可，
- *   两个模块互不引用、可完全独立使用。
+ * 业务对接方式：
+ *   在 GuardEngine::on_threat 或 DelayedEnforcer 回调里上报至你自己的风控日志/后端即可，
+ *   本模块完全独立、不依赖任何外部授权 SDK。
  */
 
 #include "guard_common.hpp"
@@ -62,7 +62,7 @@ MIXR_GUARD_FORCEINLINE void append_tag(char* out, size_t cap, size_t* pos, const
 
 /**
  * 将 ThreatFlag 位掩码格式化为紧凑 ASCII 原因串（例如 "dbg_nt|code_tamper"），
- * 可直接传给风控日志或 mixrauth_report(...)；内部标签均经编译期加密，不在 .rdata 留明文。
+ * 可直接传给风控日志或任意后端上报接口；内部标签均经编译期加密，不在 .rdata 留明文。
  */
 inline const char* format_threat_reason(uint32_t flags, char* out_buf, size_t buf_size) noexcept {
   if (!out_buf || buf_size == 0u) return "";
@@ -297,5 +297,8 @@ class InterlockedGuard {
 
 } /* namespace guard */
 } /* namespace mixr */
+
+/* 开箱即用通用运行时门面（GuardEngine + MIXR_GUARD_INSTALL_TLS / MIXR_GUARD_GATE / MIXR_GUARD_WATCH_SYS_API） */
+#include "guard_engine.hpp"
 
 #endif /* MIXR_GUARD_HPP */

@@ -184,7 +184,7 @@ MIXR_GUARD_FORCEINLINE bool is_address_in_legit_image(const void* addr, HMODULE*
 /* ==================== 2. 函数头 Inline Hook 与 0xCC 软断点检测 ==================== */
 
 /**
- * 检查任意函数（业务函数 / mixrauth_* / 系统 API）头部是否被注入 Inline Hook 或 0xCC 软断点。
+ * 检查任意函数（业务函数 / 授权接口 / 系统 API）头部是否被注入 Inline Hook 或 0xCC 软断点。
  * - 自动跟随同模块内相对 JMP（兼容 MSVC 增量链接 ILT 跳板，零误报）；
  * - 遇到 ret (0xC3) 停止扫描后续字节，避免误判函数尾部编译器 0xCC 对齐填充；
  * - 若跳转目标跳出所属模块或落入未背书内存，则判定为 Inline Hook。

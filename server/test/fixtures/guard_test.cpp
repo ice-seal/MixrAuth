@@ -13,15 +13,7 @@
 
 using namespace mixr::guard;
 
-static volatile LONG     g_tls_ran   = 0;
-static volatile uint32_t g_tls_flags = 0xFFFFFFFFu;
-
-static void on_tls_probe(uint32_t flags) noexcept {
-  g_tls_flags = flags;
-  InterlockedExchange(&g_tls_ran, 1);
-}
-
-MIXR_GUARD_REGISTER_TLS_PROBE(on_tls_probe)
+MIXR_GUARD_INSTALL_TLS()
 
 static int fail(const char* tag, const char* detail) {
   std::fprintf(stderr, "[GUARD_FAIL] %s: %s\n", tag, detail ? detail : "");
@@ -74,11 +66,11 @@ int main(int argc, char** argv) {
     return 0;
   }
 
-  /* 0. TLS Callback 必须早于 main() 触发且正常环境下无误报 */
-  if (InterlockedCompareExchange(&g_tls_ran, 0, 0) != 1) {
-    return fail("tls_not_executed", "TLS callback did not execute before main()");
+  /* 0. MIXR_GUARD_INSTALL_TLS() 的 TLS Callback 必须早于 main() 触发且正常环境下无误报 */
+  if (detail::tls_proof_state().ran_proof != detail::expected_tls_proof()) {
+    return fail("tls_not_executed", "TLS callback did not execute or proof mismatch before main()");
   }
-  if (g_tls_flags != THREAT_NONE) {
+  if (detail::tls_proof_state().early_flags != THREAT_NONE) {
     return fail("tls_false_positive", "TLS probe reported unexpected threat in clean run");
   }
 
@@ -384,6 +376,79 @@ int main(int argc, char** argv) {
       }
       if (biz_tier.get_with_integrity(poisoned_d, &tier_ok) != 0 || tier_ok) {
         return fail("interlocked_silent_fail", "bound ProtectedValue did not silently fail on poisoned digest");
+      }
+    }
+
+    /* 7a-3. GuardEngine 通用独立引擎全流程验证（无 mixrauth 依赖：函数监控 + API 监控 + 守护线程 + peer_ping + 自动延迟处置） */
+    {
+      struct EngCbState {
+        volatile LONG threat_hits;
+        volatile LONG enforce_hits;
+        uint32_t      threat_flags;
+        uint32_t      enforce_flags;
+      } st{0, 0, THREAT_NONE, THREAT_NONE};
+
+      auto on_th = [](uint32_t f, const char* /*reason*/, void* ud) {
+        auto* s = static_cast<EngCbState*>(ud);
+        s->threat_flags |= f;
+        InterlockedIncrement(&s->threat_hits);
+      };
+      auto on_en = [](uint32_t f, void* ud) {
+        auto* s = static_cast<EngCbState*>(ud);
+        s->enforce_flags |= f;
+        InterlockedIncrement(&s->enforce_hits);
+      };
+
+      GuardEngine eng;
+      if (!eng.watch_function(&patchable_target_fn)) {
+        return fail("engine_watch_fn", "watch_function failed");
+      }
+      if (!MIXR_GUARD_WATCH_SYS_API(eng, L"ntdll.dll", "NtQueryInformationProcess")) {
+        return fail("engine_watch_api", "MIXR_GUARD_WATCH_SYS_API failed");
+      }
+
+      GuardConfig ecfg{};
+      ecfg.policy               = POLICY_STRICT;
+      ecfg.harden_on_start      = false; /* 留待 7c 模拟 .text 修改后再于步骤 9 测试 harden_process */
+      ecfg.hide_main_thread     = false;
+      ecfg.enable_watchdog      = true;
+      ecfg.watchdog_interval_ms = 200u;
+      ecfg.min_enforce_delay_ms = 120ULL;
+      ecfg.max_enforce_delay_ms = 200ULL;
+      ecfg.exit_on_enforce      = false;
+      ecfg.on_threat            = on_th;
+      ecfg.on_enforce           = on_en;
+      ecfg.userdata             = &st;
+      if (!eng.start(ecfg)) return fail("engine_start", "GuardEngine start failed");
+
+      eng.enable_peer_watchdog(60000ULL);
+      if (!eng.peer_ping()) return fail("engine_peer_ping", "peer_ping failed on healthy engine");
+
+      uint64_t live_d = 0ULL;
+      if (!MIXR_GUARD_GATE(eng, &live_d) || live_d != eng.baseline_digest()) {
+        eng.stop();
+        return fail("engine_gate_healthy", "MIXR_GUARD_GATE failed on healthy process");
+      }
+
+      /* 模拟活体 CE-MCP 管道，验证独立后台隐藏守护线程在无主线程操作时自动捕获并延迟触发 on_enforce */
+      auto   pipe_nm = MIXR_WSTR(L"\\\\.\\pipe\\ce_mcp_engine_e2e_88");
+      HANDLE hp      = CreateNamedPipeW(
+          pipe_nm.c_str(), PIPE_ACCESS_INBOUND, PIPE_TYPE_BYTE | PIPE_NOWAIT, 1, 256, 256, 0, nullptr);
+      if (hp == INVALID_HANDLE_VALUE) {
+        eng.stop();
+        return fail("engine_pipe_create", "CreateNamedPipeW failed");
+      }
+      for (int wait_i = 0; wait_i < 25 && InterlockedCompareExchange(&st.enforce_hits, 0, 0) == 0; ++wait_i) {
+        Sleep(100);
+      }
+      CloseHandle(hp);
+      eng.stop();
+
+      if (InterlockedCompareExchange(&st.threat_hits, 0, 0) != 1 || (st.threat_flags & THREAT_MCP_PIPE) == 0u) {
+        return fail("engine_auto_threat", "watchdog did not fire on_threat for live MCP pipe");
+      }
+      if (InterlockedCompareExchange(&st.enforce_hits, 0, 0) != 1 || (st.enforce_flags & THREAT_MCP_PIPE) == 0u) {
+        return fail("engine_auto_enforce", "watchdog did not fire delayed on_enforce for live MCP pipe");
       }
     }
 

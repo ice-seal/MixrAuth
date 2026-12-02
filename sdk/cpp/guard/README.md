@@ -1,121 +1,132 @@
-# MixrGuard — 独立 Windows C++17 防破解加固模块
+# MixrGuard — 独立 C++17 Windows 防破解模块
 
-`MixrGuard` 是一套 **Header-Only（纯头文件）、零第三方依赖、与 `mixrauth` 验证 SDK 双向零依赖** 的 Windows C++17 防破解模块，供开发者直接嵌入自己的业务代码与授权调用点。
+**Header-Only · 零第三方依赖 · 零额外 `.lib` 链接 · 零杀软误报 · 完全独立于授权 SDK**
 
-- **彻底解耦**：不依赖 `mixrauth.h` / `mixrauth.cpp`，也不额外链接 `bcrypt.lib` / `winhttp.lib` / `psapi.lib`（仅依赖默认 `kernel32.lib`）；
-- **杀软友好**：全程仅采用只读验证、微软官方 `SetProcessMitigationPolicy` 内核缓解与内核只读共享页 `KUSER_SHARED_DATA`，**绝不覆写 `ntdll.dll`，绝不分配 RWX Syscall Shellcode**；
-- **防单点爆破**：纯头文件 + `__forceinline` + 逐调用点编译期随机种子，将暗桩分散编译进业务函数内部，无单一 `check()` 入口可供一刀切 NOP；
-- **开发调试友好**：`_DEBUG` 模式下默认关闭侵入式防护（`MIXR_GUARD_ENABLED=0`），Release 自动开启（也可在 `#include` 前 `#define MIXR_GUARD_ENABLED 1` 手动控制）。
+任意 Windows C++17 软件（桌面 GUI、Qt/ImGui、控制台工具、商业插件、游戏客户端等）只需将整个 `guard/` 目录复制到自己工程中，包含 `#include "guard/mixrguard.hpp"`，即可在 **5~10 行代码** 内接入完整的商用级运行时防破解能力，无需引入 `mixrauth` 或任何外部库。
 
 ---
 
-## 模块文件一览
+## 模块结构
 
-既可一键 `#include "guard/mixrguard.hpp"`，也可按需单独引入单个子头文件：
-
-| 文件 | 防御维度 | 核心能力 |
-| --- | --- | --- |
-| `guard_common.hpp` | 公共底座 | 硬实锤/软告警双层威胁位掩码、FNV-1a、安全擦除、只读 `KUSER_SHARED_DATA` 时钟与熵源 |
-| `obf_string.hpp` | 防静态 / AI-IDA MCP | `MIXR_STR` / `MIXR_WSTR` 编译期随机密钥字符串加密 + RAII 栈擦除（`/O2` 下 `.rdata` 零明文） |
-| `api_resolver.hpp` | 防静态 / 防 DLL 劫持 | `MIXR_RESOLVE_SYS_API` / `MIXR_LOAD_SYS_API` 隐藏敏感 API 导入 + `System32/SysWOW64` 路径核验 |
-| `opaque_mba.hpp` | 防单字节爆破 / 符号执行 | MBA 混合布尔算术 + 环境绑定不透明谓词（`MIXR_OPAQUE_EQ` / `MIXR_OPAQUE_TRUE`） |
-| `protected_mem.hpp` | 防 CE 内存扫描 / 改值 | `ProtectedValue<T>` / `ProtectedBytes<N>` 动态随机掩码 + 地址绑定 MAC + `rotate()` + 校验值密钥派生耦合 |
-| `process_hardening.hpp` | OS 内核级进程加固 | `harden_process()`：`SetProcessMitigationPolicy` + `SetDllDirectoryW(L"")` + 进程 DACL 收紧 |
-| `anti_debug.hpp` | 多维动态反调试 | TLS Callback 启动抢跑、PEB、`KdDebuggerEnabled`、NT 三项查询、`ThreadHideFromDebugger` 反向核验、`DR0–DR3`、`PAGE_GUARD`、SEH 句柄陷阱、时序检测 |
-| `anti_hook.hpp` | 防 Hook / 防注入 / 代码完整性 | `QueryWorkingSetEx` CoW 改页检测、磁盘原件只读比对、IAT 核验、防 Speedhack 时钟、`MIXR_VERIFY_CALLER_LEGIT()`、线程入口与 Manual-Map 扫描、`CodeRegionGuard` |
-| `anti_tooling.hpp` | 防 AI-MCP / 逆向工具 | 只读枚举 `\\.\pipe\*` 捕获 CE/IDA MCP 与 Frida 管道、已加载注入模块审计、可选强力驱动与进程探针 |
-| `mixrguard.hpp` | 一键聚合 + 反试错处置 | `InterlockedGuard` 互锁校验链、`DelayedEnforcer` 延迟静默处置器、`format_threat_reason`（加密标签） |
+| 头文件 | 职责 |
+| --- | --- |
+| `mixrguard.hpp` | 唯一对外聚合入口（包含下方全部组件与 `GuardEngine`） |
+| `guard_engine.hpp` | **开箱即用运行时引擎 `GuardEngine`**（一键封装内核加固、TLS 执行证明、隐藏守护线程、函数/API 监控、双向线程互锁与随机延迟处置） |
+| `process_hardening.hpp` | Windows 内核级缓解策略（`SetProcessMitigationPolicy`、禁止当前目录 DLL 加载、进程 DACL 防 `OpenProcess` 内存读写） |
+| `obf_string.hpp` | 编译期滚动随机密钥字符串加密 `MIXR_STR` / `MIXR_WSTR`（RAII 析构自动擦除栈内存，`.rdata` 零明文） |
+| `api_resolver.hpp` | 动态加密解析系统 DLL 导出 API（不进 IAT，自动核验模块位于 `System32/SysWOW64` 防 DLL 劫持） |
+| `opaque_mba.hpp` | MBA 算术混淆 + 环境绑定不透明谓词（`MIXR_OPAQUE_EQ` / `MIXR_OPAQUE_TRUE`） |
+| `protected_mem.hpp` | 动态随机掩码 + MAC 完整性校验容器 `ProtectedValue<T>` / `ProtectedBytes<N>`（抗 CE 扫描与改内存） |
+| `anti_debug.hpp` | 直接内联 PEB（`BeingDebugged`/`NtGlobalFlag`/`ProcessHeap`）、`NtQueryInformationProcess` 三项、内核调试器、全线程 `DR0-DR3` 硬件断点、`PAGE_GUARD`、SEH 句柄陷阱、`KUSER_SHARED_DATA + __rdtsc` 双时钟与 `ThreadHideFromDebugger` 反向核验 |
+| `anti_hook.hpp` | 函数头 Inline Hook 检测、**全 `.text` 写时复制（CoW）批扫描**（即使改完还原仍留痕捕获）、系统 API 磁盘原件只读比对、IAT 合法性、防变速时钟、调用者 `_ReturnAddress()` 校验、线程起始地址审计与 Manual-Map 扫描 |
+| `anti_tooling.hpp` | 只读枚举 `\\.\pipe\*` 捕获 AI-MCP（CE-MCP / IDA-MCP / Frida）桥接管道、已加载注入模块审计、分析驱动与工具进程探针 |
 
 ---
 
-## 快速接入示例（保护业务代码 + 松耦合对接 `mixrauth`）
+## 5 分钟快速接入
+
+### 1. 复制目录并启用 C++17
+将 `guard/` 整个文件夹复制到你的项目包含目录即可，无需链接额外 `.lib`。推荐 Release 开启：
+- MSVC 编译：`/std:c++17 /O2 /guard:cf`
+- MSVC 链接：`/GUARD:CF /CETCOMPAT /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT`
+
+> **Debug 友好**：在 `_DEBUG` 构建下，`MIXR_GUARD_ENABLED` 默认为 `0`，侵入式反调试与进程限制自动退让，不干扰 VS F5 本地调试；`Release` 自动全量生效。
+
+### 2. 最小接入示例（纯独立软件，不依赖任何授权 SDK）
 
 ```cpp
-#include "mixrauth.h"
 #include "guard/mixrguard.hpp"
 
 using namespace mixr::guard;
 
-/* 可选：在 main() 执行前通过 TLS Callback 抢跑一次反调试探针（Release 生效） */
-static volatile uint32_t g_early_flags = THREAT_NONE;
-static void on_early_threat(uint32_t f) noexcept { g_early_flags |= f; }
-MIXR_GUARD_REGISTER_TLS_CALLBACK(on_early_threat)
+// [可选，推荐] 放在主程序单个 .cpp 全局作用域：
+// 注册 main() 前的 TLS 反调试抢跑探针，并内置“防 PE 头清零 TLS 目录”证明
+MIXR_GUARD_INSTALL_TLS()
 
-/* 命中异常时的静默回调：仅在此处按需桥接 mixrauth_report，模块间零耦合 */
-static void on_first_threat(uint32_t flags, void* /*ud*/) {
-  char reason[128];
-  format_threat_reason(flags, reason, sizeof(reason));
-  if (mixrauth_is_logged_in()) {
-    /* 硬实锤可直接联动服务端封卡（ban_card = 1），软告警仅留痕（ban_card = 0） */
-    mixrauth_report(has_hard_threat(flags) ? "report" : "warn", reason, nullptr, has_hard_threat(flags) ? 1 : 0);
-  }
+static GuardEngine          g_guard;
+static ProtectedValue<int>  g_vip_level; // 受完整性摘要耦合保护的敏感业务状态
+
+static bool check_license_core() {
+  // 你的核心授权/校验逻辑...
+  return true;
 }
 
-static int run_paid_feature(InterlockedGuard& guard, ProtectedValue<int>& licensed, uint64_t live_digest) {
-  if (MIXR_VERIFY_CALLER_LEGIT() != THREAT_NONE) return -1;
-  bool ok = false;
-  /* 校验值密钥派生耦合：若 .text 被改字节或命中硬实锤，此处静默解密失败返回 0 */
-  int tier = licensed.get_with_integrity(live_digest, &ok);
-  if (!MIXR_OPAQUE_TRUE(ok) || !MIXR_OPAQUE_EQ(tier, 1)) return -1;
-  licensed.rotate(live_digest);
-  return 0;
+static void on_threat_detected(uint32_t flags, const char* reason, void* /*ud*/) {
+  // 首次命中威胁时静默回调（锁外调用，可安全上报到你自己的风控日志/后端/mixrauth_report）
+  (void)flags;
+  (void)reason;
+}
+
+static void on_enforce_exit(uint32_t /*flags*/, void* /*ud*/) {
+  // 随机延迟窗口到期前执行业务清理（如擦除密钥、释放句柄），返回后引擎按配置退出进程
+  g_vip_level.set(0, 0ULL);
 }
 
 int main() {
-  /* 1. 进程启动最开头启用 OS 内核缓解（默认安全档，对常规原生 C++ 零副作用） */
-  harden_process();
+  // 1. 注册你需要重点看护的自有业务函数与关键系统 API（API 名称编译期与运行期全程密文）
+  g_guard.watch_function(&check_license_core);
+  MIXR_GUARD_WATCH_SYS_API(g_guard, L"ws2_32.dll", "WSASend");
 
-  /* 2. 用编译期加密隐藏服务端地址与 P-256 公钥（不在 .rdata 留明文） */
-  auto url = MIXR_STR("https://auth.example.com");
-  auto pub = MIXR_STR("YOUR_P256_PUBLIC_KEY_BASE64");
-  MixrAppInfo app{};
-  MixrSession sess{};
-  if (mixrauth_init(url.c_str(), "demo", pub.c_str(), "1.0.0", "YOUR-HWID", &app) != MIXRAUTH_OK) {
-    return 1;
+  // 2. 启动防破解引擎（自动完成内核加固 + 主线程隐藏 + TLS 证明核验 + 隐藏后台守护线程）
+  GuardConfig cfg{};
+  cfg.policy               = POLICY_BALANCED; // 桌面通用软件推荐 BALANCED；高对抗可选 STRICT / PARANOID
+  cfg.watchdog_interval_ms = 2000u;           // 后台静默巡检周期（毫秒）
+  cfg.min_enforce_delay_ms = 4000ULL;         // 随机延迟静默处置窗口下限
+  cfg.max_enforce_delay_ms = 10000ULL;        // 随机延迟静默处置窗口上限
+  cfg.on_threat            = on_threat_detected;
+  cfg.on_enforce           = on_enforce_exit;
+  g_guard.start(cfg);
+
+  // 3. 把业务敏感变量绑定到引擎的代码完整性基线摘要（一旦 .text 被 patch，读取静默返回无效）
+  if (check_license_core()) {
+    g_vip_level.set(1, g_guard.baseline_digest());
   }
 
-  /* 3. 建立互锁 Guard 基线与延迟静默处置器（随机延迟 5~15 秒后再在本地生效，打断试错定位） */
-  InterlockedGuard guard;
-  guard.init();
-  DelayedEnforcer enforcer(5000ULL, 15000ULL, THREAT_HARD_MASK | THREAT_MCP_PIPE, on_first_threat, nullptr);
-  if (g_early_flags != THREAT_NONE) enforcer.record(g_early_flags);
-
-  /* 4. 登录成功并用动态掩码容器绑定代码完整性摘要（CE 扫不到 0/1） */
-  ProtectedValue<int> licensed(0, guard.baseline_digest());
-  if (MIXR_OPAQUE_EQ(mixrauth_login("YOUR-CARD-KEY", &sess), MIXRAUTH_OK)) {
-    licensed.set(1, guard.baseline_digest());
+  // 4. 在核心业务入口 1 行门控检查（自动查调用者返回地址 + 守护线程活性 + .text CoW + 全线程硬件断点）
+  uint64_t live_digest = 0ULL;
+  if (!MIXR_GUARD_GATE(g_guard, &live_digest)) {
+    return 2;
+  }
+  bool ok = false;
+  if (!MIXR_OPAQUE_TRUE(g_vip_level.get_with_integrity(live_digest, &ok) == 1 && ok)) {
+    return 2;
   }
 
-  /* 5. 在业务循环或心跳回调中周期性触发脉冲巡检 */
-  uint32_t flags       = THREAT_NONE;
-  uint64_t live_digest = guard.pulse(POLICY_BALANCED, &flags);
-  enforcer.record(flags);
-
-  if (!enforcer.should_enforce()) {
-    run_paid_feature(guard, licensed, live_digest);
-  }
-
-  mixrauth_cleanup();
+  // 5. 正常退出时停止守护线程
+  g_guard.stop();
   return 0;
+}
+```
+
+### 3. 如果你的软件有后台工作/心跳线程（可选：双向存活互锁）
+
+如果你的软件本身有定时心跳线程或核心工作线程，只需接入 2 行即可开启**守护线程 ↔ 业务线程双向互锁**（挂起或 patch 任意一方都会被另一方立刻抓获）：
+
+```cpp
+// 启动业务/心跳线程前启用外部线程监控（允许最大打卡间隔，如 120 秒）
+g_guard.enable_peer_watchdog(120000ULL);
+
+// 在业务/心跳线程入口隐藏自身，并在每次健康周期打卡：
+void my_worker_loop() {
+  g_guard.hide_current_thread();
+  while (running) {
+    if (do_heartbeat_ok()) {
+      // 刷新自身存活戳，同时反向核验守护线程是否仍活跃
+      g_guard.peer_ping();
+    }
+    Sleep(30000);
+  }
 }
 ```
 
 ---
 
-## 档位选择与防误杀指南
+## 档位选型建议
 
-- **`POLICY_BALANCED`（推荐默认）**：启用全套反调试、IAT 校验、`.text` 基线、防 Speedhack、线程入口审计、MCP 管道与注入模块审计。**不拦截被合法杀软/显卡 Overlay Hook 的系统 DLL，也不扫描本机普通软件进程**，适合直接发布给终端用户。
-- **`POLICY_STRICT`**：追加核心系统 API 的磁盘原件只读比对（`ntdll` / `kernel32`）与 Manual-Map 扫描。系统 DLL Hook 记为软告警 `THREAT_SYS_API_HOOK`，建议默认仅上报风控日志，不直接封卡。
-- **`POLICY_PARANOID`**：追加 CE 驱动设备与本机逆向工具进程扫描（仅建议用于高对抗场景的发布版）。
-- **`HardenOptions` 强力选项**：
-  - `prohibit_dynamic_code = true`：若你的程序**不含** Lua/JS/.NET 等 JIT 引擎，强烈建议开启，可由 Windows 内核直接封死 RWX 跳板与 Shellcode 分配；
-  - `microsoft_signed_only = true`：仅当程序不加载任何第三方未微软签名 DLL 时开启。
+| 场景 | 推荐 `cfg.policy` | `cfg.harden` 强力选项 |
+| --- | --- | --- |
+| 普通面向大众的桌面商业软件（含插件/第三方未签名 DLL） | `POLICY_BALANCED` | 默认即可（`prohibit_dynamic_code = false`, `microsoft_signed_only = false`） |
+| 含 JS / Lua / .NET JIT 的软件 | `POLICY_BALANCED` 或 `POLICY_STRICT` | `prohibit_dynamic_code = false`（勿禁用 JIT 所需的动态代码页） |
+| 纯原生 C++ 商业工具 / 高对抗软件（如计算器/交易客户端/无第三方未签名 DLL） | `POLICY_STRICT` 或 `POLICY_PARANOID` | 可开启 `prohibit_dynamic_code = true`、`microsoft_signed_only = true` |
 
----
-
-## 与构建工具链 / MixrAuth 服务端的协同建议
-
-`MixrGuard` 负责纯源码层的运行期与编译期防线；若需进一步对抗有耐心的人工 F5 反编译与脱壳重打包，建议叠加：
-1. **编译期混淆**：使用基于 LLVM 的 `Polaris-Obfuscator` / `Hikari`（`clang-cl`）对业务核心文件开启控制流平坦化与线性 MBA；
-2. **发布加壳/虚拟化**：对调用授权验证的业务胶水函数配合商业虚拟化保护（如 VMProtect）并开启 MSVC 链接器 `/guard:cf /HIGHENTROPYVA /NXCOMPAT`；
-3. **MixrAuth 服务端终极防线**：将最终发布（加壳后）EXE 的 SHA-256 录进后台白名单并开启 `integrity_mode = enforce`，同时把核心算法/关键参数放进服务端**云函数 (`mixrauth_call`)** 与**远程变量 (`mixrauth_var`)**。
+> **提示**：`POLICY_PARANOID` 会扫描本机分析工具进程与驱动；如果你的目标用户群体包含开发者或系统运维，建议使用 `POLICY_BALANCED` 或 `POLICY_STRICT`（仅针对本进程调试器、篡改、注入与 AI-MCP 管道，对普通工具进程零误伤）。
