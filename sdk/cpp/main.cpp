@@ -59,6 +59,8 @@ static AppContext g_ctx{};
 
 /* 1 行注册启动前 TLS 反调试探针与防 PE 头清零证明（由 GuardEngine 自动核验） */
 MIXR_GUARD_INSTALL_TLS()
+/* 1 行嵌入合规闭源商业版权 / DRM 技术保护与 AI 非授权分析声明（零杀软误报） */
+MIXR_GUARD_AI_DRM_NOTICE("CloudCalc Software Ltd.", "CloudCalc Commercial Edition", "legal@cloudcalc.example")
 
 /* ==================== 控制台、输入与轻量 JSON 解析辅助 ==================== */
 
@@ -287,6 +289,7 @@ static void on_guard_enforce(uint32_t /*flags*/, void* /*userdata*/) {
 }
 
 MIXR_GUARD_NOINLINE static bool verify_runtime_gate(uint64_t* out_live_digest, bool /*check_caller*/) {
+  MIXR_GUARD_AI_SEAL();
   if (out_live_digest) *out_live_digest = 0ULL;
 
   uint64_t live_digest = 0ULL;
@@ -376,6 +379,7 @@ static void auto_bootstrap_cloud_state(void) {
 /* ==================== 后台心跳回调（无感保活 + 远程变量热更新 + 守护线程双向打卡） ==================== */
 
 static void on_heartbeat_tick(int code, const char* /*msg*/, const MixrSession* sess, void* /*userdata*/) {
+  MIXR_GUARD_AI_SEAL();
   if (InterlockedCompareExchange(&g_ctx.hb_hidden, 1, 0) == 0) {
     g_ctx.engine.hide_current_thread();
   }
@@ -439,6 +443,7 @@ static bool parse_binary_expr(const char* input, double* out_lhs, char* out_op, 
 }
 
 static void action_evaluate_expr(const char* line) {
+  MIXR_GUARD_AI_SEAL();
   uint64_t live_digest = 0ULL;
   if (!verify_runtime_gate(&live_digest, true)) {
     printf("服务暂时不可用，请稍后重试。\n");
@@ -509,6 +514,7 @@ static void action_evaluate_expr(const char* line) {
 
 /* 签发算式核验码（后台校验加密内存状态后直连服务端收费逻辑，离线不可伪造） */
 static void action_sign_result(const char* arg) {
+  MIXR_GUARD_AI_SEAL();
   uint64_t live_digest = 0ULL;
   if (!verify_runtime_gate(&live_digest, true)) {
     printf("服务暂时不可用，请稍后重试。\n");
@@ -718,6 +724,7 @@ static void action_check_update(void) {
 /* ==================== 启动直接输入卡密登录 ==================== */
 
 static int run_login_prompt(const MixrAppInfo* app, MixrSession* out_session) {
+  MIXR_GUARD_AI_SEAL();
   printf("========================================\n");
   printf("  %s v%s\n", app->app_name[0] ? app->app_name : "计算器", APP_VERSION);
   printf("========================================\n");
@@ -843,6 +850,7 @@ static void stop_background_workers(void) {
 }
 
 int main(void) {
+  MIXR_GUARD_AI_SEAL();
   MixrAppInfo app{};
   MixrSession session{};
   char        hwid[64];

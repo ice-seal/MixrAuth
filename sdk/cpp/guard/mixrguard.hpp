@@ -28,6 +28,7 @@
 #include "anti_debug.hpp"
 #include "anti_hook.hpp"
 #include "anti_tooling.hpp"
+#include "anti_ai.hpp"
 
 namespace mixr {
 namespace guard {
