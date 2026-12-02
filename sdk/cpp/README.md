@@ -11,13 +11,12 @@
 ## 快速开始
 
 1. 复制 `mixrauth.h` 和 `mixrauth.cpp` 到你的项目。
-2. 打开 [main.cpp](main.cpp)，修改顶部 4 行配置（地址/应用标识/公钥可在后台一键复制；`DEMO_MY_HWID` 替换为你自己采集的机器码，卡密运行后由用户输入）：
+2. 打开 [main.cpp](main.cpp)（完整参考程序 **MixrVault 文件校验与云端签章工作台**，已覆盖全部 41 个 SDK 接口、真实机器码采集、服务端防破解及独立防破解模块 [guard/README.md](guard/README.md)），修改顶部 3 行服务端配置后直接编译运行：
 
 ```c
-#define DEMO_SERVER_URL "https://auth.mixrnet.com"
-#define DEMO_APP_ID     "demo"
-#define DEMO_SIGN_PUB   "应用专属 ECDSA P-256 Base64 公钥"
-#define DEMO_MY_HWID    "DEV-PC-0001" /* 替换为你自己采集的机器码 */
+#define APP_SERVER_URL "https://auth.mixrnet.com"
+#define APP_ID         "demo"
+#define APP_SIGN_PUB   "应用专属 ECDSA P-256 Base64 公钥"
 ```
 
 ```c
