@@ -45,8 +45,10 @@ struct AppContext {
   volatile LONG            session_lost;
   volatile LONG            hb_hidden;
   volatile LONG            hb_started;
+  volatile LONG            watchdog_booted;
   volatile LONG            threat_reported;
   volatile uint32_t        async_flags;
+  uint64_t                 watchdog_spawn_ms;
   HANDLE                   stop_event;
   HANDLE                   watchdog_thread;
   InterlockedGuard         guard;
@@ -63,14 +65,17 @@ struct AppContext {
   char                     last_expr[128];
 };
 
-static AppContext        g_ctx{};
-static volatile uint32_t g_tls_early_flags = THREAT_NONE;
+static AppContext         g_ctx{};
+static volatile uint32_t  g_tls_early_flags = THREAT_NONE;
+static volatile uint64_t  g_tls_ran_proof   = 0ULL;
+static constexpr uint64_t kTlsProofSalt     = 0x7B3E91C4D5A208F6ULL;
 
-/* 启动前 TLS Callback 抢跑检测（Release 早于 main() 执行，完全静默） */
-static void on_tls_early_hit(uint32_t flags) noexcept {
+/* 启动前 TLS Callback 抢跑检测（Release 早于 main() 执行；同时写入进程绑定执行证明，防 PE 头清零 TLS 目录） */
+static void on_tls_early_probe(uint32_t flags) noexcept {
   g_tls_early_flags |= flags;
+  g_tls_ran_proof = hash::splitmix64(kTlsProofSalt ^ static_cast<uint64_t>(GetCurrentProcessId()));
 }
-MIXR_GUARD_REGISTER_TLS_CALLBACK(on_tls_early_hit)
+MIXR_GUARD_REGISTER_TLS_PROBE(on_tls_early_probe)
 
 /* ==================== 控制台、输入与轻量 JSON 解析辅助 ==================== */
 
@@ -261,7 +266,7 @@ static void on_silent_threat(uint32_t flags, void* /*userdata*/) {
 static uint32_t check_sdk_and_net_integrity(void) noexcept;
 static DWORD WINAPI guard_watchdog_proc(LPVOID param);
 
-/* 校验守护线程与心跳线程的双向存活戳（防挂起守护线程或 patch 心跳线程入口为 ret 实现离线白嫖） */
+/* 校验 TLS 执行证明 + 守护线程与心跳线程的双向存活戳（防 PE 清零 TLS、Hook CreateThread、挂起守护或 patch 心跳） */
 static uint32_t check_worker_liveness_locked(uint64_t live_digest, bool check_watchdog, bool check_heartbeat) noexcept {
 #if !MIXR_GUARD_ENABLED
   (void)live_digest;
@@ -269,16 +274,40 @@ static uint32_t check_worker_liveness_locked(uint64_t live_digest, bool check_wa
   (void)check_heartbeat;
   return THREAT_NONE;
 #else
+  using PfnGetExitCodeThread = BOOL(WINAPI*)(HANDLE, LPDWORD);
+
   uint32_t flags  = THREAT_NONE;
   uint64_t now_ms = kuser::interrupt_time_ms();
 
-  if (check_watchdog && g_ctx.watchdog_thread != NULL) {
-    bool     wd_ok = false;
-    uint64_t wd_ms = g_ctx.watchdog_alive_ms.get_with_integrity(live_digest, &wd_ok);
-    if (!wd_ok || (now_ms > wd_ms && (now_ms - wd_ms) > 15000ULL)) {
+  /* 1. 验证 PE TLS Callback 在进入 main() 前确实运行过（防清零 PE TLS 目录表） */
+  uint64_t expect_tls = hash::splitmix64(kTlsProofSalt ^ static_cast<uint64_t>(GetCurrentProcessId()));
+  if (opaque_barrier(g_tls_ran_proof) != opaque_barrier(expect_tls)) {
+    flags |= THREAT_CODE_TAMPER;
+  }
+
+  /* 2. 校验守护线程处于 OS 活跃状态、已实际启动且最近 15 秒内健康打卡 */
+  if (check_watchdog) {
+    if (g_ctx.watchdog_thread == NULL) {
       flags |= THREAT_THREAD_UNHIDDEN;
+    } else {
+      auto  pGetExit = MIXR_RESOLVE_SYS_API(L"kernel32.dll", "GetExitCodeThread", PfnGetExitCodeThread);
+      DWORD ec       = STILL_ACTIVE;
+      if (pGetExit && pGetExit(g_ctx.watchdog_thread, &ec) && ec != STILL_ACTIVE) {
+        flags |= THREAT_THREAD_UNHIDDEN;
+      }
+      if (InterlockedCompareExchange(&g_ctx.watchdog_booted, 0, 0) == 0 &&
+          now_ms > g_ctx.watchdog_spawn_ms + 3000ULL) {
+        flags |= THREAT_THREAD_UNHIDDEN;
+      }
+      bool     wd_ok = false;
+      uint64_t wd_ms = g_ctx.watchdog_alive_ms.get_with_integrity(live_digest, &wd_ok);
+      if (!wd_ok || (now_ms > wd_ms && (now_ms - wd_ms) > 15000ULL)) {
+        flags |= THREAT_THREAD_UNHIDDEN;
+      }
     }
   }
+
+  /* 3. 校验心跳线程周期打卡（防 patch 心跳入口为 ret 或挂起心跳线程） */
   if (check_heartbeat && InterlockedCompareExchange(&g_ctx.hb_started, 0, 0) != 0 && mixrauth_is_logged_in()) {
     bool     hb_ok  = false;
     uint64_t hb_ms  = g_ctx.hb_alive_ms.get_with_integrity(live_digest, &hb_ok);
@@ -387,6 +416,7 @@ static uint32_t check_sdk_and_net_integrity(void) noexcept {
 
 /* 后台独立隐藏防破解守护线程：自程序启动起每 2 秒自动静默巡检（登录前后均生效） */
 static DWORD WINAPI guard_watchdog_proc(LPVOID /*param*/) {
+  InterlockedExchange(&g_ctx.watchdog_booted, 1);
   uint32_t hf = debug::hide_thread_from_debugger(GetCurrentThread());
   if (hf != THREAT_NONE) g_ctx.async_flags |= hf;
 
@@ -990,8 +1020,10 @@ int main(void) {
   g_ctx.session_lost      = 0;
   g_ctx.hb_hidden         = 0;
   g_ctx.hb_started        = 0;
+  g_ctx.watchdog_booted   = 0;
   g_ctx.threat_reported   = 0;
   g_ctx.async_flags       = THREAT_NONE;
+  g_ctx.watchdog_spawn_ms = 0ULL;
   g_ctx.stop_event        = CreateEventW(NULL, TRUE, FALSE, NULL);
   g_ctx.watchdog_thread   = NULL;
   g_ctx.rule_payload_len  = 0u;
@@ -1000,7 +1032,7 @@ int main(void) {
   g_ctx.last_expr[0]      = '\0';
   SetConsoleCtrlHandler(on_console_ctrl, TRUE);
 
-  /* 1. 静默启动满配内核加固 + 主线程反调试隐藏 + 互锁 Guard 基线 */
+  /* 1. 静默启动满配内核加固 + 主线程反调试隐藏 + 互锁 Guard 基线 + TLS 回调执行证明核验 */
   HardenOptions hopts{};
   hopts.prohibit_dynamic_code = true;
   hopts.microsoft_signed_only = true;
@@ -1013,6 +1045,14 @@ int main(void) {
   g_ctx.enforcer = &enforcer;
   if (g_tls_early_flags != THREAT_NONE) enforcer.record(g_tls_early_flags);
   if (hide_flag != THREAT_NONE) enforcer.record(hide_flag);
+#if MIXR_GUARD_ENABLED
+  {
+    uint64_t expect_tls = hash::splitmix64(kTlsProofSalt ^ static_cast<uint64_t>(GetCurrentProcessId()));
+    if (opaque_barrier(g_tls_ran_proof) != opaque_barrier(expect_tls)) {
+      enforcer.record(THREAT_CODE_TAMPER);
+    }
+  }
+#endif
 
   /* 2. 采集本机真实硬件指纹并连接服务端（自动上报 EXE SHA-256 指纹） */
   collect_machine_hwid(hwid);
@@ -1043,13 +1083,21 @@ int main(void) {
     return 1;
   }
 
-  /* 3. 登录前即启动后台隐藏防破解守护线程（停在卡密输入界面同样受保护） */
-  EnterCriticalSection(&g_ctx.state_mu);
-  g_ctx.watchdog_alive_ms.set(kuser::interrupt_time_ms(), g_ctx.guard.baseline_digest());
-  LeaveCriticalSection(&g_ctx.state_mu);
-  g_ctx.watchdog_thread = CreateThread(NULL, 0, guard_watchdog_proc, NULL, 0, NULL);
+  /* 3. 登录前即动态创建后台隐藏防破解守护线程（停在卡密输入界面同样受保护） */
+  {
+    using PfnCreateThread = HANDLE(WINAPI*)(LPSECURITY_ATTRIBUTES, SIZE_T, LPTHREAD_START_ROUTINE, LPVOID, DWORD, LPDWORD);
+    auto pCreateThread    = MIXR_RESOLVE_SYS_API(L"kernel32.dll", "CreateThread", PfnCreateThread);
+    g_ctx.watchdog_spawn_ms = kuser::interrupt_time_ms();
+    EnterCriticalSection(&g_ctx.state_mu);
+    g_ctx.watchdog_alive_ms.set(g_ctx.watchdog_spawn_ms, g_ctx.guard.baseline_digest());
+    LeaveCriticalSection(&g_ctx.state_mu);
+    g_ctx.watchdog_thread = pCreateThread ? pCreateThread(NULL, 0, guard_watchdog_proc, NULL, 0, NULL) : NULL;
+    if (!g_ctx.watchdog_thread) {
+      enforcer.record(THREAT_THREAD_UNHIDDEN);
+    }
+  }
 
-  /* 4. 直接输入卡密登录 */
+  /* 4. 直接输入卡密登录 + 双重核验已建立真实会话凭证 */
   if (!run_login_prompt(&app, &session)) {
     stop_background_workers();
     mixrauth_cleanup();
@@ -1057,6 +1105,22 @@ int main(void) {
     DeleteCriticalSection(&g_ctx.state_mu);
     DeleteCriticalSection(&g_ctx.io_mu);
     return 0;
+  }
+  {
+    MixrSession verified_sess{};
+    if (!mixrauth_is_logged_in() ||
+        !mixrauth_get_session(&verified_sess) ||
+        strlen(verified_sess.token) < 16u ||
+        strcmp(verified_sess.token, session.token) != 0) {
+      secure_zero(&verified_sess, sizeof(verified_sess));
+      stop_background_workers();
+      mixrauth_cleanup();
+      if (g_ctx.stop_event) CloseHandle(g_ctx.stop_event);
+      DeleteCriticalSection(&g_ctx.state_mu);
+      DeleteCriticalSection(&g_ctx.io_mu);
+      return 2;
+    }
+    secure_zero(&verified_sess, sizeof(verified_sess));
   }
 
   /* 5. 登录成功后全自动就绪：绑定授权印章 + 补报登录前命中风控 + 加载云端配置/规则/历史 + 启动心跳 */

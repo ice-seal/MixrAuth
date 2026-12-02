@@ -316,17 +316,22 @@ MIXR_GUARD_FORCEINLINE uint32_t hide_thread_from_debugger(
  * 仅捕获人工单步跟踪或极慢指令级模拟。
  */
 MIXR_GUARD_FORCEINLINE uint32_t check_timing_step(uint64_t max_ms = 250ULL) noexcept {
-  uint64_t t0  = kuser::interrupt_time_100ns();
-  uint64_t acc = opaque_barrier(t0 ^ 0x9E3779B97F4A7C15ULL);
+  uint64_t t0   = kuser::interrupt_time_100ns();
+  uint64_t tsc0 = static_cast<uint64_t>(__rdtsc());
+  uint64_t acc  = opaque_barrier(t0 ^ tsc0 ^ 0x9E3779B97F4A7C15ULL);
   for (int i = 0; i < 1024; ++i) {
     acc = hash::splitmix64(acc ^ static_cast<uint64_t>(i));
   }
   volatile uint64_t sink = acc;
   (void)sink;
-  uint64_t t1 = kuser::interrupt_time_100ns();
-  if (t1 < t0) return THREAT_TIMING_STEP;
+  uint64_t tsc1 = static_cast<uint64_t>(__rdtsc());
+  uint64_t t1   = kuser::interrupt_time_100ns();
+  if (t1 < t0 || tsc1 < tsc0) return THREAT_TIMING_STEP;
   uint64_t elapsed_ms = (t1 - t0) / 10000ULL;
-  return (elapsed_ms > max_ms) ? THREAT_TIMING_STEP : THREAT_NONE;
+  if (elapsed_ms > max_ms || (tsc1 - tsc0) > 800000000ULL) {
+    return THREAT_TIMING_STEP;
+  }
+  return THREAT_NONE;
 }
 
 /** 聚合执行全部反调试检测，返回命中的 ThreatFlag 位掩码 */

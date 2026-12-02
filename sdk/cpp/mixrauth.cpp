@@ -26,11 +26,12 @@
 #include <string.h>
 #include <time.h>
 
-#pragma comment(lib, "winhttp.lib")
-#pragma comment(lib, "bcrypt.lib")
-
 #ifndef WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3
 #define WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3 0x00002000
+#endif
+
+#ifndef LOAD_LIBRARY_SEARCH_SYSTEM32
+#define LOAD_LIBRARY_SEARCH_SYSTEM32 0x00000800
 #endif
 
 /* ==================== 自包含编译期字符串加密与内核单调时钟（零外部依赖） ==================== */
@@ -159,6 +160,252 @@ static uint64_t sdk_mono_ms(void) {
   } while (hi1 != hi2);
   return (((uint64_t)hi1 << 32) | (uint64_t)lo) / 10000ULL;
 }
+
+/* ==================== System32 动态加密 API 解析（移除 WINHTTP / BCRYPT 静态 IAT） ==================== */
+
+namespace sdk_dyn {
+
+using FnBCryptOpenAlgorithmProvider  = decltype(&::BCryptOpenAlgorithmProvider);
+using FnBCryptGetProperty            = decltype(&::BCryptGetProperty);
+using FnBCryptCreateHash             = decltype(&::BCryptCreateHash);
+using FnBCryptHashData               = decltype(&::BCryptHashData);
+using FnBCryptFinishHash             = decltype(&::BCryptFinishHash);
+using FnBCryptDestroyHash            = decltype(&::BCryptDestroyHash);
+using FnBCryptCloseAlgorithmProvider = decltype(&::BCryptCloseAlgorithmProvider);
+using FnBCryptGenRandom              = decltype(&::BCryptGenRandom);
+
+using FnWinHttpCrackUrl              = decltype(&::WinHttpCrackUrl);
+using FnWinHttpOpen                  = decltype(&::WinHttpOpen);
+using FnWinHttpConnect               = decltype(&::WinHttpConnect);
+using FnWinHttpOpenRequest           = decltype(&::WinHttpOpenRequest);
+using FnWinHttpSetTimeouts           = decltype(&::WinHttpSetTimeouts);
+using FnWinHttpSetOption             = decltype(&::WinHttpSetOption);
+using FnWinHttpSetStatusCallback     = decltype(&::WinHttpSetStatusCallback);
+using FnWinHttpSendRequest           = decltype(&::WinHttpSendRequest);
+using FnWinHttpReceiveResponse       = decltype(&::WinHttpReceiveResponse);
+using FnWinHttpQueryHeaders          = decltype(&::WinHttpQueryHeaders);
+using FnWinHttpQueryDataAvailable    = decltype(&::WinHttpQueryDataAvailable);
+using FnWinHttpReadData              = decltype(&::WinHttpReadData);
+using FnWinHttpCloseHandle           = decltype(&::WinHttpCloseHandle);
+
+struct ApiTable {
+  uintptr_t bc_open;
+  uintptr_t bc_get_prop;
+  uintptr_t bc_create_hash;
+  uintptr_t bc_hash_data;
+  uintptr_t bc_finish_hash;
+  uintptr_t bc_destroy_hash;
+  uintptr_t bc_close_alg;
+  uintptr_t bc_gen_random;
+
+  uintptr_t wh_crack_url;
+  uintptr_t wh_open;
+  uintptr_t wh_connect;
+  uintptr_t wh_open_req;
+  uintptr_t wh_set_timeouts;
+  uintptr_t wh_set_option;
+  uintptr_t wh_set_cb;
+  uintptr_t wh_send_req;
+  uintptr_t wh_recv_resp;
+  uintptr_t wh_query_hdrs;
+  uintptr_t wh_query_avail;
+  uintptr_t wh_read_data;
+  uintptr_t wh_close;
+};
+
+static INIT_ONCE g_api_once = INIT_ONCE_STATIC_INIT;
+static ApiTable  g_api_tbl  = {};
+static uintptr_t g_ptr_mask = 0u;
+static uint64_t  g_sig_seed = 0ULL;
+
+static HMODULE load_sys32_dll(const wchar_t* dll_name) {
+  HMODULE h = LoadLibraryExW(dll_name, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+  if (h) return h;
+  wchar_t sys_dir[MAX_PATH];
+  UINT    n = GetSystemDirectoryW(sys_dir, MAX_PATH);
+  if (n > 0u && n < MAX_PATH - 40u) {
+    wchar_t full[MAX_PATH + 64];
+    swprintf(full, MAX_PATH + 64, SDK_WSTR(L"%ls\\%ls"), sys_dir, dll_name);
+    h = LoadLibraryW(full);
+    SecureZeroMemory(full, sizeof(full));
+  }
+  return h;
+}
+
+static __forceinline uintptr_t mask_fn(FARPROC p, uint64_t slot_salt) {
+  if (!p) return 0u;
+  return reinterpret_cast<uintptr_t>(p) ^ g_ptr_mask ^ static_cast<uintptr_t>(sdk_obf::splitmix(slot_salt));
+}
+
+template <typename Fn>
+static __forceinline Fn unmask_fn(uintptr_t enc, uint64_t slot_salt) {
+  if (enc == 0u) return nullptr;
+  return reinterpret_cast<Fn>(enc ^ g_ptr_mask ^ static_cast<uintptr_t>(sdk_obf::splitmix(slot_salt)));
+}
+
+static BOOL CALLBACK init_apis_once(PINIT_ONCE /*once*/, PVOID /*param*/, PVOID* /*ctx*/) {
+  g_ptr_mask = static_cast<uintptr_t>(
+      sdk_obf::splitmix(sdk_mono_ms() ^ (uint64_t)__rdtsc() ^ (uint64_t)GetCurrentProcessId() ^ (uintptr_t)&g_api_tbl));
+  if (g_ptr_mask == 0u) g_ptr_mask = static_cast<uintptr_t>(0x5A3C96E1B4728D1FULL);
+
+  HMODULE h_bc = load_sys32_dll(SDK_WSTR(L"bcrypt.dll"));
+  if (h_bc) {
+    g_api_tbl.bc_open         = mask_fn(GetProcAddress(h_bc, SDK_STR("BCryptOpenAlgorithmProvider")), 1u);
+    g_api_tbl.bc_get_prop     = mask_fn(GetProcAddress(h_bc, SDK_STR("BCryptGetProperty")), 2u);
+    g_api_tbl.bc_create_hash  = mask_fn(GetProcAddress(h_bc, SDK_STR("BCryptCreateHash")), 3u);
+    g_api_tbl.bc_hash_data    = mask_fn(GetProcAddress(h_bc, SDK_STR("BCryptHashData")), 4u);
+    g_api_tbl.bc_finish_hash  = mask_fn(GetProcAddress(h_bc, SDK_STR("BCryptFinishHash")), 5u);
+    g_api_tbl.bc_destroy_hash = mask_fn(GetProcAddress(h_bc, SDK_STR("BCryptDestroyHash")), 6u);
+    g_api_tbl.bc_close_alg    = mask_fn(GetProcAddress(h_bc, SDK_STR("BCryptCloseAlgorithmProvider")), 7u);
+    g_api_tbl.bc_gen_random   = mask_fn(GetProcAddress(h_bc, SDK_STR("BCryptGenRandom")), 8u);
+  }
+
+  HMODULE h_wh = load_sys32_dll(SDK_WSTR(L"winhttp.dll"));
+  if (h_wh) {
+    g_api_tbl.wh_crack_url    = mask_fn(GetProcAddress(h_wh, SDK_STR("WinHttpCrackUrl")), 11u);
+    g_api_tbl.wh_open         = mask_fn(GetProcAddress(h_wh, SDK_STR("WinHttpOpen")), 12u);
+    g_api_tbl.wh_connect      = mask_fn(GetProcAddress(h_wh, SDK_STR("WinHttpConnect")), 13u);
+    g_api_tbl.wh_open_req     = mask_fn(GetProcAddress(h_wh, SDK_STR("WinHttpOpenRequest")), 14u);
+    g_api_tbl.wh_set_timeouts = mask_fn(GetProcAddress(h_wh, SDK_STR("WinHttpSetTimeouts")), 15u);
+    g_api_tbl.wh_set_option   = mask_fn(GetProcAddress(h_wh, SDK_STR("WinHttpSetOption")), 16u);
+    g_api_tbl.wh_set_cb       = mask_fn(GetProcAddress(h_wh, SDK_STR("WinHttpSetStatusCallback")), 17u);
+    g_api_tbl.wh_send_req     = mask_fn(GetProcAddress(h_wh, SDK_STR("WinHttpSendRequest")), 18u);
+    g_api_tbl.wh_recv_resp    = mask_fn(GetProcAddress(h_wh, SDK_STR("WinHttpReceiveResponse")), 19u);
+    g_api_tbl.wh_query_hdrs   = mask_fn(GetProcAddress(h_wh, SDK_STR("WinHttpQueryHeaders")), 20u);
+    g_api_tbl.wh_query_avail  = mask_fn(GetProcAddress(h_wh, SDK_STR("WinHttpQueryDataAvailable")), 21u);
+    g_api_tbl.wh_read_data    = mask_fn(GetProcAddress(h_wh, SDK_STR("WinHttpReadData")), 22u);
+    g_api_tbl.wh_close        = mask_fn(GetProcAddress(h_wh, SDK_STR("WinHttpCloseHandle")), 23u);
+  }
+
+  uint64_t r = 0ULL;
+  auto     pRand = unmask_fn<FnBCryptGenRandom>(g_api_tbl.bc_gen_random, 8u);
+  if (!pRand || pRand(NULL, (PUCHAR)&r, (ULONG)sizeof(r), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+    r = sdk_obf::splitmix(sdk_mono_ms() ^ (uint64_t)__rdtsc() ^ 0x71E9A3C5D24B80F1ULL);
+  }
+  g_sig_seed = (r != 0ULL ? r : 0x3C7E91B5A2D48F63ULL) ^ (uint64_t)g_ptr_mask;
+  return TRUE;
+}
+
+static __forceinline const ApiTable* apis(void) {
+  InitOnceExecuteOnce(&g_api_once, init_apis_once, NULL, NULL);
+  return &g_api_tbl;
+}
+
+static __forceinline uint64_t sig_seed(void) {
+  InitOnceExecuteOnce(&g_api_once, init_apis_once, NULL, NULL);
+  return g_sig_seed ^ (uint64_t)g_ptr_mask;
+}
+
+static __forceinline NTSTATUS bc_open(BCRYPT_ALG_HANDLE* a, LPCWSTR b, LPCWSTR c, ULONG d) {
+  auto fn = unmask_fn<FnBCryptOpenAlgorithmProvider>(apis()->bc_open, 1u);
+  return fn ? fn(a, b, c, d) : (NTSTATUS)0xC0000001L;
+}
+static __forceinline NTSTATUS bc_get_prop(BCRYPT_HANDLE a, LPCWSTR b, PUCHAR c, ULONG d, ULONG* e, ULONG f) {
+  auto fn = unmask_fn<FnBCryptGetProperty>(apis()->bc_get_prop, 2u);
+  return fn ? fn(a, b, c, d, e, f) : (NTSTATUS)0xC0000001L;
+}
+static __forceinline NTSTATUS bc_create_hash(BCRYPT_ALG_HANDLE a, BCRYPT_HASH_HANDLE* b, PUCHAR c, ULONG d, PUCHAR e, ULONG f, ULONG g) {
+  auto fn = unmask_fn<FnBCryptCreateHash>(apis()->bc_create_hash, 3u);
+  return fn ? fn(a, b, c, d, e, f, g) : (NTSTATUS)0xC0000001L;
+}
+static __forceinline NTSTATUS bc_hash_data(BCRYPT_HASH_HANDLE a, PUCHAR b, ULONG c, ULONG d) {
+  auto fn = unmask_fn<FnBCryptHashData>(apis()->bc_hash_data, 4u);
+  return fn ? fn(a, b, c, d) : (NTSTATUS)0xC0000001L;
+}
+static __forceinline NTSTATUS bc_finish_hash(BCRYPT_HASH_HANDLE a, PUCHAR b, ULONG c, ULONG d) {
+  auto fn = unmask_fn<FnBCryptFinishHash>(apis()->bc_finish_hash, 5u);
+  return fn ? fn(a, b, c, d) : (NTSTATUS)0xC0000001L;
+}
+static __forceinline NTSTATUS bc_destroy_hash(BCRYPT_HASH_HANDLE a) {
+  auto fn = unmask_fn<FnBCryptDestroyHash>(apis()->bc_destroy_hash, 6u);
+  return fn ? fn(a) : (NTSTATUS)0xC0000001L;
+}
+static __forceinline NTSTATUS bc_close_alg(BCRYPT_ALG_HANDLE a, ULONG b) {
+  auto fn = unmask_fn<FnBCryptCloseAlgorithmProvider>(apis()->bc_close_alg, 7u);
+  return fn ? fn(a, b) : (NTSTATUS)0xC0000001L;
+}
+static __forceinline NTSTATUS bc_gen_random(BCRYPT_ALG_HANDLE a, PUCHAR b, ULONG c, ULONG d) {
+  auto fn = unmask_fn<FnBCryptGenRandom>(apis()->bc_gen_random, 8u);
+  return fn ? fn(a, b, c, d) : (NTSTATUS)0xC0000001L;
+}
+
+static __forceinline BOOL wh_crack_url(LPCWSTR a, DWORD b, DWORD c, LPURL_COMPONENTS d) {
+  auto fn = unmask_fn<FnWinHttpCrackUrl>(apis()->wh_crack_url, 11u);
+  return fn ? fn(a, b, c, d) : FALSE;
+}
+static __forceinline HINTERNET wh_open(LPCWSTR a, DWORD b, LPCWSTR c, LPCWSTR d, DWORD e) {
+  auto fn = unmask_fn<FnWinHttpOpen>(apis()->wh_open, 12u);
+  return fn ? fn(a, b, c, d, e) : NULL;
+}
+static __forceinline HINTERNET wh_connect(HINTERNET a, LPCWSTR b, INTERNET_PORT c, DWORD d) {
+  auto fn = unmask_fn<FnWinHttpConnect>(apis()->wh_connect, 13u);
+  return fn ? fn(a, b, c, d) : NULL;
+}
+static __forceinline HINTERNET wh_open_req(HINTERNET a, LPCWSTR b, LPCWSTR c, LPCWSTR d, LPCWSTR e, LPCWSTR* f, DWORD g) {
+  auto fn = unmask_fn<FnWinHttpOpenRequest>(apis()->wh_open_req, 14u);
+  return fn ? fn(a, b, c, d, e, f, g) : NULL;
+}
+static __forceinline BOOL wh_set_timeouts(HINTERNET a, int b, int c, int d, int e) {
+  auto fn = unmask_fn<FnWinHttpSetTimeouts>(apis()->wh_set_timeouts, 15u);
+  return fn ? fn(a, b, c, d, e) : FALSE;
+}
+static __forceinline BOOL wh_set_option(HINTERNET a, DWORD b, LPVOID c, DWORD d) {
+  auto fn = unmask_fn<FnWinHttpSetOption>(apis()->wh_set_option, 16u);
+  return fn ? fn(a, b, c, d) : FALSE;
+}
+static __forceinline WINHTTP_STATUS_CALLBACK wh_set_cb(HINTERNET a, WINHTTP_STATUS_CALLBACK b, DWORD c, DWORD_PTR d) {
+  auto fn = unmask_fn<FnWinHttpSetStatusCallback>(apis()->wh_set_cb, 17u);
+  return fn ? fn(a, b, c, d) : WINHTTP_INVALID_STATUS_CALLBACK;
+}
+static __forceinline BOOL wh_send_req(HINTERNET a, LPCWSTR b, DWORD c, LPVOID d, DWORD e, DWORD f, DWORD_PTR g) {
+  auto fn = unmask_fn<FnWinHttpSendRequest>(apis()->wh_send_req, 18u);
+  return fn ? fn(a, b, c, d, e, f, g) : FALSE;
+}
+static __forceinline BOOL wh_recv_resp(HINTERNET a, LPVOID b) {
+  auto fn = unmask_fn<FnWinHttpReceiveResponse>(apis()->wh_recv_resp, 19u);
+  return fn ? fn(a, b) : FALSE;
+}
+static __forceinline BOOL wh_query_hdrs(HINTERNET a, DWORD b, LPCWSTR c, LPVOID d, LPDWORD e, LPDWORD f) {
+  auto fn = unmask_fn<FnWinHttpQueryHeaders>(apis()->wh_query_hdrs, 20u);
+  return fn ? fn(a, b, c, d, e, f) : FALSE;
+}
+static __forceinline BOOL wh_query_avail(HINTERNET a, LPDWORD b) {
+  auto fn = unmask_fn<FnWinHttpQueryDataAvailable>(apis()->wh_query_avail, 21u);
+  return fn ? fn(a, b) : FALSE;
+}
+static __forceinline BOOL wh_read_data(HINTERNET a, LPVOID b, DWORD c, LPDWORD d) {
+  auto fn = unmask_fn<FnWinHttpReadData>(apis()->wh_read_data, 22u);
+  return fn ? fn(a, b, c, d) : FALSE;
+}
+static __forceinline BOOL wh_close(HINTERNET a) {
+  auto fn = unmask_fn<FnWinHttpCloseHandle>(apis()->wh_close, 23u);
+  return fn ? fn(a) : FALSE;
+}
+
+} /* namespace sdk_dyn */
+
+#define BCryptOpenAlgorithmProvider  ::sdk_dyn::bc_open
+#define BCryptGetProperty            ::sdk_dyn::bc_get_prop
+#define BCryptCreateHash             ::sdk_dyn::bc_create_hash
+#define BCryptHashData               ::sdk_dyn::bc_hash_data
+#define BCryptFinishHash             ::sdk_dyn::bc_finish_hash
+#define BCryptDestroyHash            ::sdk_dyn::bc_destroy_hash
+#define BCryptCloseAlgorithmProvider ::sdk_dyn::bc_close_alg
+#define BCryptGenRandom              ::sdk_dyn::bc_gen_random
+
+#define WinHttpCrackUrl              ::sdk_dyn::wh_crack_url
+#define WinHttpOpen                  ::sdk_dyn::wh_open
+#define WinHttpConnect               ::sdk_dyn::wh_connect
+#define WinHttpOpenRequest           ::sdk_dyn::wh_open_req
+#define WinHttpSetTimeouts           ::sdk_dyn::wh_set_timeouts
+#define WinHttpSetOption             ::sdk_dyn::wh_set_option
+#define WinHttpSetStatusCallback     ::sdk_dyn::wh_set_cb
+#define WinHttpSendRequest           ::sdk_dyn::wh_send_req
+#define WinHttpReceiveResponse       ::sdk_dyn::wh_recv_resp
+#define WinHttpQueryHeaders          ::sdk_dyn::wh_query_hdrs
+#define WinHttpQueryDataAvailable    ::sdk_dyn::wh_query_avail
+#define WinHttpReadData              ::sdk_dyn::wh_read_data
+#define WinHttpCloseHandle           ::sdk_dyn::wh_close
 
 static _locale_t g_c_locale = NULL;
 static _locale_t get_c_locale(void) {
@@ -1593,7 +1840,7 @@ static int cng_hash(LPCWSTR alg_id, const uint8_t* data, size_t len, uint8_t* ou
   int                ok = 0;
 
   if (BCryptOpenAlgorithmProvider(&h_alg, alg_id, NULL, 0) == 0 &&
-      BCryptGetProperty(h_alg, BCRYPT_HASH_LENGTH, (PUCHAR)&hash_len, sizeof(hash_len), &cb_res, 0) == 0 &&
+      BCryptGetProperty(h_alg, SDK_WSTR(L"HashDigestLength"), (PUCHAR)&hash_len, sizeof(hash_len), &cb_res, 0) == 0 &&
       hash_len <= out_cap &&
       BCryptCreateHash(h_alg, &h_hash, NULL, 0, NULL, 0, 0) == 0) {
     const uint8_t* ptr = data;
@@ -1644,7 +1891,7 @@ static int cng_hash_file(LPCWSTR alg_id, const char* path, char* out_hex, size_t
   if (hf == INVALID_HANDLE_VALUE) return 0;
 
   if (BCryptOpenAlgorithmProvider(&h_alg, alg_id, NULL, 0) == 0 &&
-      BCryptGetProperty(h_alg, BCRYPT_HASH_LENGTH, (PUCHAR)&hash_len, sizeof(hash_len), &cb_res, 0) == 0 &&
+      BCryptGetProperty(h_alg, SDK_WSTR(L"HashDigestLength"), (PUCHAR)&hash_len, sizeof(hash_len), &cb_res, 0) == 0 &&
       hash_len <= sizeof(digest) &&
       (size_t)(hash_len * 2 + 1) <= out_hex_cap &&
       BCryptCreateHash(h_alg, &h_hash, NULL, 0, NULL, 0, 0) == 0) {
@@ -1692,18 +1939,60 @@ static int random_nonce_hex(char out_hex[25]) {
   return 1;
 }
 
-static const uint32_t kSigVerifiedMagic = 0x6B2F91D3u;
-
-static int proof_is_nonzero(const uint8_t p[32]) {
-  uint8_t acc = 0;
-  int     i;
-  if (!p) return 0;
-  for (i = 0; i < 32; ++i) acc |= p[i];
-  return acc != 0u;
+static constexpr uint64_t sdk_fnv64_zero32(void) {
+  uint64_t h = 0xCBF29CE484222325ULL;
+  for (size_t i = 0; i < 32u; ++i) {
+    h *= 1099511628211ULL;
+  }
+  return h;
 }
 
-/** 校验服务端响应头 X-Sig（内置纯 C SHA-256 + ECDSA P-256），成功返回魔数并派生 32 字节签名证明 */
-static uint32_t verify_signature(
+static __forceinline uint64_t sdk_fnv64_bytes(const uint8_t* p, size_t n, uint64_t seed) {
+  const volatile uint8_t* vp = (const volatile uint8_t*)p;
+  uint64_t                h  = seed;
+  size_t                  i;
+  if (!vp) return h;
+  for (i = 0; i < n; ++i) {
+    h ^= (uint64_t)vp[i];
+    h *= 1099511628211ULL;
+  }
+  return h;
+}
+
+static __forceinline uint64_t sdk_fnv64_cstr(const char* s, uint64_t seed) {
+  uint64_t h = seed;
+  if (!s) return h;
+  while (*s) {
+    h ^= (uint64_t)(uint8_t)*s++;
+    h *= 1099511628211ULL;
+  }
+  return h;
+}
+
+static __forceinline int proof_is_nonzero(const uint8_t p[32]) {
+  const volatile uint8_t* vp = (const volatile uint8_t*)p;
+  uint64_t                h  = 0xCBF29CE484222325ULL;
+  uint32_t                acc = 0u;
+  size_t                  i;
+  if (!vp) return 0;
+  for (i = 0; i < 32u; ++i) {
+    uint8_t b = vp[i];
+    acc |= (uint32_t)b;
+    h ^= (uint64_t)b;
+    h *= 1099511628211ULL;
+  }
+  return (acc != 0u && h != sdk_fnv64_zero32()) ? 1 : 0;
+}
+
+static __forceinline uint64_t compute_sig_tag(const char* nonce, const uint8_t proof[32]) {
+  uint64_t seed = ::sdk_dyn::sig_seed();
+  uint64_t h1   = sdk_fnv64_cstr(nonce, seed);
+  uint64_t h2   = sdk_fnv64_bytes(proof, 32u, h1);
+  return sdk_obf::splitmix(h2 ^ seed);
+}
+
+/** 校验服务端响应头 X-Sig（内置纯 C SHA-256 + ECDSA P-256），成功返回运行期动态签名标签并派生 32 字节签名证明 */
+static uint64_t verify_signature(
     const char* pub_b64,
     const char* app_id,
     const char* endpoint,
@@ -1719,12 +2008,14 @@ static uint32_t verify_signature(
   size_t               sig_len = 0;
   Sha256Ctx            sha;
   uint8_t              digest[32];
+  uint8_t              local_proof[32];
   int                  ok = 0;
 
   if (out_proof) SecureZeroMemory(out_proof, 32);
-  if (!pub_b64 || !pub_b64[0] || !sig_b64 || !sig_b64[0] || !app_id || !endpoint || !nonce) return 0u;
-  if (!b64_decode(pub_b64, pub, sizeof(pub), &pub_len) || pub_len != 65) return 0u;
-  if (!b64_decode(sig_b64, sig, sizeof(sig), &sig_len) || sig_len != 64) return 0u;
+  SecureZeroMemory(local_proof, sizeof(local_proof));
+  if (!pub_b64 || !pub_b64[0] || !sig_b64 || !sig_b64[0] || !app_id || !endpoint || !nonce) return 0ULL;
+  if (!b64_decode(pub_b64, pub, sizeof(pub), &pub_len) || pub_len != 65) return 0ULL;
+  if (!b64_decode(sig_b64, sig, sizeof(sig), &sig_len) || sig_len != 64) return 0ULL;
 
   {
     auto pfx = SDK_STR_OBJ("MIXRAUTH-V1|");
@@ -1744,24 +2035,27 @@ static uint32_t verify_signature(
 
   ok = p256_ecdsa_verify(pub, digest, sig);
   if (ok) {
-    if (out_proof) {
-      Sha256Ctx ps;
-      sha256_init(&ps);
-      sha256_update(&ps, digest, 32);
-      sha256_update(&ps, sig, 64);
-      sha256_update(&ps, pub, 65);
-      sha256_final(&ps, out_proof);
-      SecureZeroMemory(&ps, sizeof(ps));
-    }
+    Sha256Ctx ps;
+    sha256_init(&ps);
+    sha256_update(&ps, digest, 32);
+    sha256_update(&ps, sig, 64);
+    sha256_update(&ps, pub, 65);
+    sha256_update(&ps, (const uint8_t*)nonce, strlen(nonce));
+    sha256_final(&ps, local_proof);
+    SecureZeroMemory(&ps, sizeof(ps));
+    if (out_proof) memcpy(out_proof, local_proof, 32);
+    uint64_t tag = compute_sig_tag(nonce, local_proof);
+    SecureZeroMemory(local_proof, sizeof(local_proof));
     SecureZeroMemory(digest, sizeof(digest));
     SecureZeroMemory(sig, sizeof(sig));
     SecureZeroMemory(pub, sizeof(pub));
-    return kSigVerifiedMagic;
+    return tag;
   }
+  SecureZeroMemory(local_proof, sizeof(local_proof));
   SecureZeroMemory(digest, sizeof(digest));
   SecureZeroMemory(sig, sizeof(sig));
   SecureZeroMemory(pub, sizeof(pub));
-  return 0u;
+  return 0ULL;
 }
 
 /* ==================== WinHTTP（兼容 IPv4 / IPv6、可中断异步心跳与流式下载） ==================== */
@@ -1971,7 +2265,7 @@ static int http_post_json(
   }
 
   flags = u.https ? WINHTTP_FLAG_SECURE : 0;
-  h_req = WinHttpOpenRequest(h_conn, L"POST", u.path, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+  h_req = WinHttpOpenRequest(h_conn, SDK_WSTR(L"POST"), u.path, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
   if (!h_req) {
     copy_str(out_err, 256, "创建 HTTP 请求失败");
     goto cleanup;
@@ -2196,7 +2490,7 @@ static int http_post_json_async(
   }
 
   flags = u.https ? WINHTTP_FLAG_SECURE : 0;
-  h_req = WinHttpOpenRequest(h_conn, L"POST", u.path, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+  h_req = WinHttpOpenRequest(h_conn, SDK_WSTR(L"POST"), u.path, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
   if (!h_req) {
     copy_str(out_err, 256, "创建 HTTP 请求失败");
     goto cleanup;
@@ -2373,7 +2667,7 @@ static int http_download_stream(
   }
 
   flags = u.https ? WINHTTP_FLAG_SECURE : 0;
-  h_req = WinHttpOpenRequest(h_conn, L"GET", u.path, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+  h_req = WinHttpOpenRequest(h_conn, SDK_WSTR(L"GET"), u.path, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
   if (!h_req) {
     copy_str(out_err, 256, "创建下载请求失败");
     goto cleanup;
@@ -2530,7 +2824,7 @@ static void parse_session_info(const JsonVal* d, MixrSession* s) {
   s->server_time = json_i64(json_get(d, SDK_STR("server_time")), 0);
 }
 
-/* ==================== 全局加密状态保险库（防 CE 内存扫描与状态位直改） ==================== */
+/* ==================== 全局分散加密状态库 + 运行期代码指纹耦合（无硬编码魔数、无单点校验函数） ==================== */
 
 typedef struct VarItem {
   uint64_t mask;
@@ -2546,13 +2840,31 @@ typedef struct HttpSessionRef {
 } HttpSessionRef;
 
 typedef struct HeartbeatCtx HeartbeatCtx;
+typedef struct RequestCfg   RequestCfg;
 
-static const uint32_t kVaultInitMagic  = 0x494E4954u;
-static const uint32_t kVaultLoginMagic = 0x53455353u;
+static int post_signed_with_cfg_ex(
+    const RequestCfg* rcfg,
+    const char*       endpoint,
+    const char*       req_body,
+    const char*       auth_token,
+    HANDLE            cancel_event,
+    JsonVal**         out_data,
+    uint8_t           out_sig_proof[32]);
+static int post_signed_gen_ex(
+    const char* endpoint,
+    const char* req_body,
+    int         with_auth,
+    int         auto_invalidate,
+    HANDLE      cancel_event,
+    JsonVal**   out_data,
+    uint64_t*   out_gen,
+    uint8_t     out_sig_proof[32]);
+static int heartbeat_once_internal(MixrSession* out_session, HANDLE cancel_event, int* out_stale);
+static unsigned __stdcall heartbeat_thread_proc(void* arg);
 
 typedef struct SdkCoreVault {
-  uint32_t    init_magic;
-  uint32_t    login_magic;
+  uint64_t    init_tag;          /* 动态运行期标签 = H(rt_init_seed, app_id, sign_pub, timeout_ms) */
+  uint64_t    login_tag;         /* 动态运行期标签 = H(rt_login_seed, token, auth_proof, init_tag) */
   char        server_url[512];
   char        app_id[65];
   char        sign_pub[160];
@@ -2570,12 +2882,12 @@ typedef struct SdkCoreVault {
 
 typedef struct SdkState {
   CRITICAL_SECTION mu;
-  uint64_t         vault_key;
+  uint64_t*        vault_key_b;  /* 拆分密钥份额 B（独立堆分配） */
   uint64_t         vault_mac;
-  uint8_t          vault_enc[sizeof(SdkCoreVault)];
-  uint64_t         app_key;
+  uint8_t*         vault_enc;    /* 独立堆密文区，不落连续 .bss 全局段 */
+  uint64_t*        app_key_b;
   uint64_t         app_mac;
-  uint8_t          app_enc[sizeof(MixrAppInfo)];
+  uint8_t*         app_enc;
 
   VarItem*         vars;
   int              var_count;
@@ -2601,8 +2913,103 @@ struct HeartbeatCtx {
   int                   detached;
 };
 
-static INIT_ONCE g_once = INIT_ONCE_STATIC_INIT;
-static SdkState  g_st;
+static INIT_ONCE      g_once         = INIT_ONCE_STATIC_INIT;
+static SdkState       g_st;
+/* 密钥份额 A、运行期随机标签种子与代码段边界分散存放，不与密文区相邻 */
+static uint64_t       g_vault_key_a  = 0ULL;
+static uint64_t       g_app_key_a    = 0ULL;
+static uint64_t       g_rt_init_seed = 0ULL;
+static uint64_t       g_rt_login_seed = 0ULL;
+static const uint8_t* g_sdk_text_lo  = NULL;
+static const uint8_t* g_sdk_text_hi  = NULL;
+
+static void sdk_discover_text_bounds(void) {
+  HMODULE mod = NULL;
+  if (!GetModuleHandleExW(
+          GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+          (LPCWSTR)&sdk_discover_text_bounds,
+          &mod) ||
+      !mod) {
+    return;
+  }
+  const IMAGE_DOS_HEADER* dos = (const IMAGE_DOS_HEADER*)mod;
+  if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0 || dos->e_lfanew > 0x100000) return;
+  const IMAGE_NT_HEADERS* nt = (const IMAGE_NT_HEADERS*)((const uint8_t*)mod + (size_t)dos->e_lfanew);
+  if (nt->Signature != IMAGE_NT_SIGNATURE) return;
+  const IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
+  WORD i;
+  for (i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
+    if ((sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE) != 0u &&
+        (sec[i].Characteristics & IMAGE_SCN_MEM_WRITE) == 0u) {
+      DWORD vsize = sec[i].Misc.VirtualSize ? sec[i].Misc.VirtualSize : sec[i].SizeOfRawData;
+      if (vsize > 0u) {
+        g_sdk_text_lo = (const uint8_t*)mod + sec[i].VirtualAddress;
+        g_sdk_text_hi = g_sdk_text_lo + (size_t)vsize;
+        return;
+      }
+    }
+  }
+}
+
+static __forceinline uint64_t sdk_hash_fn_slice(const uint8_t* p, uint64_t h) {
+  if (!g_sdk_text_lo || !g_sdk_text_hi || p < g_sdk_text_lo || p >= g_sdk_text_hi) return h;
+  /* 若命中增量链接跳转桩，跟踪至同段函数本体 */
+  if (p + 5 <= g_sdk_text_hi && p[0] == 0xE9u) {
+    int32_t rel = 0;
+    memcpy(&rel, p + 1, sizeof(rel));
+    const uint8_t* dst = p + 5 + (intptr_t)rel;
+    if (dst >= g_sdk_text_lo && dst < g_sdk_text_hi) p = dst;
+  }
+  size_t avail = (size_t)(g_sdk_text_hi - p);
+  size_t take  = avail > 1024u ? 1024u : avail;
+  size_t i;
+  for (i = 0; i < take; ++i) {
+    h ^= (uint64_t)p[i];
+    h *= 1099511628211ULL;
+  }
+  return h;
+}
+
+/** 实时计算关键 SDK 函数 .text 机器码指纹并耦合进密文密钥：运行期 patch 任意关键函数即令整个密文库解出乱码 */
+static __forceinline uint64_t sdk_code_fp(void) {
+#ifdef _DEBUG
+  return 0x6C62272E07BB0142ULL;
+#else
+  if (!g_sdk_text_lo || g_sdk_text_hi <= g_sdk_text_lo) return 0x6C62272E07BB0142ULL;
+  uint64_t h = 0xCBF29CE484222325ULL;
+  h = sdk_hash_fn_slice(reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&verify_signature)), h);
+  h = sdk_hash_fn_slice(reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&post_signed_with_cfg_ex)), h);
+  h = sdk_hash_fn_slice(reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&post_signed_gen_ex)), h);
+  h = sdk_hash_fn_slice(reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&mixrauth_init)), h);
+  h = sdk_hash_fn_slice(reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&mixrauth_login)), h);
+  h = sdk_hash_fn_slice(reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&mixrauth_trial)), h);
+  h = sdk_hash_fn_slice(reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&mixrauth_query)), h);
+  h = sdk_hash_fn_slice(reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&mixrauth_unbind)), h);
+  h = sdk_hash_fn_slice(reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&mixrauth_call)), h);
+  h = sdk_hash_fn_slice(reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&heartbeat_once_internal)), h);
+  h = sdk_hash_fn_slice(reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(&heartbeat_thread_proc)), h);
+  h = sdk_obf::splitmix(h);
+  return h != 0ULL ? h : 0x6C62272E07BB0142ULL;
+#endif
+}
+
+static __forceinline uint64_t compute_init_tag(const SdkCoreVault* v) {
+  uint64_t seed = g_rt_init_seed ^ (uint64_t)::sdk_dyn::sig_seed();
+  uint64_t h1   = sdk_fnv64_cstr(v->app_id, seed);
+  uint64_t h2   = sdk_fnv64_cstr(v->sign_pub, h1);
+  return sdk_obf::splitmix(h2 ^ (uint64_t)(uint32_t)v->timeout_ms ^ 0x4E8D219A5C73B601ULL);
+}
+
+static __forceinline uint64_t compute_login_tag(const SdkCoreVault* v) {
+  uint64_t seed = g_rt_login_seed ^ (uint64_t)::sdk_dyn::sig_seed();
+  uint64_t h1   = sdk_fnv64_cstr(v->session.token, seed);
+  uint64_t h2   = sdk_fnv64_bytes(v->auth_proof, 32u, h1);
+  return sdk_obf::splitmix(h2 ^ compute_init_tag(v) ^ 0x8F2B47C1D639A50EULL);
+}
+
+static __forceinline int vault_is_initialized(const SdkCoreVault* v) {
+  return (v && v->app_id[0] && v->sign_pub[0] && v->init_tag != 0ULL && v->init_tag == compute_init_tag(v)) ? 1 : 0;
+}
 
 static uint64_t vault_gen_key(uint64_t prev_key) {
   uint64_t r = 0ULL;
@@ -2663,52 +3070,102 @@ static void vault_init_empty_plain(SdkCoreVault* v) {
 }
 
 static void vault_commit_locked(SdkState* st, const SdkCoreVault* plain) {
-  uint64_t salt = (uint64_t)(uintptr_t)st ^ 0x51A7E1C0D2E3F4A5ULL;
-  st->vault_key = vault_gen_key(st->vault_key ^ plain->session_gen);
-  vault_xor_stream((const uint8_t*)plain, st->vault_enc, sizeof(SdkCoreVault), st->vault_key ^ salt);
-  st->vault_mac = vault_compute_mac(st->vault_enc, sizeof(SdkCoreVault), st->vault_key, salt);
+  if (!st->vault_enc || !st->vault_key_b) return;
+  uint64_t code_fp = sdk_code_fp();
+  uint64_t salt    = (uint64_t)(uintptr_t)st->vault_enc ^ 0x51A7E1C0D2E3F4A5ULL;
+  uint64_t share_a = vault_gen_key(g_vault_key_a ^ plain->session_gen);
+  uint64_t share_b = vault_gen_key((*st->vault_key_b) ^ share_a);
+  uint64_t eff_key = share_a ^ share_b ^ code_fp;
+  if (eff_key == 0ULL) {
+    share_b ^= 0x1ULL;
+    eff_key = share_a ^ share_b ^ code_fp;
+  }
+  g_vault_key_a    = share_a;
+  *st->vault_key_b = share_b;
+  vault_xor_stream(
+      (const uint8_t*)plain,
+      st->vault_enc,
+      sizeof(SdkCoreVault),
+      eff_key ^ salt ^ sdk_obf::splitmix(0ULL));
+  st->vault_mac = vault_compute_mac(st->vault_enc, sizeof(SdkCoreVault), eff_key, salt);
 }
 
 static void app_commit_locked(SdkState* st, const MixrAppInfo* info) {
-  uint64_t salt = (uint64_t)(uintptr_t)st ^ 0xA991AF007C5B3D19ULL;
-  st->app_key = vault_gen_key(st->app_key ^ st->vault_key);
-  vault_xor_stream((const uint8_t*)info, st->app_enc, sizeof(MixrAppInfo), st->app_key ^ salt);
-  st->app_mac = vault_compute_mac(st->app_enc, sizeof(MixrAppInfo), st->app_key, salt);
+  if (!st->app_enc || !st->app_key_b) return;
+  uint64_t code_fp = sdk_code_fp();
+  uint64_t salt    = (uint64_t)(uintptr_t)st->app_enc ^ 0xA991AF007C5B3D19ULL;
+  uint64_t share_a = vault_gen_key(g_app_key_a ^ g_vault_key_a);
+  uint64_t share_b = vault_gen_key((*st->app_key_b) ^ share_a);
+  uint64_t eff_key = share_a ^ share_b ^ code_fp;
+  if (eff_key == 0ULL) {
+    share_b ^= 0x1ULL;
+    eff_key = share_a ^ share_b ^ code_fp;
+  }
+  g_app_key_a    = share_a;
+  *st->app_key_b = share_b;
+  vault_xor_stream(
+      (const uint8_t*)info,
+      st->app_enc,
+      sizeof(MixrAppInfo),
+      eff_key ^ salt ^ sdk_obf::splitmix(0ULL));
+  st->app_mac = vault_compute_mac(st->app_enc, sizeof(MixrAppInfo), eff_key, salt);
 }
 
-static int vault_open_locked(SdkState* st, SdkCoreVault* out_plain) {
-  uint64_t salt = (uint64_t)(uintptr_t)st ^ 0x51A7E1C0D2E3F4A5ULL;
-  uint64_t expect;
-  if (st->vault_key == 0ULL) {
+static __declspec(noinline) void vault_wipe_on_tamper_locked(SdkState* st, SdkCoreVault* out_plain) {
+  MixrAppInfo* empty_app = (MixrAppInfo*)calloc(1, sizeof(MixrAppInfo));
+  if (st->vault_enc) SecureZeroMemory(st->vault_enc, sizeof(SdkCoreVault));
+  if (st->app_enc) SecureZeroMemory(st->app_enc, sizeof(MixrAppInfo));
+  state_clear_vars_locked(st);
+  vault_init_empty_plain(out_plain);
+  vault_commit_locked(st, out_plain);
+  if (empty_app) {
+    app_commit_locked(st, empty_app);
+    free(empty_app);
+  }
+}
+
+/** 强制内联 + 无分支 MAC 反馈解密：消除单点验证函数，任何内存或代码篡改均直接令解出的密钥流崩溃为乱码 */
+static __forceinline int vault_open_locked(SdkState* st, SdkCoreVault* out_plain) {
+  if (!st->vault_enc || !st->vault_key_b) {
     vault_init_empty_plain(out_plain);
     return 0;
   }
-  expect = vault_compute_mac(st->vault_enc, sizeof(SdkCoreVault), st->vault_key, salt);
-  if (expect != st->vault_mac) {
-    /* 检测到全局状态密文或密钥被内存篡改：立即清空全部状态与变量并重新封装空库 */
-    MixrAppInfo* empty_app = (MixrAppInfo*)calloc(1, sizeof(MixrAppInfo));
-    SecureZeroMemory(st->vault_enc, sizeof(st->vault_enc));
-    SecureZeroMemory(st->app_enc, sizeof(st->app_enc));
-    state_clear_vars_locked(st);
-    vault_init_empty_plain(out_plain);
-    vault_commit_locked(st, out_plain);
-    if (empty_app) {
-      app_commit_locked(st, empty_app);
-      free(empty_app);
-    }
+  uint64_t code_fp = sdk_code_fp();
+  uint64_t eff_key = g_vault_key_a ^ (*st->vault_key_b) ^ code_fp;
+  uint64_t salt    = (uint64_t)(uintptr_t)st->vault_enc ^ 0x51A7E1C0D2E3F4A5ULL;
+  uint64_t expect  = vault_compute_mac(st->vault_enc, sizeof(SdkCoreVault), eff_key, salt);
+  uint64_t diff    = expect ^ st->vault_mac;
+  vault_xor_stream(
+      st->vault_enc,
+      (uint8_t*)out_plain,
+      sizeof(SdkCoreVault),
+      eff_key ^ salt ^ sdk_obf::splitmix(diff));
+  if (diff != 0ULL || eff_key == 0ULL) {
+    vault_wipe_on_tamper_locked(st, out_plain);
     return 0;
   }
-  vault_xor_stream(st->vault_enc, (uint8_t*)out_plain, sizeof(SdkCoreVault), st->vault_key ^ salt);
   return 1;
 }
 
-static int app_open_locked(SdkState* st, MixrAppInfo* out_info) {
-  uint64_t salt = (uint64_t)(uintptr_t)st ^ 0xA991AF007C5B3D19ULL;
-  if (st->app_key == 0ULL || vault_compute_mac(st->app_enc, sizeof(MixrAppInfo), st->app_key, salt) != st->app_mac) {
+static __forceinline int app_open_locked(SdkState* st, MixrAppInfo* out_info) {
+  if (!st->app_enc || !st->app_key_b) {
     SecureZeroMemory(out_info, sizeof(*out_info));
     return 0;
   }
-  vault_xor_stream(st->app_enc, (uint8_t*)out_info, sizeof(MixrAppInfo), st->app_key ^ salt);
+  uint64_t code_fp = sdk_code_fp();
+  uint64_t eff_key = g_app_key_a ^ (*st->app_key_b) ^ code_fp;
+  uint64_t salt    = (uint64_t)(uintptr_t)st->app_enc ^ 0xA991AF007C5B3D19ULL;
+  uint64_t expect  = vault_compute_mac(st->app_enc, sizeof(MixrAppInfo), eff_key, salt);
+  uint64_t diff    = expect ^ st->app_mac;
+  vault_xor_stream(
+      st->app_enc,
+      (uint8_t*)out_info,
+      sizeof(MixrAppInfo),
+      eff_key ^ salt ^ sdk_obf::splitmix(diff));
+  if (diff != 0ULL || eff_key == 0ULL) {
+    SecureZeroMemory(out_info, sizeof(*out_info));
+    return 0;
+  }
   return 1;
 }
 
@@ -2733,12 +3190,12 @@ static int derive_session_proof(
   return proof_is_nonzero(out_auth_proof);
 }
 
-static int vault_has_valid_proof(const SdkCoreVault* v) {
-  return (v &&
-          v->init_magic == kVaultInitMagic &&
-          v->login_magic == kVaultLoginMagic &&
+static __forceinline int vault_has_valid_proof(const SdkCoreVault* v) {
+  return (vault_is_initialized(v) &&
           v->session.token[0] != '\0' &&
-          proof_is_nonzero(v->auth_proof))
+          proof_is_nonzero(v->auth_proof) &&
+          v->login_tag != 0ULL &&
+          v->login_tag == compute_login_tag(v))
              ? 1
              : 0;
 }
@@ -2749,9 +3206,17 @@ static BOOL CALLBACK init_state_once(PINIT_ONCE once, PVOID param, PVOID* ctx) {
   (void)once;
   (void)param;
   (void)ctx;
+  (void)::sdk_dyn::apis();
+  sdk_discover_text_bounds();
   memset(&g_st, 0, sizeof(g_st));
   InitializeCriticalSection(&g_st.mu);
   InitializeCriticalSection(&g_st.hb_mu);
+  g_rt_init_seed  = vault_gen_key(0x2F4A8C1E9B3D6075ULL) ^ (uint64_t)::sdk_dyn::sig_seed();
+  g_rt_login_seed = vault_gen_key(0x9C5E1A73B82D4F61ULL) ^ (uint64_t)::sdk_dyn::sig_seed();
+  g_st.vault_enc   = (uint8_t*)calloc(1, sizeof(SdkCoreVault));
+  g_st.vault_key_b = (uint64_t*)calloc(1, sizeof(uint64_t));
+  g_st.app_enc     = (uint8_t*)calloc(1, sizeof(MixrAppInfo));
+  g_st.app_key_b   = (uint64_t*)calloc(1, sizeof(uint64_t));
   vault_init_empty_plain(&empty_v);
   vault_commit_locked(&g_st, &empty_v);
   SecureZeroMemory(&empty_v, sizeof(empty_v));
@@ -2843,7 +3308,7 @@ static void state_set_vars_locked(SdkState* st, const JsonVal* vars_obj) {
       free(ev);
       continue;
     }
-    mk = vault_gen_key(st->vault_key ^ (uint64_t)i);
+    mk = vault_gen_key(g_vault_key_a ^ (uint64_t)i);
     vault_xor_stream((const uint8_t*)ks, ek, kl + 1u, mk ^ 0x3A17C5E9ULL);
     vault_xor_stream((const uint8_t*)vs, ev, vl + 1u, mk ^ 0x9B42F108ULL);
     st->vars[st->var_count].mask = mk;
@@ -2865,7 +3330,7 @@ static uint64_t calc_offline_grace_ms(int heartbeat_interval) {
 
 static void state_invalidate_vault_locked(SdkState* st, SdkCoreVault* v) {
   int iv = v->app_hb_interval > 0 ? v->app_hb_interval : 30;
-  v->login_magic = 0u;
+  v->login_tag = 0ULL;
   v->session_gen++;
   v->last_hb_ok_ms = 0ULL;
   v->last_hb_rem_sec = -1;
@@ -2947,7 +3412,7 @@ static int post_signed_with_cfg_ex(
   uint8_t         sig_proof[32];
   JsonVal*        parsed = NULL;
   int             http_ok;
-  uint32_t        sig_res;
+  uint64_t        sig_res;
   int             code;
   const char*     msg;
 
@@ -3034,7 +3499,7 @@ static int post_signed_with_cfg_ex(
       resp_body.len,
       x_sig,
       sig_proof);
-  if (sig_res != kSigVerifiedMagic || !proof_is_nonzero(sig_proof)) {
+  if (sig_res == 0ULL || !proof_is_nonzero(sig_proof) || sig_res != compute_sig_tag(nonce, sig_proof)) {
     SecureZeroMemory(sig_proof, sizeof(sig_proof));
     db_free_secure(&resp_body);
     return set_last(MIXRAUTH_ERR_SIGNATURE, "响应签名校验失败（公钥不匹配或响应被篡改）");
@@ -3119,7 +3584,7 @@ static int post_signed_gen_ex(
 
   EnterCriticalSection(&st->mu);
   if (!vault_open_locked(st, &v) ||
-      v.init_magic != kVaultInitMagic ||
+      !vault_is_initialized(&v) ||
       !v.server_url[0] || !v.app_id[0] || !v.sign_pub[0]) {
     SecureZeroMemory(&v, sizeof(v));
     LeaveCriticalSection(&st->mu);
@@ -3268,8 +3733,6 @@ int mixrauth_init(
       next_gen = v.session_gen + 1ULL;
     }
     vault_init_empty_plain(&v);
-    v.init_magic = kVaultInitMagic;
-    v.login_magic = 0u;
     copy_str(v.server_url, sizeof(v.server_url), tmp_cfg.server_url);
     copy_str(v.app_id, sizeof(v.app_id), tmp_cfg.app_id);
     copy_str(v.sign_pub, sizeof(v.sign_pub), tmp_cfg.sign_pub);
@@ -3277,6 +3740,8 @@ int mixrauth_init(
     copy_str(v.hwid, sizeof(v.hwid), clean_hwid);
     copy_str(v.self_hash, sizeof(v.self_hash), self_hash);
     v.timeout_ms = tmp_cfg.timeout_ms;
+    v.init_tag = compute_init_tag(&v);
+    v.login_tag = 0ULL;
     v.app_hb_interval = info->heartbeat_interval > 0 ? info->heartbeat_interval : 30;
     v.session.heartbeat_interval = v.app_hb_interval;
     v.session_gen = next_gen;
@@ -3320,8 +3785,9 @@ void mixrauth_cleanup(void) {
   if (empty_app) {
     app_commit_locked(st, empty_app);
   } else {
-    SecureZeroMemory(st->app_enc, sizeof(st->app_enc));
-    st->app_key = 0ULL;
+    if (st->app_enc) SecureZeroMemory(st->app_enc, sizeof(MixrAppInfo));
+    g_app_key_a = 0ULL;
+    if (st->app_key_b) *st->app_key_b = 0ULL;
     st->app_mac = 0ULL;
   }
   state_clear_vars_locked(st);
@@ -3341,7 +3807,7 @@ int mixrauth_is_initialized(void) {
   SdkCoreVault v;
   int          ok = 0;
   EnterCriticalSection(&st->mu);
-  if (vault_open_locked(st, &v) && v.init_magic == kVaultInitMagic) {
+  if (vault_open_locked(st, &v) && vault_is_initialized(&v)) {
     ok = 1;
   }
   SecureZeroMemory(&v, sizeof(v));
@@ -3368,7 +3834,7 @@ int mixrauth_get_app_info(MixrAppInfo* out_info) {
   int          ok = 0;
   if (!out_info) return 0;
   EnterCriticalSection(&st->mu);
-  if (vault_open_locked(st, &v) && v.init_magic == kVaultInitMagic) {
+  if (vault_open_locked(st, &v) && vault_is_initialized(&v)) {
     ok = app_open_locked(st, out_info);
   }
   SecureZeroMemory(&v, sizeof(v));
@@ -3466,7 +3932,7 @@ int mixrauth_login(const char* card_key, MixrSession* out_session) {
   }
   EnterCriticalSection(&st->mu);
   if (!vault_open_locked(st, &v) ||
-      v.init_magic != kVaultInitMagic ||
+      !vault_is_initialized(&v) ||
       !derive_session_proof(sig_proof, sess.token, v.sign_pub, v.auth_proof)) {
     SecureZeroMemory(&v, sizeof(v));
     LeaveCriticalSection(&st->mu);
@@ -3476,7 +3942,7 @@ int mixrauth_login(const char* card_key, MixrSession* out_session) {
     return set_last(MIXRAUTH_ERR_SIGNATURE, "会话凭证绑定校验失败");
   }
   v.session = sess;
-  v.login_magic = kVaultLoginMagic;
+  v.login_tag = compute_login_tag(&v);
   v.session_gen++;
   v.last_hb_ok_ms = sdk_mono_ms();
   v.last_hb_rem_sec = sess.remaining_seconds;
@@ -3546,7 +4012,7 @@ int mixrauth_trial(MixrSession* out_session) {
   }
   EnterCriticalSection(&st->mu);
   if (!vault_open_locked(st, &v) ||
-      v.init_magic != kVaultInitMagic ||
+      !vault_is_initialized(&v) ||
       !derive_session_proof(sig_proof, sess.token, v.sign_pub, v.auth_proof)) {
     SecureZeroMemory(&v, sizeof(v));
     LeaveCriticalSection(&st->mu);
@@ -3556,7 +4022,7 @@ int mixrauth_trial(MixrSession* out_session) {
     return set_last(MIXRAUTH_ERR_SIGNATURE, "试用凭证绑定校验失败");
   }
   v.session = sess;
-  v.login_magic = kVaultLoginMagic;
+  v.login_tag = compute_login_tag(&v);
   v.session_gen++;
   v.last_hb_ok_ms = sdk_mono_ms();
   v.last_hb_rem_sec = sess.remaining_seconds;
@@ -3674,6 +4140,7 @@ static int heartbeat_once_internal(MixrSession* out_session, HANDLE cancel_event
     json_free(data);
     return set_last(MIXRAUTH_ERR_SIGNATURE, "心跳凭证续签失败");
   }
+  v.login_tag = compute_login_tag(&v);
   v.last_hb_ok_ms = sdk_mono_ms();
   v.session.expire_at = json_is_null(json_get(data, SDK_STR("expire_at"))) ? 0 : json_i64(json_get(data, SDK_STR("expire_at")), 0);
   v.session.remaining_seconds = json_is_null(json_get(data, SDK_STR("remaining_seconds"))) ? -1 : json_i64(json_get(data, SDK_STR("remaining_seconds")), -1);

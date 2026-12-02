@@ -233,11 +233,12 @@ class InterlockedGuard {
 
     uint32_t flags = THREAT_NONE;
 
-    /* 1. 代码段基线复核 + 互锁令牌交叉核验 */
+    /* 1. 代码段基线复核 + 全 .text 写时复制（CoW）批扫 + 互锁令牌交叉核验 */
     uint64_t live_text = text_guard_.current_digest();
     if (opaque_barrier(live_text) != opaque_barrier(text_guard_.baseline_digest())) {
       flags |= THREAT_CODE_TAMPER;
     }
+    flags |= hook::scan_text_section_cow();
     bool     tok_ok = false;
     uint64_t tok    = health_token_.get_with_integrity(live_text, &tok_ok);
     if (!tok_ok || opaque_barrier(tok) != opaque_barrier(base_digest_ ^ 0xA5A55A5AF00DF00DULL)) {

@@ -345,6 +345,47 @@ int main(int argc, char** argv) {
     if (hook::scan_manual_mapped_images() != THREAT_NONE) {
       return fail("hook_manual_map_clean", "false positive in manual-map scan");
     }
+    if (hook::scan_text_section_cow() != THREAT_NONE) {
+      return fail("hook_text_cow_clean", "false positive in full .text CoW scan before tamper");
+    }
+
+    /* 7a-2. 在永久触发 .text CoW 改页模拟之前，先验证干净进程下 InterlockedGuard 健康脉冲与活体 MCP 管道毒化 */
+    {
+      InterlockedGuard ig;
+      if (!ig.init()) return fail("interlocked_init", "InterlockedGuard init failed");
+      ProtectedValue<int> biz_tier(9, ig.baseline_digest());
+
+      uint32_t pulse_flags = 0xFFFFFFFFu;
+      uint64_t live_d      = ig.pulse(POLICY_STRICT, &pulse_flags);
+      bool     tier_ok     = false;
+      if (pulse_flags != THREAT_NONE || live_d != ig.baseline_digest() ||
+          biz_tier.get_with_integrity(live_d, &tier_ok) != 9 || !tier_ok) {
+        char em[64];
+        std::snprintf(em, sizeof(em), "healthy pulse mismatch flags=0x%08X", pulse_flags);
+        return fail("interlocked_healthy_pulse", em);
+      }
+
+      auto   fake_pipe_name = MIXR_WSTR(L"\\\\.\\pipe\\ce_mcp_test_probe_99");
+      HANDLE hPipe          = CreateNamedPipeW(
+          fake_pipe_name.c_str(),
+          PIPE_ACCESS_INBOUND,
+          PIPE_TYPE_BYTE | PIPE_NOWAIT,
+          1,
+          256,
+          256,
+          0,
+          nullptr);
+      if (hPipe == INVALID_HANDLE_VALUE) return fail("interlocked_pipe_create", "CreateNamedPipeW failed");
+      uint64_t poisoned_d = ig.pulse(POLICY_BALANCED, &pulse_flags, THREAT_HARD_MASK | THREAT_MCP_PIPE);
+      CloseHandle(hPipe);
+
+      if ((pulse_flags & THREAT_MCP_PIPE) == 0u || poisoned_d == ig.baseline_digest()) {
+        return fail("interlocked_poison_digest", "expected digest to diverge on MCP pipe hit");
+      }
+      if (biz_tier.get_with_integrity(poisoned_d, &tier_ok) != 0 || tier_ok) {
+        return fail("interlocked_silent_fail", "bound ProtectedValue did not silently fail on poisoned digest");
+      }
+    }
 
     hook::ClockWatchdog cw;
     Sleep(30);
@@ -432,6 +473,9 @@ int main(int argc, char** argv) {
     if (!cow_checked || !cow_dirty) {
       return fail("hook_sim_cow_detect", "QueryWorkingSetEx failed to detect CoW on written .text page");
     }
+    if (hook::scan_text_section_cow() != THREAT_CODE_TAMPER) {
+      return fail("hook_sim_full_text_cow", "scan_text_section_cow failed to detect restored-bytes .text tamper");
+    }
 
     /* 7d. 真实模拟 Manual-Map 反射注入 PE（MEM_PRIVATE 可执行页内写入 MZ + PE\0\0） */
     void* fake_pe = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
@@ -489,40 +533,15 @@ int main(int argc, char** argv) {
       return fail("format_threat_reason", reason_buf);
     }
 
-    /* 8d. InterlockedGuard 互锁 Guard + 业务容器绑定 + 异常脉冲静默偏离摘要 */
-    InterlockedGuard ig;
-    if (!ig.init()) return fail("interlocked_init", "InterlockedGuard init failed");
-    ProtectedValue<int> biz_tier(9, ig.baseline_digest());
-
-    uint32_t pulse_flags = 0xFFFFFFFFu;
-    uint64_t live_d      = ig.pulse(POLICY_STRICT, &pulse_flags);
-    bool     tier_ok     = false;
-    if (pulse_flags != THREAT_NONE || live_d != ig.baseline_digest() ||
-        biz_tier.get_with_integrity(live_d, &tier_ok) != 9 || !tier_ok) {
-      char em[64];
-      std::snprintf(em, sizeof(em), "healthy pulse mismatch flags=0x%08X", pulse_flags);
-      return fail("interlocked_healthy_pulse", em);
-    }
-
-    /* 模拟活体 MCP 管道存在，并以 poison_mask 包含 THREAT_MCP_PIPE 触发静默摘要偏离 */
-    hPipe = CreateNamedPipeW(
-        fake_pipe_name.c_str(),
-        PIPE_ACCESS_INBOUND,
-        PIPE_TYPE_BYTE | PIPE_NOWAIT,
-        1,
-        256,
-        256,
-        0,
-        nullptr);
-    if (hPipe == INVALID_HANDLE_VALUE) return fail("interlocked_pipe_create", "CreateNamedPipeW failed");
-    uint64_t poisoned_d = ig.pulse(POLICY_BALANCED, &pulse_flags, THREAT_HARD_MASK | THREAT_MCP_PIPE);
-    CloseHandle(hPipe);
-
-    if ((pulse_flags & THREAT_MCP_PIPE) == 0u || poisoned_d == ig.baseline_digest()) {
-      return fail("interlocked_poison_digest", "expected digest to diverge on MCP pipe hit");
-    }
-    if (biz_tier.get_with_integrity(poisoned_d, &tier_ok) != 0 || tier_ok) {
-      return fail("interlocked_silent_fail", "bound ProtectedValue did not silently fail on poisoned digest");
+    /* 8d. 确认经过 7c 改页后（即使已还原字节），InterlockedGuard 依然通过全 .text CoW 扫描精准留痕捕获 */
+    {
+      InterlockedGuard ig_dirty;
+      if (!ig_dirty.init()) return fail("interlocked_dirty_init", "InterlockedGuard init failed");
+      uint32_t dirty_flags = THREAT_NONE;
+      uint64_t dirty_d     = ig_dirty.pulse(POLICY_BALANCED, &dirty_flags);
+      if ((dirty_flags & THREAT_CODE_TAMPER) == 0u || dirty_d == ig_dirty.baseline_digest()) {
+        return fail("interlocked_cow_forensic", "expected InterlockedGuard to flag previously CoW-dirtied .text");
+      }
     }
 
     /* 8e. DelayedEnforcer: 首次命中立即静默回调一次，本地延迟窗口到期前不处置，到期后触发处置 */

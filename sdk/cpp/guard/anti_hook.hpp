@@ -114,16 +114,43 @@ MIXR_GUARD_FORCEINLINE bool is_rva_relocated(const void* img_base, const IMAGE_N
   return false;
 }
 
+MIXR_GUARD_FORCEINLINE bool is_page_relocated(const void* img_base, const IMAGE_NT_HEADERS* nt, uintptr_t page_rva) noexcept {
+  const IMAGE_DATA_DIRECTORY& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_BASERELOC];
+  if (dir.VirtualAddress == 0u || dir.Size == 0u) return false;
+  size_t img_size = nt->OptionalHeader.SizeOfImage;
+  if (static_cast<size_t>(dir.VirtualAddress) + dir.Size > img_size) return false;
+
+  const uint8_t* base_bytes = static_cast<const uint8_t*>(img_base);
+  size_t         off        = 0u;
+  while (off + sizeof(IMAGE_BASE_RELOCATION) <= dir.Size) {
+    const auto* blk = reinterpret_cast<const IMAGE_BASE_RELOCATION*>(base_bytes + dir.VirtualAddress + off);
+    if (blk->SizeOfBlock < sizeof(IMAGE_BASE_RELOCATION) || off + blk->SizeOfBlock > dir.Size) break;
+    if (static_cast<uintptr_t>(blk->VirtualAddress) == (page_rva & ~static_cast<uintptr_t>(0xFFFu))) {
+      size_t          count   = (blk->SizeOfBlock - sizeof(IMAGE_BASE_RELOCATION)) / sizeof(uint16_t);
+      const uint16_t* entries = reinterpret_cast<const uint16_t*>(blk + 1);
+      for (size_t i = 0; i < count; ++i) {
+        uint16_t type = static_cast<uint16_t>(entries[i] >> 12);
+        if (type == IMAGE_REL_BASED_DIR64 || type == IMAGE_REL_BASED_HIGHLOW) {
+          return true;
+        }
+      }
+    }
+    off += blk->SizeOfBlock;
+  }
+  return false;
+}
+
 MIXR_GUARD_FORCEINLINE bool is_core_system_dll_name_ci(const char* name) noexcept {
   if (!name) return false;
+  constexpr uint32_t kH1 = hash::fnv1a_32_ci("ntdll.dll");
+  constexpr uint32_t kH2 = hash::fnv1a_32_ci("kernel32.dll");
+  constexpr uint32_t kH3 = hash::fnv1a_32_ci("kernelbase.dll");
+  constexpr uint32_t kH4 = hash::fnv1a_32_ci("winhttp.dll");
+  constexpr uint32_t kH5 = hash::fnv1a_32_ci("bcrypt.dll");
+  constexpr uint32_t kH6 = hash::fnv1a_32_ci("advapi32.dll");
+  constexpr uint32_t kH7 = hash::fnv1a_32_ci("user32.dll");
   uint32_t h = hash::fnv1a_32_ci(name);
-  return h == hash::fnv1a_32_ci("ntdll.dll") ||
-         h == hash::fnv1a_32_ci("kernel32.dll") ||
-         h == hash::fnv1a_32_ci("kernelbase.dll") ||
-         h == hash::fnv1a_32_ci("winhttp.dll") ||
-         h == hash::fnv1a_32_ci("bcrypt.dll") ||
-         h == hash::fnv1a_32_ci("advapi32.dll") ||
-         h == hash::fnv1a_32_ci("user32.dll");
+  return h == kH1 || h == kH2 || h == kH3 || h == kH4 || h == kH5 || h == kH6 || h == kH7;
 }
 
 } /* namespace detail */
@@ -298,6 +325,64 @@ MIXR_GUARD_FORCEINLINE bool is_page_cow_modified(const void* code_addr, bool* ou
   }
   if (out_checked) *out_checked = true;
   return (wsi.VirtualAttributes.Shared == 0u);
+}
+
+/**
+ * 批量扫描整个主模块（或指定模块）可执行只读 .text 段的全部 4KB 页面是否发生写时复制（CoW）。
+ * - 自动跳过含基址重定位项的页面以保证零误报；
+ * - 捕获运行期（甚至早于 main() 的加载后调试器改页）对 .text 任意字节的 Patch / 0xCC 软断点。
+ */
+inline uint32_t scan_text_section_cow(HMODULE target_mod = nullptr) noexcept {
+  HMODULE mod = target_mod ? target_mod : GetModuleHandleW(nullptr);
+  if (!mod) return THREAT_NONE;
+
+  auto pQueryWs = MIXR_RESOLVE_SYS_API(L"kernel32.dll", "K32QueryWorkingSetEx", detail::PfnQueryWorkingSetEx);
+  if (!pQueryWs) return THREAT_NONE;
+
+  const IMAGE_NT_HEADERS* nt = detail::get_nt_headers(mod);
+  if (!nt) return THREAT_NONE;
+
+  const IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
+  for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
+    if ((sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE) == 0u ||
+        (sec[i].Characteristics & IMAGE_SCN_MEM_WRITE) != 0u) {
+      continue;
+    }
+    DWORD vsize = sec[i].Misc.VirtualSize ? sec[i].Misc.VirtualSize : sec[i].SizeOfRawData;
+    if (vsize == 0u) continue;
+
+    uintptr_t mod_base  = reinterpret_cast<uintptr_t>(mod);
+    uintptr_t sec_start = mod_base + static_cast<uintptr_t>(sec[i].VirtualAddress);
+    uintptr_t sec_end   = sec_start + static_cast<uintptr_t>(vsize);
+    uintptr_t page_cur  = sec_start & ~static_cast<uintptr_t>(0xFFFu);
+
+    PSAPI_WORKING_SET_EX_INFORMATION batch[64];
+    while (page_cur < sec_end) {
+      size_t count = 0u;
+      while (count < 64u && page_cur < sec_end) {
+        uintptr_t touch_addr = (page_cur < sec_start) ? sec_start : page_cur;
+        volatile uint8_t b = *reinterpret_cast<const volatile uint8_t*>(touch_addr);
+        (void)b;
+        batch[count].VirtualAddress = reinterpret_cast<PVOID>(page_cur);
+        batch[count].VirtualAttributes.Flags = 0;
+        count++;
+        page_cur += 0x1000u;
+      }
+      if (count == 0u) break;
+      if (pQueryWs(GetCurrentProcess(), batch, static_cast<DWORD>(count * sizeof(PSAPI_WORKING_SET_EX_INFORMATION)))) {
+        for (size_t k = 0; k < count; ++k) {
+          if (batch[k].VirtualAttributes.Valid && batch[k].VirtualAttributes.Shared == 0u) {
+            uintptr_t page_rva = reinterpret_cast<uintptr_t>(batch[k].VirtualAddress) - mod_base;
+            if (!detail::is_page_relocated(mod, nt, page_rva)) {
+              return THREAT_CODE_TAMPER;
+            }
+          }
+        }
+      }
+    }
+    break;
+  }
+  return THREAT_NONE;
 }
 
 /* ==================== 4. 只读磁盘原始系统 DLL 比对（绝不覆写 ntdll，杀软零误报） ==================== */
