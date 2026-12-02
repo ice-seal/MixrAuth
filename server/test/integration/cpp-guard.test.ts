@@ -2,7 +2,7 @@
  * MixrGuard 独立防破解模块自动化集成测试：
  * - 验证独立编译（零 mixrauth 依赖、零 bcrypt/winhttp 依赖，MSVC /std:c++17 /O2 /W4 /WX）；
  * - 扫描编译产物二进制，确保编译期加密字符串与动态解析 API 名称不出现明文或 IAT 导入；
- * - 运行测试程序验证所有防破解子模块在真实 Windows 环境下的正确性与篡改检出能力。
+ * - 运行测试程序验证各阶段防破解子模块在真实 Windows 环境下的正确性、零误报与攻击检出能力。
  */
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
@@ -41,7 +41,7 @@ describe('MixrGuard 独立防破解模块测试', { skip: !vcvars }, () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('阶段 1：/O2 /W4 /WX 独立编译，验证零明文字符串、零敏感 IAT 导入与加密内存防篡改', async () => {
+  it('阶段 1+2：/O2 /W4 /WX 独立编译，验证零明文、零敏感 IAT、加密内存、TLS 抢跑、反调试与内核缓解', async () => {
     const buildBat = path.join(tmpDir, 'build_guard.cmd');
     fs.writeFileSync(
       buildBat,
@@ -58,18 +58,28 @@ describe('MixrGuard 独立防破解模块测试', { skip: !vcvars }, () => {
       'SUPER_SECRET_PUBKEY_XYZ',
       'DEMO-SECRET-TOKEN-4421',
       'NtQueryInformationProcess',
+      'NtSetInformationThread',
+      'NtQueryInformationThread',
+      'CheckRemoteDebuggerPresent',
+      'SetProcessMitigationPolicy',
+      'SetSecurityInfo',
+      'ConvertStringSecurityDescriptorToSecurityDescriptorW',
       'mixrauth_init',
     ];
     for (const s of forbiddenAscii) {
       assert.equal(exeBytes.includes(Buffer.from(s, 'ascii')), false, `二进制中不应出现明文 ASCII: ${s}`);
     }
-    const forbiddenWide = ['SECRET_WIDE_PATH_7741', 'ntdll.dll'];
+    const forbiddenWide = ['SECRET_WIDE_PATH_7741', 'ntdll.dll', 'advapi32.dll'];
     for (const w of forbiddenWide) {
       assert.equal(exeBytes.includes(Buffer.from(w, 'utf16le')), false, `二进制中不应出现明文 UTF-16LE: ${w}`);
     }
 
-    // 2. 运行真实测试程序，验证全部阶段 1 断言通过
+    // 2. 运行常规主模式（验证 TLS 抢跑 + 阶段 1 + 阶段 2 默认档全部通过且零误报）
     const out = (await execFileAsync(exePath, [], { encoding: 'utf8' })).stdout;
-    assert.match(out, /GUARD_PHASE1_OK/);
+    assert.match(out, /GUARD_PHASE2_OK/);
+
+    // 3. 运行强力动态代码禁令子模式（验证内核直接拒绝 VirtualAlloc(RWX)）
+    const outStrict = (await execFileAsync(exePath, ['--strict-dyn'], { encoding: 'utf8' })).stdout;
+    assert.match(outStrict, /GUARD_STRICT_DYN_OK/);
   });
 });

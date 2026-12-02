@@ -1,7 +1,7 @@
 /**
- * MixrGuard 独立防破解模块自动化测试驱动（阶段 1）
+ * MixrGuard 独立防破解模块自动化测试驱动（阶段 1 + 阶段 2）
  * - 完全不引入 mixrauth.h，仅依赖默认 kernel32.lib，验证双向零依赖；
- * - 覆盖 guard_common / obf_string / api_resolver / opaque_mba / protected_mem。
+ * - 覆盖 guard_common / obf_string / api_resolver / opaque_mba / protected_mem / process_hardening / anti_debug。
  */
 #define MIXR_GUARD_ENABLED 1
 
@@ -10,12 +10,24 @@
 #include "guard/api_resolver.hpp"
 #include "guard/opaque_mba.hpp"
 #include "guard/protected_mem.hpp"
+#include "guard/process_hardening.hpp"
+#include "guard/anti_debug.hpp"
 
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 
 using namespace mixr::guard;
+
+static volatile LONG     g_tls_ran   = 0;
+static volatile uint32_t g_tls_flags = 0xFFFFFFFFu;
+
+static void on_tls_probe(uint32_t flags) noexcept {
+  g_tls_flags = flags;
+  InterlockedExchange(&g_tls_ran, 1);
+}
+
+MIXR_GUARD_REGISTER_TLS_PROBE(on_tls_probe)
 
 static int fail(const char* tag, const char* detail) {
   std::fprintf(stderr, "[GUARD_FAIL] %s: %s\n", tag, detail ? detail : "");
@@ -27,7 +39,44 @@ struct DemoPod {
   uint64_t quota;
 };
 
-int main(void) {
+struct HideThreadResult {
+  uint32_t flags;
+  bool     verified;
+};
+
+static DWORD WINAPI hide_worker_proc(LPVOID param) {
+  HideThreadResult* res = static_cast<HideThreadResult*>(param);
+  res->flags            = debug::hide_thread_from_debugger(GetCurrentThread(), &res->verified);
+  return 0;
+}
+
+int main(int argc, char** argv) {
+  /* 独立子模式：实测开启 ProhibitDynamicCode 后，内核直接拦截 RWX 动态代码页分配 */
+  if (argc >= 2 && std::strcmp(argv[1], "--strict-dyn") == 0) {
+    HardenOptions opts{};
+    opts.prohibit_dynamic_code = true;
+    HardenReport rep = harden_process(opts);
+    if (!rep.cwd_dll_search_disabled || !rep.image_load_policy_applied || !rep.extension_points_disabled ||
+        !rep.dacl_restricted || !rep.dynamic_code_prohibited) {
+      return fail("harden_strict_dyn", "expected all kernel mitigations including ProhibitDynamicCode to succeed");
+    }
+    void* rwx = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (rwx != nullptr) {
+      VirtualFree(rwx, 0, MEM_RELEASE);
+      return fail("harden_rwx_not_blocked", "VirtualAlloc(RWX) should have been blocked by OS kernel");
+    }
+    std::printf("GUARD_STRICT_DYN_OK\n");
+    return 0;
+  }
+
+  /* 0. TLS Callback 必须早于 main() 触发且正常环境下无误报 */
+  if (InterlockedCompareExchange(&g_tls_ran, 0, 0) != 1) {
+    return fail("tls_not_executed", "TLS callback did not execute before main()");
+  }
+  if (g_tls_flags != THREAT_NONE) {
+    return fail("tls_false_positive", "TLS probe reported unexpected threat in clean run");
+  }
+
   /* 1. guard_common: KUSER_SHARED_DATA 单调时钟 & 熵源 */
   {
     uint64_t t_api   = GetTickCount64();
@@ -99,7 +148,6 @@ int main(void) {
     if (!api::verify_system_dll_path(ntdll_w.c_str()) || !api::verify_system_dll_path(k32_w.c_str())) {
       return fail("api_verify_sysdir_ok", "system DLL path unexpectedly rejected");
     }
-    /* 本测试 EXE 位于临时目录，不应被误判为 System32 模块 */
     if (api::verify_module_in_system_dir(GetModuleHandleW(nullptr))) {
       return fail("api_verify_sysdir_reject_exe", "temp exe should not pass System32 check");
     }
@@ -149,12 +197,10 @@ int main(void) {
       return fail("pmem_after_rotate", "value corrupted after rotate");
     }
 
-    /* 校验值密钥派生耦合：绑定代码摘要 0xDEADBEEFCAFE1234ULL */
     const uint64_t good_digest = 0xDEADBEEFCAFE1234ULL;
     const uint64_t bad_digest  = 0xDEADBEEFCAFE1235ULL;
     if (!flag.bind_integrity(good_digest)) return fail("pmem_bind", "bind_integrity failed");
 
-    /* 验证对象原始内存中绝不明文存放 good_digest */
     uint8_t raw_obj[sizeof(ProtectedValue<int>)];
     std::memcpy(raw_obj, &flag, sizeof(raw_obj));
     for (size_t off = 0; off + sizeof(uint64_t) <= sizeof(raw_obj); ++off) {
@@ -171,7 +217,6 @@ int main(void) {
       return fail("pmem_coupled_tamper", "mismatched digest must silently fail");
     }
 
-    /* 模拟 Cheat Engine 翻转密文区 1 比特 */
     volatile uint8_t* raw_ptr = reinterpret_cast<volatile uint8_t*>(&flag);
     raw_ptr[0] ^= 0x01u;
     if (flag.is_intact(good_digest)) {
@@ -181,14 +226,12 @@ int main(void) {
       return fail("pmem_ce_tamper_read", "tampered ProtectedValue returned valid");
     }
 
-    /* POD 结构体容器验证 */
     ProtectedValue<DemoPod> pod(DemoPod{7u, 9001ULL});
     DemoPod                 out_pod = pod.get(&valid);
     if (!valid || out_pod.level != 7u || out_pod.quota != 9001ULL) {
       return fail("pmem_pod", "POD roundtrip failed");
     }
 
-    /* ProtectedBytes 验证（含轮换、绑定摘要与 1 比特篡改检出） */
     ProtectedBytes<96> secret_box;
     auto               secret_s = MIXR_STR("DEMO-SECRET-TOKEN-4421");
     if (!secret_box.set_cstr(secret_s.c_str(), good_digest)) {
@@ -216,6 +259,54 @@ int main(void) {
     }
   }
 
-  std::printf("GUARD_PHASE1_OK\n");
+  /* 6. 阶段 2: anti_debug 多维检测（正常环境零误报 + 模拟 PAGE_GUARD 精准捕获 + ThreadHideFromDebugger 反向核验） */
+  {
+    uint32_t dbg_flags = debug::scan_all(reinterpret_cast<const void*>(&main), true);
+    if (dbg_flags != THREAT_NONE) {
+      char em[64];
+      std::snprintf(em, sizeof(em), "unexpected threat flags 0x%08X", dbg_flags);
+      return fail("anti_debug_clean_run", em);
+    }
+
+    /* 实测模拟对内存页设置 PAGE_GUARD（VEH / 内存断点行为） */
+    void* guard_page = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!guard_page) return fail("page_guard_alloc", "VirtualAlloc failed");
+    DWORD old_prot = 0;
+    if (!VirtualProtect(guard_page, 4096, PAGE_READWRITE | PAGE_GUARD, &old_prot)) {
+      VirtualFree(guard_page, 0, MEM_RELEASE);
+      return fail("page_guard_protect", "VirtualProtect failed");
+    }
+    if (debug::check_page_guard(guard_page) != THREAT_PAGE_GUARD) {
+      VirtualFree(guard_page, 0, MEM_RELEASE);
+      return fail("page_guard_detect", "failed to detect PAGE_GUARD");
+    }
+    VirtualProtect(guard_page, 4096, PAGE_READWRITE, &old_prot);
+    if (debug::check_page_guard(guard_page) != THREAT_NONE) {
+      VirtualFree(guard_page, 0, MEM_RELEASE);
+      return fail("page_guard_cleared", "PAGE_GUARD false positive after clear");
+    }
+    VirtualFree(guard_page, 0, MEM_RELEASE);
+
+    /* 实测独立工作线程设置 ThreadHideFromDebugger 并反向核验置位成功 */
+    HideThreadResult hres{0xFFFFFFFFu, false};
+    HANDLE           ht = CreateThread(nullptr, 0, hide_worker_proc, &hres, 0, nullptr);
+    if (!ht) return fail("hide_thread_spawn", "CreateThread failed");
+    WaitForSingleObject(ht, 5000);
+    CloseHandle(ht);
+    if (hres.flags != THREAT_NONE || !hres.verified) {
+      return fail("hide_thread_verify", "ThreadHideFromDebugger verify-back failed");
+    }
+  }
+
+  /* 7. 阶段 2: process_hardening 默认安全档（SetDllDirectoryW + 内核缓解策略 + DACL 收紧） */
+  {
+    HardenReport rep = harden_process();
+    if (rep.skipped_in_debug || !rep.cwd_dll_search_disabled || !rep.image_load_policy_applied ||
+        !rep.extension_points_disabled || !rep.dacl_restricted) {
+      return fail("harden_default", "expected default process hardening policies to succeed");
+    }
+  }
+
+  std::printf("GUARD_PHASE2_OK\n");
   return 0;
 }
