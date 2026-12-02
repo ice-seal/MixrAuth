@@ -256,11 +256,9 @@ MIXR_GUARD_FORCEINLINE uint32_t check_function_prologue(
       return hit_flag;
     }
 
-    /* 扫描头部非 ret 后填充区域的 0xCC 软断点 */
-    for (size_t i = 0; i < scan_bytes; ++i) {
-      if (p[i] == 0xC3u || p[i] == 0xC2u) break; /* 遇到 ret 结束，避免把尾部对齐 int3 误判 */
-      if (p[i] == 0xCCu) return hit_flag;
-    }
+    /* 注：仅在入口确定指令边界 p[0] 检测 0xCC，避免把尾调用(jmp)后对齐填充或指令操作数中的 0xCC 字节误判；
+       函数体内部任意位置的 0xCC 软断点由 CodeRegionGuard (.text 哈希) 与 QueryWorkingSetEx CoW 零误报兜底。 */
+    (void)scan_bytes;
     break;
   }
 
