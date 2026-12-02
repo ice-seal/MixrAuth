@@ -2,11 +2,11 @@
 
 面向 Windows 桌面程序的零依赖授权客户端 SDK（文件为 `mixrauth.h` / `mixrauth.cpp`，内部完全采用**通俗易懂的纯 C 语言风格函数与结构体**，无类、无模板、无复杂 C++ 语法，C 与 C++ 项目均可直接接入）：
 
-- **零第三方库**：仅依赖 Windows 系统库 `winhttp.lib`、`bcrypt.lib`（适配 Visual Studio MSVC / Clang-CL）。
+- **零第三方库**：仅依赖 Windows 系统库 `winhttp.lib`、`bcrypt.lib`（仅用于系统 CSPRNG 与兼容 MD5，适配 Visual Studio MSVC / Clang-CL）。
 - **纯 C 风格函数式 API**：无需创建类对象，直接按 `mixrauth_xxx(...)` 函数调用，线程安全。
 - **机器码完全自主掌控**：SDK 不做任何隐式硬件采集，由开发者按自身业务策略获取 `hwid` 后显式传入 `mixrauth_init(...)`。
 - **头文件干净**：`mixrauth.h` 不引入 `<windows.h>`，直接包含无宏污染，且带 `extern "C"` 保护。
-- **极简无状态安全协议**：标准 HTTPS/HTTP JSON + 按应用独立 **ECDSA P-256 响应防伪验签**（Windows CNG 原生 `BCryptVerifySignature`）+ 每请求随机 Nonce 防重放。
+- **极简无状态安全协议**：标准 HTTPS/HTTP JSON + 按应用独立 **ECDSA P-256 响应防伪验签**（内置纯 C SHA-256 与 ECDSA P-256 验签引擎，不依赖外部加密 API）+ 每请求随机 Nonce 防重放。
 
 ## 快速开始
 
@@ -57,7 +57,7 @@ mixrauth_start_heartbeat(on_invalid, 0, on_beat, NULL);
 | 服务端云函数调用 | `mixrauth_call("add_fn", "{\"a\":1,\"b\":2}", out_json, sizeof(out_json))` |
 | 卡密云端 KV 存取 | `mixrauth_card_data_set(k, v)` / `mixrauth_card_data_get(k, buf, sz, &exists)` / `mixrauth_card_data_del(k)` |
 | 资源文件加载到磁盘或内存（一次性令牌，优先 SHA-256 / 兼容 MD5） | `mixrauth_download_resource(...)` / `mixrauth_download_resource_mem(...)` + `mixrauth_free(ptr)` |
-| 反调试检测与风险上报 | `mixrauth_guard_check()` / `mixrauth_report("warn", reason, detail, 0)` |
+| 风险事件上报（配合独立防破解模块） | `mixrauth_report("warn", reason, detail, 0)` / `mixrauth_report("report", reason, detail, 1)` |
 | 程序指纹（SHA-256）自算 | `mixrauth_self_sha256(hex)` / `mixrauth_file_sha256(path, hex)` |
 | 本地时间/剩余时长格式化 | `mixrauth_format_duration(sec, buf, sz)` / `mixrauth_format_time(ms, buf, sz)` |
 | 最近一次结果提示与状态码 | `mixrauth_last_msg()` / `mixrauth_last_code()` |

@@ -547,12 +547,6 @@ int mixrauth_file_md5(const char* path, char out_hex[33]);
 /** 计算指定内存块的 32 位小写 MD5；返回 1 成功，0 失败 */
 int mixrauth_bytes_md5(const uint8_t* data, size_t len, char out_hex[33]);
 
-/** 检测当前进程是否正被本地或远程调试器附加：1=发现调试器，0=正常 */
-int mixrauth_is_debugger_present(void);
-
-/** 执行基础反调试检查；发现异常时返回静态原因串（如 "debugger_detected"），正常返回 NULL */
-const char* mixrauth_guard_check(void);
-
 #ifdef __cplusplus
 }
 #endif

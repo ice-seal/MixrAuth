@@ -112,6 +112,15 @@ int main(int argc, char** argv) {
     return 0;
   }
 
+  if (strcmp(mode, "expect_sig_err") == 0) {
+    rc = mixrauth_init(server_url, app_id, sign_pub, version, hwid, &app_info);
+    if (rc != MIXRAUTH_ERR_SIGNATURE) {
+      return fail("expect_sig_err", rc, mixrauth_last_msg());
+    }
+    printf("SIG_REJECT_OK\n");
+    return 0;
+  }
+
   if (strcmp(mode, "integrity_reject") == 0) {
     rc = mixrauth_init(server_url, app_id, sign_pub, version, hwid, &app_info);
     if (rc != MIXRAUTH_OK) return fail("integrity_reject_init", rc, mixrauth_last_msg());
@@ -165,6 +174,25 @@ int main(int argc, char** argv) {
     bad_b64_pub[2] = '-';
     if (mixrauth_init(server_url, app_id, bad_b64_pub, version, hwid, &app_info) != MIXRAUTH_BAD_REQUEST) {
       return fail("v2_reject_urlsafe_b64", mixrauth_last_code(), mixrauth_last_msg());
+    }
+    /* 纯 C P-256 公钥曲线校验：拦截不在曲线上的 0x04 点（全 0 坐标）与非规范坐标（>= p） */
+    if (mixrauth_init(
+            server_url,
+            app_id,
+            "BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            version,
+            hwid,
+            &app_info) != MIXRAUTH_BAD_REQUEST) {
+      return fail("v2_reject_off_curve_pub", mixrauth_last_code(), mixrauth_last_msg());
+    }
+    if (mixrauth_init(
+            server_url,
+            app_id,
+            "BP////////////////////////////////////////////////////////////////////////////////////8=",
+            version,
+            hwid,
+            &app_info) != MIXRAUTH_BAD_REQUEST) {
+      return fail("v2_reject_ge_p_pub", mixrauth_last_code(), mixrauth_last_msg());
     }
 
     rc = mixrauth_init(server_url, app_id, sign_pub, version, "  C-V2-HWID-01  ", &app_info);

@@ -1,5 +1,6 @@
 /**
- * MixrAuth 客户端 SDK 实现（纯 C 风格写法，.cpp 编译，仅依赖 Windows 系统库：WinHTTP + CNG BCrypt）
+ * MixrAuth 客户端 SDK 实现（纯 C 风格写法，.cpp 编译，仅依赖 Windows 系统库：WinHTTP + BCrypt CSPRNG/MD5）
+ * - 内置纯 C SHA-256 与 ECDSA P-256 (secp256r1) 响应验签引擎，验签与 SHA-256 校验不依赖外部加密 API；
  * - 零第三方库依赖、零 STL/类模板负担，不自动采集机器码（由调用方显式传入 hwid）；
  * - 线程安全，内置 Win32 后台心跳线程与每线程独立错误上下文。
  */
@@ -832,7 +833,629 @@ static int jb_field_raw(DynBuf* b, int* first, const char* key, const char* raw_
   return json_append_escaped(b, key) && db_append_ch(b, ':') && db_append_str(b, raw_json);
 }
 
-/* ==================== Windows CNG：哈希 / 随机数 / ECDSA P-256 验签 ==================== */
+/* ==================== 内置纯 C SHA-256（FIPS 180-4） ==================== */
+
+typedef struct Sha256Ctx {
+  uint32_t state[8];
+  uint64_t total_bytes;
+  uint8_t  buf[64];
+  size_t   buf_len;
+} Sha256Ctx;
+
+static const uint32_t kSha256K[64] = {
+    0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+    0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+    0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+    0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+    0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+    0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+    0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+    0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u};
+
+static uint32_t sha256_rotr(uint32_t x, unsigned int n) {
+  return (x >> n) | (x << (32u - n));
+}
+
+static void sha256_transform(Sha256Ctx* ctx, const uint8_t block[64]) {
+  uint32_t w[64];
+  uint32_t a, b, c, d, e, f, g, h;
+  int      i;
+
+  for (i = 0; i < 16; ++i) {
+    w[i] = ((uint32_t)block[i * 4] << 24) |
+           ((uint32_t)block[i * 4 + 1] << 16) |
+           ((uint32_t)block[i * 4 + 2] << 8) |
+           ((uint32_t)block[i * 4 + 3]);
+  }
+  for (i = 16; i < 64; ++i) {
+    uint32_t s0 = sha256_rotr(w[i - 15], 7u) ^ sha256_rotr(w[i - 15], 18u) ^ (w[i - 15] >> 3);
+    uint32_t s1 = sha256_rotr(w[i - 2], 17u) ^ sha256_rotr(w[i - 2], 19u) ^ (w[i - 2] >> 10);
+    w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+  }
+
+  a = ctx->state[0];
+  b = ctx->state[1];
+  c = ctx->state[2];
+  d = ctx->state[3];
+  e = ctx->state[4];
+  f = ctx->state[5];
+  g = ctx->state[6];
+  h = ctx->state[7];
+
+  for (i = 0; i < 64; ++i) {
+    uint32_t S1 = sha256_rotr(e, 6u) ^ sha256_rotr(e, 11u) ^ sha256_rotr(e, 25u);
+    uint32_t ch = (e & f) ^ ((~e) & g);
+    uint32_t temp1 = h + S1 + ch + kSha256K[i] + w[i];
+    uint32_t S0 = sha256_rotr(a, 2u) ^ sha256_rotr(a, 13u) ^ sha256_rotr(a, 22u);
+    uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+    uint32_t temp2 = S0 + maj;
+
+    h = g;
+    g = f;
+    f = e;
+    e = d + temp1;
+    d = c;
+    c = b;
+    b = a;
+    a = temp1 + temp2;
+  }
+
+  ctx->state[0] += a;
+  ctx->state[1] += b;
+  ctx->state[2] += c;
+  ctx->state[3] += d;
+  ctx->state[4] += e;
+  ctx->state[5] += f;
+  ctx->state[6] += g;
+  ctx->state[7] += h;
+  SecureZeroMemory(w, sizeof(w));
+}
+
+static void sha256_init(Sha256Ctx* ctx) {
+  ctx->state[0] = 0x6a09e667u;
+  ctx->state[1] = 0xbb67ae85u;
+  ctx->state[2] = 0x3c6ef372u;
+  ctx->state[3] = 0xa54ff53au;
+  ctx->state[4] = 0x510e527fu;
+  ctx->state[5] = 0x9b05688cu;
+  ctx->state[6] = 0x1f83d9abu;
+  ctx->state[7] = 0x5be0cd19u;
+  ctx->total_bytes = 0;
+  ctx->buf_len = 0;
+}
+
+static void sha256_update(Sha256Ctx* ctx, const uint8_t* data, size_t len) {
+  if (!data || len == 0) return;
+  ctx->total_bytes += (uint64_t)len;
+  if (ctx->buf_len > 0) {
+    size_t take = 64u - ctx->buf_len;
+    if (take > len) take = len;
+    memcpy(ctx->buf + ctx->buf_len, data, take);
+    ctx->buf_len += take;
+    data += take;
+    len -= take;
+    if (ctx->buf_len == 64u) {
+      sha256_transform(ctx, ctx->buf);
+      ctx->buf_len = 0;
+    }
+  }
+  while (len >= 64u) {
+    sha256_transform(ctx, data);
+    data += 64u;
+    len -= 64u;
+  }
+  if (len > 0) {
+    memcpy(ctx->buf, data, len);
+    ctx->buf_len = len;
+  }
+}
+
+static void sha256_final(Sha256Ctx* ctx, uint8_t out_digest[32]) {
+  uint64_t bit_len = ctx->total_bytes << 3;
+  int      i;
+
+  ctx->buf[ctx->buf_len++] = 0x80u;
+  if (ctx->buf_len > 56u) {
+    memset(ctx->buf + ctx->buf_len, 0, 64u - ctx->buf_len);
+    sha256_transform(ctx, ctx->buf);
+    ctx->buf_len = 0;
+  }
+  memset(ctx->buf + ctx->buf_len, 0, 56u - ctx->buf_len);
+  for (i = 0; i < 8; ++i) {
+    ctx->buf[56 + i] = (uint8_t)((bit_len >> (56 - i * 8)) & 0xFFu);
+  }
+  sha256_transform(ctx, ctx->buf);
+
+  for (i = 0; i < 8; ++i) {
+    out_digest[i * 4]     = (uint8_t)((ctx->state[i] >> 24) & 0xFFu);
+    out_digest[i * 4 + 1] = (uint8_t)((ctx->state[i] >> 16) & 0xFFu);
+    out_digest[i * 4 + 2] = (uint8_t)((ctx->state[i] >> 8) & 0xFFu);
+    out_digest[i * 4 + 3] = (uint8_t)(ctx->state[i] & 0xFFu);
+  }
+  SecureZeroMemory(ctx, sizeof(*ctx));
+}
+
+static void sha256_bytes(const uint8_t* data, size_t len, uint8_t out_digest[32]) {
+  Sha256Ctx ctx;
+  sha256_init(&ctx);
+  if (len > 0 && data) sha256_update(&ctx, data, len);
+  sha256_final(&ctx, out_digest);
+}
+
+static int sha256_file_hex(const char* path, char out_hex[65]) {
+  wchar_t*  wpath;
+  HANDLE    hf = INVALID_HANDLE_VALUE;
+  Sha256Ctx ctx;
+  uint8_t   buf[32768];
+  uint8_t   digest[32];
+  int       ok = 0;
+
+  if (!path || !path[0] || !out_hex) return 0;
+  out_hex[0] = '\0';
+  wpath = utf8_to_wide(path);
+  if (!wpath) return 0;
+  hf = CreateFileW(
+      wpath,
+      GENERIC_READ,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+      NULL,
+      OPEN_EXISTING,
+      FILE_FLAG_SEQUENTIAL_SCAN,
+      NULL);
+  free(wpath);
+  if (hf == INVALID_HANDLE_VALUE) return 0;
+
+  sha256_init(&ctx);
+  for (;;) {
+    DWORD got = 0;
+    if (!ReadFile(hf, buf, (DWORD)sizeof(buf), &got, NULL)) {
+      goto done;
+    }
+    if (got == 0) break;
+    sha256_update(&ctx, buf, (size_t)got);
+  }
+  sha256_final(&ctx, digest);
+  bytes_to_hex(digest, 32, out_hex);
+  ok = 1;
+
+done:
+  SecureZeroMemory(&ctx, sizeof(ctx));
+  CloseHandle(hf);
+  return ok;
+}
+
+/* ==================== 内置纯 C ECDSA P-256 (secp256r1) 验签 ==================== */
+/* 256 位无符号整数按小端 8 x 32 位肢体表示：a[0] 为最低 32 位，a[7] 为最高 32 位 */
+
+static const uint32_t kP256P[8] = {
+    0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00000000u,
+    0x00000000u, 0x00000000u, 0x00000001u, 0xFFFFFFFFu};
+
+static const uint32_t kP256PMinus2[8] = {
+    0xFFFFFFFDu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00000000u,
+    0x00000000u, 0x00000000u, 0x00000001u, 0xFFFFFFFFu};
+
+static const uint32_t kP256B[8] = {
+    0x27D2604Bu, 0x3BCE3C3Eu, 0xCC53B0F6u, 0x651D06B0u,
+    0x769886BCu, 0xB3EBBD55u, 0xAA3A93E7u, 0x5AC635D8u};
+
+static const uint32_t kP256N[8] = {
+    0xFC632551u, 0xF3B9CAC2u, 0xA7179E84u, 0xBCE6FAADu,
+    0xFFFFFFFFu, 0xFFFFFFFFu, 0x00000000u, 0xFFFFFFFFu};
+
+static const uint32_t kP256NMinus2[8] = {
+    0xFC63254Fu, 0xF3B9CAC2u, 0xA7179E84u, 0xBCE6FAADu,
+    0xFFFFFFFFu, 0xFFFFFFFFu, 0x00000000u, 0xFFFFFFFFu};
+
+static const uint32_t kP256Gx[8] = {
+    0xD898C296u, 0xF4A13945u, 0x2DEB33A0u, 0x77037D81u,
+    0x63A440F2u, 0xF8BCE6E5u, 0xE12C4247u, 0x6B17D1F2u};
+
+static const uint32_t kP256Gy[8] = {
+    0x37BF51F5u, 0xCBB64068u, 0x6B315ECEu, 0x2BCE3357u,
+    0x7C0F9E16u, 0x8EE7EB4Au, 0xFE1A7F9Bu, 0x4FE342E2u};
+
+typedef struct P256JacPoint {
+  uint32_t x[8];
+  uint32_t y[8];
+  uint32_t z[8];
+  int      inf;
+} P256JacPoint;
+
+static void u256_from_be(uint32_t out[8], const uint8_t in[32]) {
+  int i;
+  for (i = 0; i < 8; ++i) {
+    int off = (7 - i) * 4;
+    out[i] = ((uint32_t)in[off] << 24) |
+             ((uint32_t)in[off + 1] << 16) |
+             ((uint32_t)in[off + 2] << 8) |
+             ((uint32_t)in[off + 3]);
+  }
+}
+
+static void u256_copy(uint32_t dst[8], const uint32_t src[8]) {
+  memcpy(dst, src, sizeof(uint32_t) * 8u);
+}
+
+static void u256_set_zero(uint32_t out[8]) {
+  memset(out, 0, sizeof(uint32_t) * 8u);
+}
+
+static void u256_set_one(uint32_t out[8]) {
+  u256_set_zero(out);
+  out[0] = 1u;
+}
+
+static int u256_is_zero(const uint32_t a[8]) {
+  uint32_t acc = 0;
+  int      i;
+  for (i = 0; i < 8; ++i) acc |= a[i];
+  return acc == 0u;
+}
+
+static int u256_cmp(const uint32_t a[8], const uint32_t b[8]) {
+  int i;
+  for (i = 7; i >= 0; --i) {
+    if (a[i] < b[i]) return -1;
+    if (a[i] > b[i]) return 1;
+  }
+  return 0;
+}
+
+static int u256_get_bit(const uint32_t a[8], int bit) {
+  return (int)((a[bit >> 5] >> (unsigned int)(bit & 31)) & 1u);
+}
+
+static uint32_t u256_add_raw(uint32_t out[8], const uint32_t a[8], const uint32_t b[8]) {
+  uint64_t carry = 0;
+  int      i;
+  for (i = 0; i < 8; ++i) {
+    uint64_t s = (uint64_t)a[i] + (uint64_t)b[i] + carry;
+    out[i] = (uint32_t)(s & 0xFFFFFFFFULL);
+    carry = s >> 32;
+  }
+  return (uint32_t)carry;
+}
+
+static uint32_t u256_sub_raw(uint32_t out[8], const uint32_t a[8], const uint32_t b[8]) {
+  uint64_t borrow = 0;
+  int      i;
+  for (i = 0; i < 8; ++i) {
+    uint64_t ai = (uint64_t)a[i];
+    uint64_t bi = (uint64_t)b[i] + borrow;
+    if (ai >= bi) {
+      out[i] = (uint32_t)(ai - bi);
+      borrow = 0;
+    } else {
+      out[i] = (uint32_t)((1ULL << 32) + ai - bi);
+      borrow = 1;
+    }
+  }
+  return (uint32_t)borrow;
+}
+
+static void u256_add_mod(uint32_t out[8], const uint32_t a[8], const uint32_t b[8], const uint32_t mod[8]) {
+  uint32_t c = u256_add_raw(out, a, b);
+  if (c || u256_cmp(out, mod) >= 0) {
+    u256_sub_raw(out, out, mod);
+  }
+}
+
+static void u256_sub_mod(uint32_t out[8], const uint32_t a[8], const uint32_t b[8], const uint32_t mod[8]) {
+  if (u256_sub_raw(out, a, b)) {
+    u256_add_raw(out, out, mod);
+  }
+}
+
+/* 有限域 F_p (p = 2^256 - 2^224 + 2^192 + 2^96 - 1) 运算 */
+static void fp_add(uint32_t out[8], const uint32_t a[8], const uint32_t b[8]) {
+  u256_add_mod(out, a, b, kP256P);
+}
+
+static void fp_sub(uint32_t out[8], const uint32_t a[8], const uint32_t b[8]) {
+  u256_sub_mod(out, a, b, kP256P);
+}
+
+static void fp_reduce_512(uint32_t out[8], const uint32_t c[16]) {
+  int64_t t[8];
+  int64_t carry;
+  int     i;
+  int     pass;
+
+  /* NIST FIPS 186-4 P-256 Solinas 快速约简：s1 + 2*s2 + 2*s3 + s4 + s5 - d1 - d2 - d3 - d4 */
+  t[0] = (int64_t)c[0] + (int64_t)c[8] + (int64_t)c[9] - (int64_t)c[11] - (int64_t)c[12] - (int64_t)c[13] - (int64_t)c[14];
+  t[1] = (int64_t)c[1] + (int64_t)c[9] + (int64_t)c[10] - (int64_t)c[12] - (int64_t)c[13] - (int64_t)c[14] - (int64_t)c[15];
+  t[2] = (int64_t)c[2] + (int64_t)c[10] + (int64_t)c[11] - (int64_t)c[13] - (int64_t)c[14] - (int64_t)c[15];
+  t[3] = (int64_t)c[3] + 2 * (int64_t)c[11] + 2 * (int64_t)c[12] + (int64_t)c[13] - (int64_t)c[15] - (int64_t)c[8] - (int64_t)c[9];
+  t[4] = (int64_t)c[4] + 2 * (int64_t)c[12] + 2 * (int64_t)c[13] + (int64_t)c[14] - (int64_t)c[9] - (int64_t)c[10];
+  t[5] = (int64_t)c[5] + 2 * (int64_t)c[13] + 2 * (int64_t)c[14] + (int64_t)c[15] - (int64_t)c[10] - (int64_t)c[11];
+  t[6] = (int64_t)c[6] + 3 * (int64_t)c[14] + 2 * (int64_t)c[15] + (int64_t)c[13] - (int64_t)c[8] - (int64_t)c[9];
+  t[7] = (int64_t)c[7] + 3 * (int64_t)c[15] + (int64_t)c[8] - (int64_t)c[10] - (int64_t)c[11] - (int64_t)c[12] - (int64_t)c[13];
+
+  for (pass = 0; pass < 4; ++pass) {
+    carry = 0;
+    for (i = 0; i < 8; ++i) {
+      int64_t  v = t[i] + carry;
+      uint32_t lo = (uint32_t)(uint64_t)v;
+      t[i] = (int64_t)lo;
+      carry = (v - (int64_t)lo) / ((int64_t)1 << 32);
+    }
+    if (carry == 0) break;
+    /* 折叠 carry * 2^256 == carry * (2^224 - 2^192 - 2^96 + 1) (mod p) */
+    t[0] += carry;
+    t[3] -= carry;
+    t[6] -= carry;
+    t[7] += carry;
+  }
+
+  for (i = 0; i < 8; ++i) out[i] = (uint32_t)t[i];
+  if (u256_cmp(out, kP256P) >= 0) {
+    u256_sub_raw(out, out, kP256P);
+  }
+}
+
+static void fp_mul(uint32_t out[8], const uint32_t a[8], const uint32_t b[8]) {
+  uint32_t prod[16];
+  int      i;
+  int      j;
+
+  memset(prod, 0, sizeof(prod));
+  for (i = 0; i < 8; ++i) {
+    uint64_t carry = 0;
+    uint64_t ai = (uint64_t)a[i];
+    for (j = 0; j < 8; ++j) {
+      uint64_t cur = (uint64_t)prod[i + j] + ai * (uint64_t)b[j] + carry;
+      prod[i + j] = (uint32_t)(cur & 0xFFFFFFFFULL);
+      carry = cur >> 32;
+    }
+    prod[i + 8] = (uint32_t)carry;
+  }
+  fp_reduce_512(out, prod);
+}
+
+static void fp_sqr(uint32_t out[8], const uint32_t a[8]) {
+  fp_mul(out, a, a);
+}
+
+/* 费马小定理求逆：a^(p-2) mod p */
+static void fp_inv(uint32_t out[8], const uint32_t a[8]) {
+  uint32_t res[8];
+  uint32_t base[8];
+  int      bit;
+
+  u256_set_one(res);
+  u256_copy(base, a);
+  for (bit = 255; bit >= 0; --bit) {
+    fp_sqr(res, res);
+    if (u256_get_bit(kP256PMinus2, bit)) {
+      fp_mul(res, res, base);
+    }
+  }
+  u256_copy(out, res);
+}
+
+/* 标量环 mod n 乘法与求逆（仅在验签前置 3 次标量步骤调用） */
+static void fn_mul(uint32_t out[8], const uint32_t a[8], const uint32_t b[8]) {
+  uint32_t res[8];
+  uint32_t a_copy[8];
+  uint32_t b_copy[8];
+  int      bit;
+
+  u256_set_zero(res);
+  u256_copy(a_copy, a);
+  u256_copy(b_copy, b);
+  for (bit = 255; bit >= 0; --bit) {
+    u256_add_mod(res, res, res, kP256N);
+    if (u256_get_bit(b_copy, bit)) {
+      u256_add_mod(res, res, a_copy, kP256N);
+    }
+  }
+  u256_copy(out, res);
+}
+
+static void fn_inv(uint32_t out[8], const uint32_t a[8]) {
+  uint32_t res[8];
+  uint32_t base[8];
+  int      bit;
+
+  u256_set_one(res);
+  u256_copy(base, a);
+  for (bit = 255; bit >= 0; --bit) {
+    fn_mul(res, res, res);
+    if (u256_get_bit(kP256NMinus2, bit)) {
+      fn_mul(res, res, base);
+    }
+  }
+  u256_copy(out, res);
+}
+
+/* 雅可比坐标倍点（a = -3 特化公式） */
+static void p256_point_double(P256JacPoint* out, const P256JacPoint* p) {
+  uint32_t t1[8], t2[8], t3[8], m[8], y2[8], s[8], x3[8], y3[8], z3[8], tmp[8];
+
+  if (p->inf || u256_is_zero(p->y)) {
+    out->inf = 1;
+    return;
+  }
+
+  fp_sqr(t1, p->z);          /* Z1^2 */
+  fp_sub(t2, p->x, t1);      /* X1 - Z1^2 */
+  fp_add(t3, p->x, t1);      /* X1 + Z1^2 */
+  fp_mul(t2, t2, t3);        /* X1^2 - Z1^4 */
+  fp_add(m, t2, t2);         /* 2 * (X1^2 - Z1^4) */
+  fp_add(m, m, t2);          /* M = 3 * (X1^2 - Z1^4) */
+
+  fp_sqr(y2, p->y);          /* Y1^2 */
+  fp_mul(s, p->x, y2);       /* X1 * Y1^2 */
+  fp_add(s, s, s);           /* 2 * X1 * Y1^2 */
+  fp_add(s, s, s);           /* S = 4 * X1 * Y1^2 */
+
+  fp_sqr(x3, m);             /* M^2 */
+  fp_add(tmp, s, s);         /* 2 * S */
+  fp_sub(x3, x3, tmp);       /* X3 = M^2 - 2*S */
+
+  fp_sub(tmp, s, x3);        /* S - X3 */
+  fp_mul(y3, m, tmp);        /* M * (S - X3) */
+  fp_sqr(tmp, y2);           /* Y1^4 */
+  fp_add(tmp, tmp, tmp);     /* 2 * Y1^4 */
+  fp_add(tmp, tmp, tmp);     /* 4 * Y1^4 */
+  fp_add(tmp, tmp, tmp);     /* 8 * Y1^4 */
+  fp_sub(y3, y3, tmp);       /* Y3 = M*(S - X3) - 8*Y1^4 */
+
+  fp_mul(z3, p->y, p->z);    /* Y1 * Z1 */
+  fp_add(z3, z3, z3);        /* Z3 = 2 * Y1 * Z1 */
+
+  u256_copy(out->x, x3);
+  u256_copy(out->y, y3);
+  u256_copy(out->z, z3);
+  out->inf = 0;
+}
+
+/* 雅可比坐标一般点加（完整处理无穷远点、相等倍点与互逆消去） */
+static void p256_point_add(P256JacPoint* out, const P256JacPoint* p, const P256JacPoint* q) {
+  uint32_t z1z1[8], z2z2[8], u1[8], u2[8], s1[8], s2[8];
+  uint32_t h[8], r[8], hh[8], hhh[8], v[8], x3[8], y3[8], z3[8], tmp[8];
+
+  if (p->inf) {
+    *out = *q;
+    return;
+  }
+  if (q->inf) {
+    *out = *p;
+    return;
+  }
+
+  fp_sqr(z1z1, p->z);
+  fp_sqr(z2z2, q->z);
+  fp_mul(u1, p->x, z2z2);
+  fp_mul(u2, q->x, z1z1);
+  fp_mul(s1, p->y, z2z2);
+  fp_mul(s1, s1, q->z);
+  fp_mul(s2, q->y, z1z1);
+  fp_mul(s2, s2, p->z);
+
+  fp_sub(h, u2, u1);
+  fp_sub(r, s2, s1);
+
+  if (u256_is_zero(h)) {
+    if (u256_is_zero(r)) {
+      p256_point_double(out, p);
+    } else {
+      out->inf = 1;
+    }
+    return;
+  }
+
+  fp_sqr(hh, h);
+  fp_mul(hhh, hh, h);
+  fp_mul(v, u1, hh);
+
+  fp_sqr(x3, r);
+  fp_sub(x3, x3, hhh);
+  fp_add(tmp, v, v);
+  fp_sub(x3, x3, tmp);
+
+  fp_sub(tmp, v, x3);
+  fp_mul(y3, r, tmp);
+  fp_mul(tmp, s1, hhh);
+  fp_sub(y3, y3, tmp);
+
+  fp_mul(z3, h, p->z);
+  fp_mul(z3, z3, q->z);
+
+  u256_copy(out->x, x3);
+  u256_copy(out->y, y3);
+  u256_copy(out->z, z3);
+  out->inf = 0;
+}
+
+/* 校验 65 字节非压缩点：0x04 || X || Y，满足 0 <= X, Y < p 且 Y^2 == X^3 - 3*X + b (mod p) */
+static int p256_parse_pubkey(const uint8_t pub[65], uint32_t out_x[8], uint32_t out_y[8]) {
+  uint32_t x[8], y[8], lhs[8], rhs[8], t[8];
+
+  if (!pub || pub[0] != 0x04u) return 0;
+  u256_from_be(x, pub + 1);
+  u256_from_be(y, pub + 33);
+  if (u256_cmp(x, kP256P) >= 0 || u256_cmp(y, kP256P) >= 0) return 0;
+
+  fp_sqr(lhs, y);          /* y^2 */
+  fp_sqr(rhs, x);          /* x^2 */
+  fp_mul(rhs, rhs, x);     /* x^3 */
+  fp_add(t, x, x);         /* 2x */
+  fp_add(t, t, x);         /* 3x */
+  fp_sub(rhs, rhs, t);     /* x^3 - 3x */
+  fp_add(rhs, rhs, kP256B);/* x^3 - 3x + b */
+
+  if (u256_cmp(lhs, rhs) != 0) return 0;
+  if (out_x) u256_copy(out_x, x);
+  if (out_y) u256_copy(out_y, y);
+  return 1;
+}
+
+/* 纯 C ECDSA P-256 验签：digest 为 32 字节 SHA-256，sig 为 64 字节 IEEE P1363 (r || s) */
+static int p256_ecdsa_verify(const uint8_t pub[65], const uint8_t digest[32], const uint8_t sig[64]) {
+  uint32_t     qx[8], qy[8], r[8], s[8], z[8], w[8], u1[8], u2[8];
+  uint32_t     zinv[8], zinv2[8], x_aff[8];
+  P256JacPoint g_pt, q_pt, gq_pt, acc;
+  int          bit;
+
+  if (!p256_parse_pubkey(pub, qx, qy)) return 0;
+
+  u256_from_be(r, sig);
+  u256_from_be(s, sig + 32);
+  if (u256_is_zero(r) || u256_cmp(r, kP256N) >= 0) return 0;
+  if (u256_is_zero(s) || u256_cmp(s, kP256N) >= 0) return 0;
+
+  u256_from_be(z, digest);
+  if (u256_cmp(z, kP256N) >= 0) {
+    u256_sub_raw(z, z, kP256N);
+  }
+
+  fn_inv(w, s);
+  fn_mul(u1, z, w);
+  fn_mul(u2, r, w);
+
+  u256_copy(g_pt.x, kP256Gx);
+  u256_copy(g_pt.y, kP256Gy);
+  u256_set_one(g_pt.z);
+  g_pt.inf = 0;
+
+  u256_copy(q_pt.x, qx);
+  u256_copy(q_pt.y, qy);
+  u256_set_one(q_pt.z);
+  q_pt.inf = 0;
+
+  /* Shamir 同时标量乘：acc = u1 * G + u2 * Q */
+  p256_point_add(&gq_pt, &g_pt, &q_pt);
+  acc.inf = 1;
+  for (bit = 255; bit >= 0; --bit) {
+    int b1 = u256_get_bit(u1, bit);
+    int b2 = u256_get_bit(u2, bit);
+    if (!acc.inf) {
+      p256_point_double(&acc, &acc);
+    }
+    if (b1 && b2) {
+      p256_point_add(&acc, &acc, &gq_pt);
+    } else if (b1) {
+      p256_point_add(&acc, &acc, &g_pt);
+    } else if (b2) {
+      p256_point_add(&acc, &acc, &q_pt);
+    }
+  }
+
+  if (acc.inf || u256_is_zero(acc.z)) return 0;
+
+  fp_inv(zinv, acc.z);
+  fp_sqr(zinv2, zinv);
+  fp_mul(x_aff, acc.x, zinv2);
+
+  if (u256_cmp(x_aff, kP256N) >= 0) {
+    u256_sub_raw(x_aff, x_aff, kP256N);
+  }
+  return u256_cmp(x_aff, r) == 0 ? 1 : 0;
+}
+
+/* ==================== Windows CNG：CSPRNG 与兼容 MD5 ==================== */
 
 static int cng_hash(LPCWSTR alg_id, const uint8_t* data, size_t len, uint8_t* out_digest, DWORD out_cap, DWORD* out_len) {
   BCRYPT_ALG_HANDLE  h_alg = NULL;
@@ -926,7 +1549,8 @@ static int is_valid_p256_pub_b64(const char* pub_b64) {
   uint8_t pub[72];
   size_t  pub_len = 0;
   if (!pub_b64 || !pub_b64[0]) return 0;
-  return b64_decode(pub_b64, pub, sizeof(pub), &pub_len) && pub_len == 65 && pub[0] == 0x04;
+  if (!b64_decode(pub_b64, pub, sizeof(pub), &pub_len) || pub_len != 65) return 0;
+  return p256_parse_pubkey(pub, NULL, NULL);
 }
 
 static int random_nonce_hex(char out_hex[25]) {
@@ -940,7 +1564,7 @@ static int random_nonce_hex(char out_hex[25]) {
   return 1;
 }
 
-/** 校验服务端响应头 X-Sig（ECDSA P-256 SHA-256 IEEE P1363 64 字节原始签名） */
+/** 校验服务端响应头 X-Sig（内置纯 C SHA-256 + ECDSA P-256 IEEE P1363 64 字节原始签名） */
 static int verify_signature(
     const char* pub_b64,
     const char* app_id,
@@ -949,57 +1573,33 @@ static int verify_signature(
     const char* raw_body,
     size_t      raw_body_len,
     const char* sig_b64) {
-  uint8_t           pub[72];
-  size_t            pub_len = 0;
-  uint8_t           sig[72];
-  size_t            sig_len = 0;
-  DynBuf            msg;
-  uint8_t           digest[32];
-  DWORD             digest_len = 0;
-  uint8_t           blob[sizeof(BCRYPT_ECCKEY_BLOB) + 64];
-  BCRYPT_ECCKEY_BLOB* hdr;
-  BCRYPT_ALG_HANDLE h_alg = NULL;
-  BCRYPT_KEY_HANDLE h_key = NULL;
-  int               ok = 0;
+  static const uint8_t kPrefix[] = "MIXRAUTH-V1|";
+  static const uint8_t kBar = '|';
+  uint8_t              pub[72];
+  size_t               pub_len = 0;
+  uint8_t              sig[72];
+  size_t               sig_len = 0;
+  Sha256Ctx            sha;
+  uint8_t              digest[32];
 
-  if (!pub_b64 || !pub_b64[0] || !sig_b64 || !sig_b64[0]) return 0;
-  if (!b64_decode(pub_b64, pub, sizeof(pub), &pub_len) || pub_len != 65 || pub[0] != 0x04) return 0;
+  if (!pub_b64 || !pub_b64[0] || !sig_b64 || !sig_b64[0] || !app_id || !endpoint || !nonce) return 0;
+  if (!b64_decode(pub_b64, pub, sizeof(pub), &pub_len) || pub_len != 65) return 0;
   if (!b64_decode(sig_b64, sig, sizeof(sig), &sig_len) || sig_len != 64) return 0;
 
-  db_init(&msg);
-  if (!db_append_str(&msg, "MIXRAUTH-V1|") ||
-      !db_append_str(&msg, app_id) ||
-      !db_append_ch(&msg, '|') ||
-      !db_append_str(&msg, endpoint) ||
-      !db_append_ch(&msg, '|') ||
-      !db_append_str(&msg, nonce) ||
-      !db_append_ch(&msg, '|') ||
-      !db_append_mem(&msg, raw_body, raw_body_len)) {
-    db_free(&msg);
-    return 0;
+  sha256_init(&sha);
+  sha256_update(&sha, kPrefix, sizeof(kPrefix) - 1u);
+  sha256_update(&sha, (const uint8_t*)app_id, strlen(app_id));
+  sha256_update(&sha, &kBar, 1u);
+  sha256_update(&sha, (const uint8_t*)endpoint, strlen(endpoint));
+  sha256_update(&sha, &kBar, 1u);
+  sha256_update(&sha, (const uint8_t*)nonce, strlen(nonce));
+  sha256_update(&sha, &kBar, 1u);
+  if (raw_body && raw_body_len > 0) {
+    sha256_update(&sha, (const uint8_t*)raw_body, raw_body_len);
   }
+  sha256_final(&sha, digest);
 
-  if (!cng_hash(BCRYPT_SHA256_ALGORITHM, (const uint8_t*)msg.data, msg.len, digest, sizeof(digest), &digest_len) ||
-      digest_len != 32) {
-    db_free(&msg);
-    return 0;
-  }
-  db_free(&msg);
-
-  hdr = (BCRYPT_ECCKEY_BLOB*)blob;
-  hdr->dwMagic = BCRYPT_ECDSA_PUBLIC_P256_MAGIC;
-  hdr->cbKey = 32;
-  memcpy(blob + sizeof(BCRYPT_ECCKEY_BLOB), pub + 1, 64);
-
-  if (BCryptOpenAlgorithmProvider(&h_alg, BCRYPT_ECDSA_P256_ALGORITHM, NULL, 0) == 0 &&
-      BCryptImportKeyPair(h_alg, NULL, BCRYPT_ECCPUBLIC_BLOB, &h_key, blob, (ULONG)sizeof(blob), 0) == 0) {
-    if (BCryptVerifySignature(h_key, NULL, digest, 32, sig, 64, 0) == 0) {
-      ok = 1;
-    }
-  }
-  if (h_key) BCryptDestroyKey(h_key);
-  if (h_alg) BCryptCloseAlgorithmProvider(h_alg, 0);
-  return ok;
+  return p256_ecdsa_verify(pub, digest, sig);
 }
 
 /* ==================== WinHTTP（兼容 IPv4 / IPv6、可中断异步心跳与流式下载） ==================== */
@@ -3364,11 +3964,10 @@ static int mem_sink(const uint8_t* data, size_t len, void* ctx) {
 
 static int bytes_sha256_hex(const uint8_t* data, size_t len, char out_hex[65]) {
   uint8_t digest[32];
-  DWORD   dlen = 0;
   if (!out_hex) return 0;
   out_hex[0] = '\0';
   if (len > 0 && !data) return 0;
-  if (!cng_hash(BCRYPT_SHA256_ALGORITHM, data, len, digest, sizeof(digest), &dlen) || dlen != 32) return 0;
+  sha256_bytes(data, len, digest);
   bytes_to_hex(digest, 32, out_hex);
   return 1;
 }
@@ -3770,7 +4369,7 @@ int mixrauth_report(const char* type, const char* reason, const char* detail, in
   return code;
 }
 
-/* ==================== 本地格式化 / 摘要 / 基础反调试 ==================== */
+/* ==================== 本地格式化 / 摘要 ==================== */
 
 const char* mixrauth_format_duration(int64_t seconds, char* out_buf, size_t buf_size) {
   int64_t days;
@@ -3832,7 +4431,7 @@ int mixrauth_file_sha256(const char* path, char out_hex[65]) {
   if (!out_hex) return 0;
   out_hex[0] = '\0';
   if (!path || !path[0]) return 0;
-  return cng_hash_file(BCRYPT_SHA256_ALGORITHM, path, out_hex, 65);
+  return sha256_file_hex(path, out_hex);
 }
 
 int mixrauth_self_sha256(char out_hex[65]) {
@@ -3884,15 +4483,4 @@ int mixrauth_bytes_md5(const uint8_t* data, size_t len, char out_hex[33]) {
   if (!cng_hash(BCRYPT_MD5_ALGORITHM, data, len, digest, sizeof(digest), &dlen) || dlen != 16) return 0;
   bytes_to_hex(digest, 16, out_hex);
   return 1;
-}
-
-int mixrauth_is_debugger_present(void) {
-  BOOL remote = FALSE;
-  if (IsDebuggerPresent()) return 1;
-  if (CheckRemoteDebuggerPresent(GetCurrentProcess(), &remote) && remote) return 1;
-  return 0;
-}
-
-const char* mixrauth_guard_check(void) {
-  return mixrauth_is_debugger_present() ? "debugger_detected" : NULL;
 }

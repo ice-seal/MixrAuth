@@ -117,7 +117,6 @@ int main(void) {
   int              i;
   char             buf1[256];
   char             buf2[256];
-  const char*      dbg;
 
   SetConsoleOutputCP(CP_UTF8);
   InitializeCriticalSection(&g_io_mu);
@@ -206,12 +205,6 @@ int main(void) {
       printf("  资源    : %s (%zu bytes)\n", resources[0].name, len);
       mixrauth_free(bytes);
     }
-  }
-
-  dbg = mixrauth_guard_check();
-  if (dbg != NULL) {
-    printf("  风控    : %s\n", dbg);
-    mixrauth_report("warn", dbg, "demo", 0);
   }
   printf("\n");
 

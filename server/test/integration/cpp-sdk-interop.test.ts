@@ -90,6 +90,10 @@ describe('C++ SDK <-> 服务端真实 Socket 互操作测试', { skip: !vcvars }
     );
     const comp = spawnSync('cmd.exe', ['/c', buildBat], { encoding: 'utf8', windowsHide: true });
     assert.equal(comp.status, 0, `MSVC compile failed:\n${comp.stdout}\n${comp.stderr}`);
+    // 确认纯 C ECDSA P-256 验签已彻底摆脱外部 BCryptVerifySignature / BCryptImportKeyPair 导入
+    const exeBytes = fs.readFileSync(exePath);
+    assert.equal(exeBytes.includes('BCryptVerifySignature'), false, '不应导入 BCryptVerifySignature');
+    assert.equal(exeBytes.includes('BCryptImportKeyPair'), false, '不应导入 BCryptImportKeyPair');
 
     // 通过安装接口初始化并获得 demo 公钥与卡密
     const fin = await app.inject({
@@ -352,6 +356,62 @@ describe('C++ SDK <-> 服务端真实 Socket 互操作测试', { skip: !vcvars }
         )
       ).stdout;
       assert.match(outHb, /AUDIT_V2_HB_OK/);
+
+      // 7. 纯 C ECDSA P-256 签名篡改与边界值拦截测试（比特翻转 / r=0 / s=0 / r=n / s=n）
+      const p256N = Buffer.from('FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551', 'hex');
+      const one32 = Buffer.concat([Buffer.alloc(31, 0), Buffer.from([1])]);
+      const tamperCases: Array<(origSig: Buffer) => Buffer> = [
+        (orig) => {
+          const b = Buffer.from(orig);
+          b[0] ^= 0x01;
+          return b;
+        },
+        () => Buffer.alloc(64, 0),
+        () => Buffer.concat([p256N, one32]),
+        () => Buffer.concat([one32, p256N]),
+      ];
+      let tamperIdx = 0;
+      const badSigSrv = http.createServer(async (req, res) => {
+        const chunks: Buffer[] = [];
+        for await (const ch of req) chunks.push(Buffer.from(ch));
+        const headers: Record<string, string> = {};
+        for (const [k, v] of Object.entries(req.headers)) {
+          if (typeof v === 'string' && k.toLowerCase() !== 'host' && k.toLowerCase() !== 'content-length') {
+            headers[k] = v;
+          }
+        }
+        const upstream = await fetch(`${baseUrl}${req.url}`, {
+          method: req.method,
+          headers,
+          body: req.method === 'POST' ? Buffer.concat(chunks) : undefined,
+        });
+        const outBuf = Buffer.from(await upstream.arrayBuffer());
+        const outHeaders: Record<string, string> = {};
+        upstream.headers.forEach((v, k) => {
+          if (k.toLowerCase() !== 'transfer-encoding' && k.toLowerCase() !== 'content-encoding') outHeaders[k] = v;
+        });
+        const origSig = Buffer.from(outHeaders['x-sig'] ?? '', 'base64');
+        const mutated = tamperCases[tamperIdx % tamperCases.length](origSig);
+        outHeaders['x-sig'] = mutated.toString('base64');
+        res.writeHead(upstream.status, outHeaders);
+        res.end(outBuf);
+      });
+      await new Promise<void>((r) => badSigSrv.listen(0, '127.0.0.1', r));
+      const badSigPort = (badSigSrv.address() as import('node:net').AddressInfo).port;
+      try {
+        for (tamperIdx = 0; tamperIdx < tamperCases.length; ++tamperIdx) {
+          const outBad = (
+            await execFileAsync(
+              exePath,
+              [`http://127.0.0.1:${badSigPort}`, 'demo', nextPub, demo.demo_card, 'expect_sig_err'],
+              { encoding: 'utf8' },
+            )
+          ).stdout;
+          assert.match(outBad, /SIG_REJECT_OK/);
+        }
+      } finally {
+        await new Promise<void>((r) => badSigSrv.close(() => r()));
+      }
     } finally {
       for (const s of stalledSockets) s.destroy();
       await Promise.all([
