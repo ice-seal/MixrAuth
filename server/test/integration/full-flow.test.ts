@@ -1465,4 +1465,91 @@ describe('MixrAuth 全链路集成测试', () => {
       payload: { integrity_mode: 'off' },
     });
   });
+
+  it('15. 审计日志清理：预览统计、按天数清理、仅清理已加白完整性事件、勾选批量删除与只读越权拦截', async () => {
+    // 1. 权限校验：只读管理员 viewer 禁止清理日志（403）
+    const vLogin = await app.inject({
+      method: 'POST',
+      url: '/console/api/auth/login',
+      payload: { username: 'viewer1', password: 'ViewerPassword1' },
+    });
+    assert.equal(vLogin.statusCode, 200);
+    const viewerToken = vLogin.json().data.token;
+    const denied = await app.inject({
+      method: 'POST',
+      url: '/console/api/logs/cleanup',
+      headers: { authorization: `Bearer ${viewerToken}` },
+      payload: { older_than_days: 30, dry_run: true },
+    });
+    assert.equal(denied.statusCode, 403);
+
+    // 2. 插入 2 条 45 天前的旧日志用于测试 dry_run 与 older_than_days=30
+    const oldTs = Date.now() - 45 * 86400_000;
+    const r1 = db
+      .prepare("INSERT INTO logs (app_id, action, operator_type, operator_name, detail, created_at) VALUES ('demo','login_fail','client','', '{\"reason\":\"old_probe_1\"}', ?)")
+      .run(oldTs);
+    const r2 = db
+      .prepare("INSERT INTO logs (app_id, action, operator_type, operator_name, detail, created_at) VALUES ('demo','login_fail','client','', '{\"reason\":\"old_probe_2\"}', ?)")
+      .run(oldTs);
+    assert.ok(Number(r1.lastInsertRowid) > 0 && Number(r2.lastInsertRowid) > 0);
+
+    const previewOld = await app.inject({
+      method: 'POST',
+      url: '/console/api/logs/cleanup',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { app_id: 'demo', action: 'login_fail', older_than_days: 30, dry_run: true },
+    });
+    assert.equal(previewOld.statusCode, 200);
+    assert.equal(previewOld.json().data.matched, 2);
+    assert.equal(previewOld.json().data.deleted, 0);
+
+    const execOld = await app.inject({
+      method: 'POST',
+      url: '/console/api/logs/cleanup',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { app_id: 'demo', action: 'login_fail', older_than_days: 30 },
+    });
+    assert.equal(execOld.statusCode, 200);
+    assert.equal(execOld.json().data.deleted, 2);
+
+    // 3. 测试仅清理「已加白」的完整性拦截事件（保留未加白的 integrity_fail）
+    const okHash = 'a'.repeat(64);
+    const badHash = 'b'.repeat(64);
+    await app.inject({
+      method: 'POST',
+      url: '/console/api/apps/demo/hashes',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { sha256: okHash, note: 'cleanup_test' },
+    });
+    const okLog = db
+      .prepare("INSERT INTO logs (app_id, action, operator_type, detail, created_at) VALUES ('demo','integrity_fail','client', ?, ?)")
+      .run(JSON.stringify({ binary_hash: okHash, mode: 'log', hwid: 'H1' }), Date.now());
+    const badLog = db
+      .prepare("INSERT INTO logs (app_id, action, operator_type, detail, created_at) VALUES ('demo','integrity_fail','client', ?, ?)")
+      .run(JSON.stringify({ binary_hash: badHash, mode: 'log', hwid: 'H2' }), Date.now());
+    const okLogId = Number(okLog.lastInsertRowid);
+    const badLogId = Number(badLog.lastInsertRowid);
+
+    const resInt = await app.inject({
+      method: 'POST',
+      url: '/console/api/logs/cleanup',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { app_id: 'demo', resolved_integrity_only: true, older_than_days: 0 },
+    });
+    assert.equal(resInt.statusCode, 200);
+    assert.ok(resInt.json().data.deleted >= 1);
+    assert.equal(db.prepare('SELECT id FROM logs WHERE id = ?').get(okLogId), undefined);
+    assert.ok(db.prepare('SELECT id FROM logs WHERE id = ?').get(badLogId));
+
+    // 4. 按勾选 ID 批量删除
+    const byIds = await app.inject({
+      method: 'POST',
+      url: '/console/api/logs/cleanup',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { ids: [badLogId] },
+    });
+    assert.equal(byIds.statusCode, 200);
+    assert.equal(byIds.json().data.deleted, 1);
+    assert.equal(db.prepare('SELECT id FROM logs WHERE id = ?').get(badLogId), undefined);
+  });
 });

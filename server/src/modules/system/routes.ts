@@ -48,6 +48,16 @@ const settingsSchema = z.object({
   log_retention_op_days: z.number().int().min(0).max(3650).optional(),
 });
 
+const logsCleanupSchema = z.object({
+  app_id: z.string().trim().max(64).optional(),
+  action: z.string().trim().max(64).optional(),
+  q: z.string().trim().max(128).optional(),
+  older_than_days: z.number().int().min(0).max(3650).default(30),
+  resolved_integrity_only: z.boolean().optional(),
+  ids: z.array(z.number().int().positive()).min(1).max(500).optional(),
+  dry_run: z.boolean().optional(),
+});
+
 export function registerSystemRoutes(app: FastifyInstance): void {
   // ---------- 角色自适应仪表盘总览 ----------
   app.get('/console/api/dashboard', { preHandler: requireConsole('dashboard:view') }, async (req, reply) => {
@@ -534,6 +544,108 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     reply.header('Content-Type', 'text/csv; charset=utf-8');
     reply.header('Content-Disposition', 'attachment; filename="logs.csv"');
     return reply.send(lines.join('\r\n'));
+  });
+
+  app.post('/console/api/logs/cleanup', { preHandler: requireConsole('security:write') }, async (req, reply) => {
+    const body = parseOr400(logsCleanupSchema, req.body ?? {});
+
+    // 1. 按勾选 ID 批量删除
+    if (body.ids && body.ids.length > 0) {
+      const uniqueIds = [...new Set(body.ids)];
+      const placeholders = uniqueIds.map(() => '?').join(',');
+      if (body.dry_run) {
+        const matched = count(`SELECT COUNT(*) AS c FROM logs WHERE id IN (${placeholders})`, ...uniqueIds);
+        return ok(reply, { matched, deleted: 0, dry_run: true });
+      }
+      const deleted = transaction(() => {
+        const res = run(`DELETE FROM logs WHERE id IN (${placeholders})`, ...uniqueIds);
+        const n = Number(res.changes ?? 0);
+        if (n > 0) {
+          addLog('logs_cleanup', {
+            ip: req.ip,
+            detail: { cleanup_mode: 'selected', deleted: n },
+            operator: opOf(req),
+          });
+        }
+        return n;
+      });
+      return ok(reply, { matched: deleted, deleted, dry_run: false });
+    }
+
+    // 2. 按条件 / 保留天数 / 已加白完整性事件清理
+    const filterInput: Record<string, string | undefined> = {
+      app_id: body.app_id,
+      action: body.resolved_integrity_only ? 'integrity_fail' : body.action,
+      q: body.q,
+    };
+    const { sqlWhere: baseWhere, params: baseParams } = buildLogFilter(filterInput);
+    const whereParts = [baseWhere];
+    const params: (string | number)[] = [...baseParams];
+    if (body.older_than_days > 0) {
+      whereParts.push('created_at < ?');
+      params.push(Date.now() - body.older_than_days * 86400_000);
+    }
+    const fullWhere = whereParts.join(' AND ');
+
+    if (body.resolved_integrity_only) {
+      const candidates = all<LogRow>(`SELECT * FROM logs WHERE ${fullWhere}`, ...params);
+      const enriched = enrichIntegrityLogs(candidates);
+      const targetIds = enriched.filter((r) => r.hash_whitelisted === true).map((r) => r.id);
+      if (body.dry_run) {
+        return ok(reply, { matched: targetIds.length, deleted: 0, dry_run: true });
+      }
+      const deleted = transaction(() => {
+        if (targetIds.length === 0) return 0;
+        let totalDeleted = 0;
+        for (let i = 0; i < targetIds.length; i += 400) {
+          const chunk = targetIds.slice(i, i + 400);
+          const ph = chunk.map(() => '?').join(',');
+          const res = run(`DELETE FROM logs WHERE id IN (${ph})`, ...chunk);
+          totalDeleted += Number(res.changes ?? 0);
+        }
+        if (totalDeleted > 0) {
+          addLog('logs_cleanup', {
+            appId: body.app_id && body.app_id !== '__platform__' ? body.app_id : null,
+            ip: req.ip,
+            detail: {
+              cleanup_mode: 'resolved_integrity',
+              scope: body.app_id || 'all',
+              older_than_days: body.older_than_days,
+              deleted: totalDeleted,
+            },
+            operator: opOf(req),
+          });
+        }
+        return totalDeleted;
+      });
+      return ok(reply, { matched: deleted, deleted, dry_run: false });
+    }
+
+    if (body.dry_run) {
+      const matched = count(`SELECT COUNT(*) AS c FROM logs WHERE ${fullWhere}`, ...params);
+      return ok(reply, { matched, deleted: 0, dry_run: true });
+    }
+
+    const deleted = transaction(() => {
+      const res = run(`DELETE FROM logs WHERE ${fullWhere}`, ...params);
+      const n = Number(res.changes ?? 0);
+      if (n > 0) {
+        addLog('logs_cleanup', {
+          appId: body.app_id && body.app_id !== '__platform__' ? body.app_id : null,
+          ip: req.ip,
+          detail: {
+            cleanup_mode: body.older_than_days > 0 ? 'by_age' : 'purge',
+            scope: body.app_id || 'all',
+            action: body.action || 'all',
+            older_than_days: body.older_than_days,
+            deleted: n,
+          },
+          operator: opOf(req),
+        });
+      }
+      return n;
+    });
+    return ok(reply, { matched: deleted, deleted, dry_run: false });
   });
 
   // ---------- 系统设置（直写 SQLite，实时生效） ----------

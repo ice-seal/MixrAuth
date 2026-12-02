@@ -100,6 +100,7 @@ const ACTION_LABELS: Record<string, string> = {
   admin_delete: '删除管理员',
   settings_update: '更新设置',
   db_backup_download: '导出备份',
+  logs_cleanup: '清理审计日志',
   system_install: '系统初始化',
 };
 
@@ -199,6 +200,11 @@ const DETAIL_FIELD_LABELS: Record<string, string> = {
   size: '文件大小',
   note: '备注',
   batch_id: '批次号',
+  cleanup_mode: '清理方式',
+  scope: '作用范围',
+  action: '筛选事件',
+  older_than_days: '保留天数',
+  deleted: '清理条数',
 };
 
 export function auditActionLabel(action: string): string {
@@ -227,7 +233,7 @@ export function auditActionTagType(action: string): NaiveTagType {
   ) {
     return 'error';
   }
-  if (action.includes('freeze') || action.includes('unbind') || action.includes('reset')) {
+  if (action.includes('freeze') || action.includes('unbind') || action.includes('reset') || action.includes('cleanup')) {
     return 'warning';
   }
   if (
@@ -412,7 +418,22 @@ export function auditDetailSummary(raw: unknown, action = '', whitelisted?: bool
     return parts.join('：');
   }
 
-  // 6. 修改应用配置：挑出最有意义的配置变更项
+  // 6. 清理审计日志
+  if (action === 'logs_cleanup') {
+    const modeMap: Record<string, string> = {
+      selected: '按勾选删除',
+      resolved_integrity: '已加白完整性事件',
+      by_age: Number(d.older_than_days) > 0 ? `${d.older_than_days} 天前日志` : '历史日志',
+      purge: '清空所选范围',
+    };
+    const parts: string[] = [];
+    if (d.cleanup_mode) parts.push(modeMap[String(d.cleanup_mode)] || String(d.cleanup_mode));
+    if (d.deleted !== undefined) parts.push(`清理 ${d.deleted} 条`);
+    if (d.scope && d.scope !== 'all') parts.push(d.scope === '__platform__' ? '仅平台级' : `应用 ${d.scope}`);
+    return parts.join(' · ') || '清理审计日志';
+  }
+
+  // 7. 修改应用配置：挑出最有意义的配置变更项
   if (action === 'app_update') {
     const parts: string[] = [];
     if (d.integrity_mode) parts.push(`指纹校验: ${formatModeLabel(d.integrity_mode)}`);
@@ -494,6 +515,23 @@ export function auditDetailEntries(raw: unknown): AuditDetailEntry[] {
     } else if (k === 'resolved_events') {
       value = `${Number(v)} 条历史拦截事件`;
       tone = Number(v) > 0 ? 'success' : 'default';
+    } else if (k === 'cleanup_mode') {
+      const m: Record<string, string> = {
+        selected: '按勾选批量删除',
+        resolved_integrity: '仅清理已加白的完整性拦截事件',
+        by_age: '按保留天数清理历史日志',
+        purge: '清空所选范围全部日志',
+      };
+      value = m[String(v)] || String(v);
+    } else if (k === 'scope') {
+      value = v === 'all' ? '全部日志（含平台级）' : v === '__platform__' ? '仅平台级' : `应用 ${v}`;
+    } else if (k === 'older_than_days') {
+      value = Number(v) > 0 ? `保留最近 ${Number(v)} 天（清理更早记录）` : '不按天数保留（清理全部命中项）';
+    } else if (k === 'deleted') {
+      value = `${Number(v)} 条`;
+      tone = 'warning';
+    } else if (k === 'action') {
+      value = v === 'all' ? '全部事件' : auditActionLabel(String(v));
     } else if (k === 'sha256') {
       mono = true;
       value = String(v);
