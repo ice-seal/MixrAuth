@@ -305,6 +305,14 @@ MIXR_GUARD_FORCEINLINE uint64_t verify_all_slices_delta(bool force_in_debug = fa
   return delta;
 }
 
+/** 纯无分支差值密钥折叠：delta == 0 -> 返回 base_val；delta != 0 -> 无条件异或不可预测扰动（0 条 Jcc 跳转） */
+template <uint32_t SiteId>
+MIXR_GUARD_FORCEINLINE uint64_t fold_delta_branchless(uint64_t base_val, uint64_t delta) noexcept {
+  const uint64_t nz_mask = 0ULL - ((delta | (0ULL - delta)) >> 63);
+  const uint64_t noise   = hash::splitmix64(delta ^ static_cast<uint64_t>(SiteId) ^ 0xA5A5F0F09E3779B9ULL);
+  return base_val ^ (noise & nz_mask);
+}
+
 /** 是否已由 mixr_seal.exe 完成构建后封签 */
 MIXR_GUARD_FORCEINLINE bool is_sealed() noexcept {
   uintptr_t addr = opaque_barrier(detail::registry().manifest_addr);
@@ -342,7 +350,7 @@ MIXR_GUARD_FORCEINLINE bool is_sealed() noexcept {
 #define MIXR_GUARD_SEAL_DERIVE_KEY(site_id, slice_idx, expected_key_u64, out_key_var)                                  \
   do {                                                                                                                 \
     uint64_t _ms_delta = ::mixr::guard::seal::verify_slice_delta<(site_id), (slice_idx)>();                            \
-    (out_key_var)      = (expected_key_u64) ^ (_ms_delta ? ::mixr::guard::hash::splitmix64(_ms_delta ^ (site_id)) : 0ULL); \
+    (out_key_var)      = ::mixr::guard::seal::fold_delta_branchless<(site_id)>((expected_key_u64), _ms_delta);         \
   } while (0)
 
 #endif /* MIXR_GUARD_BINARY_SEAL_HPP */

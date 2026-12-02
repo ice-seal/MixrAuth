@@ -198,8 +198,11 @@ struct KSystemTimeMini {
   int32_t  high2_time;
 };
 
-/* 无撕裂读取 KSYSTEM_TIME（100ns 单位单调中断时间） */
+/* 读取 KSYSTEM_TIME（100ns 单位单调中断时间）：x64 下 8 字节对齐单指令原子读，消除固定循环跳转特征 */
 MIXR_GUARD_FORCEINLINE uint64_t interrupt_time_100ns() noexcept {
+#if defined(_WIN64)
+  return *reinterpret_cast<const volatile uint64_t*>(kSharedBase + kOffInterruptTime);
+#else
   const volatile KSystemTimeMini* kt =
       reinterpret_cast<const volatile KSystemTimeMini*>(kSharedBase + kOffInterruptTime);
   for (int guard = 0; guard < 16; ++guard) {
@@ -211,6 +214,7 @@ MIXR_GUARD_FORCEINLINE uint64_t interrupt_time_100ns() noexcept {
     }
   }
   return (static_cast<uint64_t>(static_cast<uint32_t>(kt->high1_time)) << 32) | static_cast<uint64_t>(kt->low_part);
+#endif
 }
 
 /* 内核单调中断时钟（毫秒） */
@@ -218,14 +222,17 @@ MIXR_GUARD_FORCEINLINE uint64_t interrupt_time_ms() noexcept {
   return interrupt_time_100ns() / 10000ULL;
 }
 
-/* 与 GetTickCount64() 完全同源的内核单调毫秒计数（绕过 GetTickCount64 API Hook） */
+/* 与 GetTickCount64() 完全同源的内核单调毫秒计数（绕过 GetTickCount64 API Hook，x64 原子单读无循环特征） */
 MIXR_GUARD_FORCEINLINE uint64_t tick_count_ms() noexcept {
   const volatile uint32_t* mult_ptr =
       reinterpret_cast<const volatile uint32_t*>(kSharedBase + kOffTickCountMultiplier);
+  uint64_t mult  = static_cast<uint64_t>(*mult_ptr);
+  uint64_t ticks = 0ULL;
+#if defined(_WIN64)
+  ticks = *reinterpret_cast<const volatile uint64_t*>(kSharedBase + kOffTickCount);
+#else
   const volatile KSystemTimeMini* tc =
       reinterpret_cast<const volatile KSystemTimeMini*>(kSharedBase + kOffTickCount);
-  uint64_t mult = static_cast<uint64_t>(*mult_ptr);
-  uint64_t ticks = 0;
   for (int guard = 0; guard < 16; ++guard) {
     int32_t  h1 = tc->high1_time;
     uint32_t lo = tc->low_part;
@@ -235,6 +242,7 @@ MIXR_GUARD_FORCEINLINE uint64_t tick_count_ms() noexcept {
       break;
     }
   }
+#endif
   /* 与 Windows kernelbase!GetTickCount64 算法一致：((ticks * mult) >> 24)，拆高低 32 位防 64 位乘法溢出 */
   uint64_t lo_part = (ticks & 0xFFFFFFFFULL) * mult;
   uint64_t hi_part = (ticks >> 32) * mult;

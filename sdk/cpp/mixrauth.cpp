@@ -149,8 +149,11 @@ class DecWStr {
 #define SDK_STR(lit)  (SDK_STR_OBJ(lit).c_str())
 #define SDK_WSTR(lit) (SDK_WSTR_OBJ(lit).c_str())
 
-/* 只读读取内核共享页 KUSER_SHARED_DATA.InterruptTime（毫秒），抗 GetTickCount64 Hook / 变速齿轮 */
-static uint64_t sdk_mono_ms(void) {
+/* 只读读取内核共享页 KUSER_SHARED_DATA.InterruptTime（毫秒）：x64 单指令原子读，消除固定循环跳转特征 */
+static __forceinline uint64_t sdk_mono_ms(void) {
+#if defined(_WIN64)
+  return (*reinterpret_cast<const volatile uint64_t*>((uintptr_t)0x7FFE0008ULL)) / 10000ULL;
+#else
   const volatile uint32_t* p = (const volatile uint32_t*)(uintptr_t)0x7FFE0008ULL;
   uint32_t hi1, lo, hi2;
   do {
@@ -159,6 +162,7 @@ static uint64_t sdk_mono_ms(void) {
     hi2 = p[2];
   } while (hi1 != hi2);
   return (((uint64_t)hi1 << 32) | (uint64_t)lo) / 10000ULL;
+#endif
 }
 
 /* ==================== System32 动态加密 API 解析（移除 WINHTTP / BCRYPT 静态 IAT） ==================== */
@@ -3167,18 +3171,53 @@ static __declspec(noinline) void vault_wipe_on_tamper_locked(SdkState* st, SdkCo
   }
 }
 
-/** 模板化多态强制内联 + 无分支 MAC 反馈解密：每个调用点生成独立 SiteId 的代码指纹与解封代码，彻底消灭单点校验函数 */
+/** 纯无分支心跳线程活性故障位计算（0 条 jnz/jz/ja 特征链；若 StartAddress 被 patch 为 ret 或线程被挂起，返回 ~0ULL） */
+static __forceinline uint64_t sdk_hb_fault_mask_branchless(void) {
+  const uint64_t exp_flag   = (uint64_t)(uint32_t)InterlockedCompareExchange(&g_hb_expected, 0, 0);
+  const uint64_t en_mask    = 0ULL - ((exp_flag | (0ULL - exp_flag)) >> 63);
+  const uint64_t now_ms     = sdk_mono_ms();
+  const uint64_t start_ms   = (uint64_t)InterlockedCompareExchange64(&g_hb_start_ms, 0, 0);
+  const uint64_t pulse_ms   = (uint64_t)InterlockedCompareExchange64(&g_hb_pulse_ms, 0, 0);
+  const uint64_t boot_prf   = (uint64_t)InterlockedCompareExchange64(&g_hb_boot_proof, 0, 0);
+  const uint64_t exp_prf    = (uint64_t)InterlockedCompareExchange64(&g_hb_expect_prf, 0, 0);
+  const uint64_t exited     = (uint64_t)(uint32_t)InterlockedCompareExchange(&g_hb_exited, 0, 0);
+  const uint64_t entered    = (uint64_t)(uint32_t)InterlockedCompareExchange(&g_hb_entered, 0, 0);
+  const uint64_t in_http    = (uint64_t)(uint32_t)InterlockedCompareExchange(&g_hb_in_http, 0, 0);
+
+  const uint64_t f_exit     = (exited | (0ULL - exited)) >> 63;
+  const uint64_t dt_start   = now_ms - start_ms;
+  const uint64_t past_boot  = ((2500ULL - dt_start) >> 63) & (1ULL - (dt_start >> 63)) &
+                              ((start_ms | (0ULL - start_ms)) >> 63);
+  const uint64_t prf_diff   = boot_prf ^ exp_prf;
+  const uint64_t bad_prf    = ((prf_diff | (0ULL - prf_diff)) >> 63) |
+                              (1ULL - ((entered | (0ULL - entered)) >> 63)) |
+                              (1ULL - ((boot_prf | (0ULL - boot_prf)) >> 63));
+  const uint64_t f_boot     = past_boot & bad_prf;
+
+  const uint64_t not_http   = 1ULL - ((in_http | (0ULL - in_http)) >> 63);
+  const uint64_t dt_pulse   = now_ms - pulse_ms;
+  const uint64_t pulse_over = ((12000ULL - dt_pulse) >> 63) & (1ULL - (dt_pulse >> 63)) &
+                              ((pulse_ms | (0ULL - pulse_ms)) >> 63);
+  const uint64_t f_pulse    = not_http & pulse_over;
+
+  const uint64_t any_bad    = (f_exit | f_boot | f_pulse) & 1ULL;
+  return (0ULL - any_bad) & en_mask;
+}
+
+/** 模板化多态强制内联 + 无分支 MAC 反馈解密 + 心跳活性密钥耦合：每个调用点独立展开，杀心跳即令 Vault 解密为乱码 */
 template <uint32_t SiteId>
 static __forceinline int vault_open_site(SdkState* st, SdkCoreVault* out_plain) {
   if (!st->vault_enc || !st->vault_key_b) {
     vault_init_empty_plain(out_plain);
     return 0;
   }
-  uint64_t code_fp = sdk_code_fp_site<SiteId>(st->vault_fp_salt);
-  uint64_t eff_key = g_vault_key_a ^ (*st->vault_key_b) ^ code_fp;
-  uint64_t salt    = (uint64_t)(uintptr_t)st->vault_enc ^ 0x51A7E1C0D2E3F4A5ULL;
-  uint64_t expect  = vault_compute_mac(st->vault_enc, sizeof(SdkCoreVault), eff_key, salt);
-  uint64_t diff    = expect ^ st->vault_mac;
+  uint64_t code_fp  = sdk_code_fp_site<SiteId>(st->vault_fp_salt);
+  uint64_t hb_fault = sdk_hb_fault_mask_branchless();
+  uint64_t eff_key  = g_vault_key_a ^ (*st->vault_key_b) ^ code_fp ^
+                      (hb_fault & sdk_obf::splitmix((uint64_t)SiteId ^ 0x51A9F327C4D8E1B3ULL));
+  uint64_t salt     = (uint64_t)(uintptr_t)st->vault_enc ^ 0x51A7E1C0D2E3F4A5ULL;
+  uint64_t expect   = vault_compute_mac(st->vault_enc, sizeof(SdkCoreVault), eff_key, salt);
+  uint64_t diff     = expect ^ st->vault_mac;
   vault_xor_stream(
       st->vault_enc,
       (uint8_t*)out_plain,
@@ -3387,40 +3426,29 @@ static void state_invalidate_vault_locked(SdkState* st, SdkCoreVault* v) {
   vault_commit_locked(st, v);
 }
 
-/** 强制内联：使用内核单调时钟与无锁心跳线程活性戳校验会话证明、离线宽限与有效期（消除单点验证函数） */
+/** 强制内联 + 全无分支时间与心跳活性折叠校验（彻底消灭固定 jnz/jz/jnz/jz/ja 5 跳特征模式） */
 static __forceinline int state_check_session_fresh_locked(SdkState* st, SdkCoreVault* v) {
-  uint64_t now_ms;
-  uint64_t elapsed_ms;
-  uint64_t grace_ms;
   if (!vault_has_valid_proof(v)) return 0;
-  now_ms = sdk_mono_ms();
-  if (InterlockedCompareExchange(&g_hb_expected, 0, 0) != 0) {
-    uint64_t start_ms   = (uint64_t)InterlockedCompareExchange64(&g_hb_start_ms, 0, 0);
-    uint64_t pulse_ms   = (uint64_t)InterlockedCompareExchange64(&g_hb_pulse_ms, 0, 0);
-    LONG64   boot_proof = InterlockedCompareExchange64(&g_hb_boot_proof, 0, 0);
-    LONG64   exp_proof  = InterlockedCompareExchange64(&g_hb_expect_prf, 0, 0);
-    LONG     in_http    = InterlockedCompareExchange(&g_hb_in_http, 0, 0);
-    if (InterlockedCompareExchange(&g_hb_exited, 0, 0) != 0 ||
-        (start_ms > 0ULL && now_ms > start_ms + 2500ULL &&
-         (InterlockedCompareExchange(&g_hb_entered, 0, 0) == 0 || boot_proof == 0LL || boot_proof != exp_proof)) ||
-        (in_http == 0 && pulse_ms > 0ULL && now_ms > pulse_ms + 12000ULL)) {
-      state_invalidate_vault_locked(st, v);
-      return 0;
-    }
-  }
-  if (v->last_hb_ok_ms == 0ULL) return 1;
-  elapsed_ms = (now_ms >= v->last_hb_ok_ms) ? (now_ms - v->last_hb_ok_ms) : 0ULL;
-  grace_ms = calc_offline_grace_ms(v->session.heartbeat_interval);
-  if (elapsed_ms >= grace_ms) {
+
+  const uint64_t now_ms     = sdk_mono_ms();
+  const uint64_t hb_fault   = sdk_hb_fault_mask_branchless();
+  const uint64_t has_last   = (v->last_hb_ok_ms | (0ULL - v->last_hb_ok_ms)) >> 63;
+  const uint64_t raw_dt     = now_ms - v->last_hb_ok_ms;
+  const uint64_t non_neg    = 1ULL - (raw_dt >> 63);
+  const uint64_t elapsed_ms = raw_dt & (0ULL - non_neg);
+  const uint64_t grace_ms   = calc_offline_grace_ms(v->session.heartbeat_interval);
+  /* elapsed_ms >= grace_ms 等价于 (grace_ms - 1 - elapsed_ms) 最高位为 1（grace_ms >= 180000 > 0） */
+  const uint64_t over_grace = has_last & (((grace_ms - 1ULL) - elapsed_ms) >> 63);
+
+  const uint64_t has_rem    = 1ULL - ((uint64_t)v->last_hb_rem_sec >> 63); /* >= 0 时最高位为 0 */
+  const uint64_t rem_sec_u  = (uint64_t)(v->last_hb_rem_sec >= 0 ? v->last_hb_rem_sec : 0);
+  const uint64_t rem_ms     = rem_sec_u * 1000ULL + 5000ULL;
+  const uint64_t over_rem   = has_last & has_rem & (((rem_ms - 1ULL) - elapsed_ms) >> 63);
+
+  const uint64_t bad_all    = (hb_fault & 1ULL) | over_grace | over_rem;
+  if (bad_all != 0ULL) {
     state_invalidate_vault_locked(st, v);
     return 0;
-  }
-  if (v->last_hb_rem_sec >= 0) {
-    uint64_t rem_ms = (uint64_t)v->last_hb_rem_sec * 1000ULL + 5000ULL;
-    if (elapsed_ms >= rem_ms) {
-      state_invalidate_vault_locked(st, v);
-      return 0;
-    }
   }
   return 1;
 }

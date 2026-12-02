@@ -194,6 +194,18 @@ class HoneyTrapU64 {
       _mixr_cff_enc = ::mixr::guard::flow::detail::cff_encode<(cff_key)>((next_state));                                \
       break
 
+/* 无分支状态切换：cond_zero_is_ok_u64 == 0 切到 ok_state，非 0 切到 bad_state（纯位运算，0 条 0F 8x 远跳） */
+#define MIXR_CFF_SELECT(cff_key, cond_zero_is_ok_u64, ok_state, bad_state)                                             \
+      do {                                                                                                             \
+        const uint64_t _mc_c  = static_cast<uint64_t>((cond_zero_is_ok_u64));                                          \
+        const uint64_t _mc_nz = (_mc_c | (0ULL - _mc_c)) >> 63;                                                        \
+        const uint32_t _mc_m  = 0u - static_cast<uint32_t>(_mc_nz);                                                    \
+        const uint32_t _mc_st = (static_cast<uint32_t>((ok_state)) & ~_mc_m) |                                         \
+                                (static_cast<uint32_t>((bad_state)) & _mc_m);                                          \
+        _mixr_cff_enc         = ::mixr::guard::flow::detail::cff_encode<(cff_key)>(_mc_st);                            \
+      } while (0);                                                                                                     \
+      break
+
 #define MIXR_CFF_BREAK(cff_key)                                                                                        \
       _mixr_cff_enc = ::mixr::guard::flow::detail::cff_encode<(cff_key)>(0u);                                          \
       _mixr_cff_run = 0u;                                                                                              \

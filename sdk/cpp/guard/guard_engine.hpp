@@ -133,6 +133,8 @@ class GuardEngine {
         peer_enabled_(0),
         endpoint_watched_(0),
         watchdog_spawn_ms_(0ULL),
+        wd_last_ms_atomic_(0LL),
+        peer_last_ms_atomic_(0LL),
         peer_max_gap_ms_(120000ULL),
         ptr_mask_(0u),
         async_flags_(THREAT_NONE),
@@ -304,6 +306,7 @@ class GuardEngine {
       using PfnCreateThread = HANDLE(WINAPI*)(LPSECURITY_ATTRIBUTES, SIZE_T, LPTHREAD_START_ROUTINE, LPVOID, DWORD, LPDWORD);
       auto pCreateThread    = MIXR_RESOLVE_SYS_API(L"kernel32.dll", "CreateThread", PfnCreateThread);
       watchdog_spawn_ms_    = kuser::interrupt_time_ms();
+      InterlockedExchange64(&wd_last_ms_atomic_, static_cast<LONG64>(watchdog_spawn_ms_));
       watchdog_alive_ms_.set(watchdog_spawn_ms_, guard_.baseline_digest());
       watchdog_thread_ = pCreateThread ? pCreateThread(nullptr, 0u, &GuardEngine::watchdog_proc_thunk, this, 0u, nullptr) : nullptr;
       if (!watchdog_thread_ && is_active_mode()) {
@@ -361,8 +364,10 @@ class GuardEngine {
    */
   void enable_peer_watchdog(uint64_t max_gap_ms = 120000ULL) noexcept {
     EnterCriticalSection(&mu_);
+    uint64_t now_m   = kuser::interrupt_time_ms();
     peer_max_gap_ms_ = (max_gap_ms >= 5000ULL) ? max_gap_ms : 5000ULL;
-    peer_alive_ms_.set(kuser::interrupt_time_ms(), guard_.baseline_digest());
+    peer_alive_ms_.set(now_m, guard_.baseline_digest());
+    InterlockedExchange64(&peer_last_ms_atomic_, static_cast<LONG64>(now_m));
     InterlockedExchange(&peer_enabled_, 1);
     LeaveCriticalSection(&mu_);
   }
@@ -384,7 +389,9 @@ class GuardEngine {
 
     EnterCriticalSection(&mu_);
     uint64_t base_d = guard_.baseline_digest();
-    peer_alive_ms_.set(kuser::interrupt_time_ms(), base_d);
+    uint64_t now_m  = kuser::interrupt_time_ms();
+    peer_alive_ms_.set(now_m, base_d);
+    InterlockedExchange64(&peer_last_ms_atomic_, static_cast<LONG64>(now_m));
     if (next_max_gap_ms >= 5000ULL) {
       peer_max_gap_ms_ = next_max_gap_ms;
     }
@@ -519,44 +526,71 @@ class GuardEngine {
   }
 
   /**
-   * 去中心化多态强制内联门控（消除单一 verify_gate 破解点！）：
-   * - 每个业务函数通过 MIXR_GUARD_INLINE_GATE(engine, SiteId, SliceIdx, &live_digest) 展开出独立的机器码；
-   * - 先在调用点本地执行静态封签分片核验（无分支差值折叠）、返回地址来源核验与静默毒化态叠加；
-   * - 再结合引擎运行期巡检，即使攻击者强行 patch 某个共享函数，各调用点自身的静态分片哈希仍独立算错密钥！
+   * 真正去中心化多态强制内联门控（彻底脱离 verify_gate_ex 单一入口，0 临界区、0 门控 Jcc 分支）：
+   * - 不调用 verify_gate_ex，不会形成被调用 8 次的单一 data_fetch 入口；
+   * - 每个业务点按 SiteId % 4 编译期展开完全不同的内联安全探针组合 + 不同 .text 分片静态封签；
+   * - 全部检测结果与无锁守护/心跳线程时间戳、主动蜜罐及静默毒化因子经纯位算术无分支折叠入 *out_live_digest。
    */
   template <uint32_t SiteId, uint32_t SliceIdx>
   MIXR_GUARD_FORCEINLINE bool verify_inline_gate(
       uint64_t*   out_live_digest,
       const void* caller_ret_addr) noexcept {
     if (out_live_digest) *out_live_digest = 0ULL;
-    if (InterlockedCompareExchange(&started_, 0, 0) == 0) return false;
+    const LONG started_now = InterlockedCompareExchange(&started_, 0, 0);
+    if (started_now == 0) return false;
 
-    /* 1. 调用点本地独立静态封签分片校验（每个 SiteId / SliceIdx 展开不同常数与 .text 切片，无法一刀绕过） */
+    uint64_t digest = guard_.baseline_digest();
+    if (!is_active_mode()) {
+      if (out_live_digest) *out_live_digest = digest;
+      return true;
+    }
+
+    /* 1. 调用点本地独立静态封签分片核验（无分支计算差值） */
     const uint64_t seal_delta = seal::verify_slice_delta<SiteId, SliceIdx>(cfg_.force_in_debug);
-    uint32_t       local_flag = (seal_delta != 0ULL) ? THREAT_CODE_TAMPER : THREAT_NONE;
+    uint32_t       local_flag = static_cast<uint32_t>(0u - static_cast<uint32_t>((seal_delta | (0ULL - seal_delta)) >> 63)) &
+                                THREAT_CODE_TAMPER;
 
-    if (is_active_mode() && caller_ret_addr && !hook::is_address_in_legit_image(caller_ret_addr)) {
-      local_flag |= THREAT_FOREIGN_CALLER;
+    /* 2. 四态编译期多态内联探针（不同调用点生成不同机器码结构，消灭统一模式扫描） */
+    if constexpr ((SiteId & 3u) == 0u) {
+      local_flag |= debug::check_basic();
+      local_flag |= (caller_ret_addr && !hook::is_address_in_legit_image(caller_ret_addr)) ? THREAT_FOREIGN_CALLER : THREAT_NONE;
+      local_flag |= check_honey_inline_lockfree();
+      local_flag |= check_watchdog_atomic_inline();
+    } else if constexpr ((SiteId & 3u) == 1u) {
+      local_flag |= debug::check_hardware_breakpoints();
+      local_flag |= hook::scan_text_section_cow();
+      local_flag |= check_honey_inline_lockfree();
+      local_flag |= check_peer_atomic_inline();
+    } else if constexpr ((SiteId & 3u) == 2u) {
+      local_flag |= debug::check_page_guard();
+      local_flag |= hook::check_iat_integrity();
+      local_flag |= check_tls_proof_inline();
+      local_flag |= check_watchdog_atomic_inline();
+    } else {
+      local_flag |= debug::check_timing_step();
+      local_flag |= (caller_ret_addr && !hook::is_address_in_legit_image(caller_ret_addr)) ? THREAT_FOREIGN_CALLER : THREAT_NONE;
+      local_flag |= check_honey_inline_lockfree();
+      local_flag |= check_peer_atomic_inline();
     }
+
+    /* 3. 无锁异步上报命中标志与装填静默毒化因子（不进 CriticalSection，不弹任何报错） */
+    const uint32_t hard_or_masked = local_flag & cfg_.enforce_mask;
     if (local_flag != THREAT_NONE) {
-      record_external_threat(local_flag);
+      InterlockedOr(reinterpret_cast<volatile LONG*>(&async_flags_), static_cast<LONG>(local_flag));
+      if (hard_or_masked != 0u && InterlockedCompareExchange64(&poison_seed_, 0LL, 0LL) == 0LL) {
+        InterlockedCompareExchange64(&poison_seed_, static_cast<LONG64>(runtime_random_u64() | 1ULL), 0LL);
+      }
     }
 
-    uint64_t digest = 0ULL;
-    bool     ok     = verify_gate_ex(&digest, caller_ret_addr, true);
-
-    /* 2. 无分支差值密钥折叠：分片篡改或已进入静默毒化态时，直接污染输出摘要 */
-    const uint64_t ps = poison_seed();
-    if (seal_delta != 0ULL) {
-      digest ^= hash::splitmix64(seal_delta ^ static_cast<uint64_t>(SiteId));
-    }
-    if (ps != 0ULL) {
-      digest ^= hash::splitmix64(ps ^ (static_cast<uint64_t>(SliceIdx + 1u) * 0x9E3779B97F4A7C15ULL));
-    }
+    /* 4. 100% 纯无分支差值密钥折叠（0 条 Jcc 条件跳转可被 NOP） */
+    const uint64_t fault_acc = seal_delta |
+                               static_cast<uint64_t>(hard_or_masked) |
+                               static_cast<uint64_t>(static_cast<uint32_t>(async_flags_) & cfg_.enforce_mask) |
+                               poison_seed();
+    digest = seal::fold_delta_branchless<SiteId>(digest, fault_acc);
     if (out_live_digest) *out_live_digest = digest;
 
-    /* 静默毒化期间返回 true（不立刻触发显眼拦截分支），靠污染后的 digest 使下游 KeyedDispatch/解密静默失真 */
-    return ok;
+    return InterlockedCompareExchange(&enforced_, 0, 0) == 0;
   }
 
  private:
@@ -571,6 +605,55 @@ class GuardEngine {
 #else
     return cfg_.force_in_debug;
 #endif
+  }
+
+  /* 无锁内联蜜罐核验（供多态内联门控调用，不进临界区） */
+  MIXR_GUARD_FORCEINLINE uint32_t check_honey_inline_lockfree() const noexcept {
+    uint32_t flags = THREAT_NONE;
+    const size_t n = honey_trap_count_;
+    for (size_t i = 0u; i < n && i < kMaxHoneyTraps; ++i) {
+      const auto* trap = reinterpret_cast<const flow::HoneyTrapU64*>(honey_traps_[i] ^ ptr_mask_);
+      if (trap) flags |= trap->check();
+    }
+    return flags;
+  }
+
+  /* 无锁内联 TLS 启动证明核验（无分支计算） */
+  MIXR_GUARD_FORCEINLINE uint32_t check_tls_proof_inline() const noexcept {
+    if (!cfg_.verify_tls_if_installed) return THREAT_NONE;
+    detail::TlsProofState& tls = detail::tls_proof_state();
+    if (InterlockedCompareExchange(&tls.installed, 0, 0) == 0) return THREAT_NONE;
+    uint64_t d = opaque_barrier(tls.ran_proof) ^ opaque_barrier(detail::expected_tls_proof());
+    uint32_t m = 0u - static_cast<uint32_t>((d | (0ULL - d)) >> 63);
+    return m & THREAT_CODE_TAMPER;
+  }
+
+  /* 无锁无分支守护线程活性检查（消除固定的时间多跳模式） */
+  MIXR_GUARD_FORCEINLINE uint32_t check_watchdog_atomic_inline() const noexcept {
+    if (!cfg_.enable_watchdog) return THREAT_NONE;
+    const uint64_t now_ms = kuser::interrupt_time_ms();
+    const uint64_t last_m = static_cast<uint64_t>(
+        InterlockedCompareExchange64(const_cast<volatile LONG64*>(&wd_last_ms_atomic_), 0LL, 0LL));
+    const uint64_t elapsed = (now_ms >= last_m) ? (now_ms - last_m) : 0ULL;
+    const uint64_t over    = (cfg_.watchdog_timeout_ms - elapsed) >> 63;
+    const uint64_t unboot  = (InterlockedCompareExchange(const_cast<volatile LONG*>(&watchdog_booted_), 0, 0) == 0 &&
+                              now_ms > watchdog_spawn_ms_ + 3000ULL)
+                                 ? 1ULL
+                                 : 0ULL;
+    const uint32_t mask    = 0u - static_cast<uint32_t>((over | unboot) & 1ULL);
+    return mask & THREAT_THREAD_UNHIDDEN;
+  }
+
+  /* 无锁无分支外部工作/心跳线程活性检查 */
+  MIXR_GUARD_FORCEINLINE uint32_t check_peer_atomic_inline() const noexcept {
+    if (InterlockedCompareExchange(const_cast<volatile LONG*>(&peer_enabled_), 0, 0) == 0) return THREAT_NONE;
+    const uint64_t now_ms  = kuser::interrupt_time_ms();
+    const uint64_t last_m  = static_cast<uint64_t>(
+        InterlockedCompareExchange64(const_cast<volatile LONG64*>(&peer_last_ms_atomic_), 0LL, 0LL));
+    const uint64_t elapsed = (now_ms >= last_m) ? (now_ms - last_m) : 0ULL;
+    const uint64_t over    = (peer_max_gap_ms_ - elapsed) >> 63;
+    const uint32_t mask    = 0u - static_cast<uint32_t>(over & 1ULL);
+    return mask & THREAT_THREAD_UNHIDDEN;
   }
 
   void record_threat_locked(uint32_t flags) noexcept {
@@ -792,7 +875,9 @@ class GuardEngine {
 
       EnterCriticalSection(&mu_);
       if (live_d == guard_.baseline_digest()) {
-        watchdog_alive_ms_.set(kuser::interrupt_time_ms(), live_d);
+        uint64_t now_m = kuser::interrupt_time_ms();
+        watchdog_alive_ms_.set(now_m, live_d);
+        InterlockedExchange64(&wd_last_ms_atomic_, static_cast<LONG64>(now_m));
       }
       LeaveCriticalSection(&mu_);
     }
@@ -808,6 +893,8 @@ class GuardEngine {
   volatile LONG            peer_enabled_;
   volatile LONG            endpoint_watched_;
   uint64_t                 watchdog_spawn_ms_;
+  volatile LONG64          wd_last_ms_atomic_;
+  volatile LONG64          peer_last_ms_atomic_;
   uint64_t                 peer_max_gap_ms_;
   uintptr_t                ptr_mask_;
   volatile uint32_t        async_flags_;

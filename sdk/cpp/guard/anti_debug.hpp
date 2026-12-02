@@ -311,7 +311,7 @@ MIXR_GUARD_FORCEINLINE uint32_t hide_thread_from_debugger(
 }
 
 /**
- * 7. 保守阈值单步时序差检测（同时基于 KUSER_SHARED_DATA 单调内核时间）。
+ * 7. 保守阈值单步时序差检测（纯无分支位算术，消除固定 jnz/jz/ja 跳转特征）。
  * 纯算术短循环正常耗时 < 1ms，默认阈值 250ms 以杜绝虚拟机与高 CPU 负载误报，
  * 仅捕获人工单步跟踪或极慢指令级模拟。
  */
@@ -324,14 +324,17 @@ MIXR_GUARD_FORCEINLINE uint32_t check_timing_step(uint64_t max_ms = 250ULL) noex
   }
   volatile uint64_t sink = acc;
   (void)sink;
-  uint64_t tsc1 = static_cast<uint64_t>(__rdtsc());
-  uint64_t t1   = kuser::interrupt_time_100ns();
-  if (t1 < t0 || tsc1 < tsc0) return THREAT_TIMING_STEP;
-  uint64_t elapsed_ms = (t1 - t0) / 10000ULL;
-  if (elapsed_ms > max_ms || (tsc1 - tsc0) > 800000000ULL) {
-    return THREAT_TIMING_STEP;
-  }
-  return THREAT_NONE;
+  uint64_t tsc1      = static_cast<uint64_t>(__rdtsc());
+  uint64_t t1        = kuser::interrupt_time_100ns();
+  uint64_t dt_100ns  = t1 - t0;
+  uint64_t dt_tsc    = tsc1 - tsc0;
+  uint64_t max_100ns = max_ms * 10000ULL;
+  /* 纯无分支溢出/超限检测：任一项倒退或超限均使对应差值最高位（bit 63）置 1 */
+  uint64_t bad_bit = (dt_100ns >> 63) | (dt_tsc >> 63) |
+                     ((max_100ns - dt_100ns) >> 63) |
+                     ((800000000ULL - dt_tsc) >> 63);
+  uint32_t mask    = 0u - static_cast<uint32_t>(bad_bit & 1ULL);
+  return mask & THREAT_TIMING_STEP;
 }
 
 /** 聚合执行全部反调试检测，返回命中的 ThreatFlag 位掩码 */

@@ -57,12 +57,13 @@ MIXR_GUARD_FORCEINLINE bool opaque_true() noexcept {
   /* 恒等式 1：任意整数 x 满足 x * (x + 1) 必为偶数 */
   uint64_t c1 = ((x * (x + 1ULL)) & 1ULL);
 
-  /* 恒等式 2：任意整数平方 mod 4 只能为 0 或 1，绝不等于 2 或 3 */
+  /* 恒等式 2：任意整数平方 mod 4 只能为 0 或 1，绝不等于 2 或 3（无分支取 bit 1） */
   uint64_t sq_mod4 = (x * x) & 3ULL;
-  uint64_t c2      = (sq_mod4 == 2ULL || sq_mod4 == 3ULL) ? 1ULL : 0ULL;
+  uint64_t c2      = (sq_mod4 >> 1) & 1ULL;
 
-  /* 恒等式 3：Windows 真实运行环境中 KUSER_SHARED_DATA.TickCountMultiplier 恒非零 */
-  uint64_t c3 = (mult == 0u) ? 1ULL : 0ULL;
+  /* 恒等式 3：Windows 真实运行环境中 KUSER_SHARED_DATA.TickCountMultiplier 恒非零（无分支） */
+  uint64_t m64 = static_cast<uint64_t>(mult);
+  uint64_t c3  = 1ULL - ((m64 | (0ULL - m64)) >> 63);
 
   /* 恒等式 4：MBA 双向逆运算恒等 sub(add(x, Seed), Seed) == x */
   uint64_t roundtrip = sub64(add64(x, Seed), Seed);
@@ -76,13 +77,15 @@ MIXR_GUARD_FORCEINLINE bool opaque_false() noexcept {
   return !opaque_true<Seed>();
 }
 
-/* 轻量环境绑定恒零值（3 条指令零开销，阻止编译器折叠与跨调用点 COMDAT 合并） */
+/* 轻量环境绑定恒零值（纯无分支位算术，0 条条件跳转，阻止编译器折叠与跨调用点 COMDAT 合并） */
 template <uint64_t Seed>
 MIXR_GUARD_FORCEINLINE uint64_t opaque_zero() noexcept {
-  uint32_t maj = kuser::nt_major_version();
-  uint64_t x   = opaque_barrier(static_cast<uint64_t>(maj) ^ Seed);
+  uint64_t maj = static_cast<uint64_t>(kuser::nt_major_version());
+  uint64_t x   = opaque_barrier(maj ^ Seed);
   uint64_t z1  = (x * (x + 1ULL)) & 1ULL;
-  uint64_t z2  = (maj == 0u) ? (Seed | 1ULL) : 0ULL;
+  /* maj != 0 -> is_zero = 0 -> mask = 0；maj == 0 -> mask = ~0 */
+  uint64_t is_zero = 1ULL - ((maj | (0ULL - maj)) >> 63);
+  uint64_t z2      = (0ULL - is_zero) & (Seed | 1ULL);
   return z1 | z2;
 }
 
