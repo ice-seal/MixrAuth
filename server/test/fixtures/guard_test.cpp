@@ -1,18 +1,11 @@
 /**
- * MixrGuard 独立防破解模块自动化测试驱动（阶段 1 + 阶段 2）
+ * MixrGuard 独立防破解模块自动化测试驱动（全 4 阶段：8 大防御维度全覆盖）
  * - 完全不引入 mixrauth.h，仅依赖默认 kernel32.lib，验证双向零依赖；
- * - 覆盖 guard_common / obf_string / api_resolver / opaque_mba / protected_mem / process_hardening / anti_debug。
+ * - 通过一键聚合总头 guard/mixrguard.hpp 覆盖全部 8 个维度。
  */
 #define MIXR_GUARD_ENABLED 1
 
-#include "guard/guard_common.hpp"
-#include "guard/obf_string.hpp"
-#include "guard/api_resolver.hpp"
-#include "guard/opaque_mba.hpp"
-#include "guard/protected_mem.hpp"
-#include "guard/process_hardening.hpp"
-#include "guard/anti_debug.hpp"
-#include "guard/anti_hook.hpp"
+#include "guard/mixrguard.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -437,7 +430,111 @@ int main(int argc, char** argv) {
     }
   }
 
-  /* 8. 阶段 2: process_hardening 默认安全档（SetDllDirectoryW + 内核缓解策略 + DACL 收紧） */
+  /* 8. 阶段 4: anti_tooling (AI-MCP 活体命名管道捕获) + InterlockedGuard 互锁静默毒化 + DelayedEnforcer 延迟处置 */
+  {
+    /* 8a. 干净环境无注入模块 */
+    if (tooling::scan_loaded_modules() != THREAT_NONE) {
+      return fail("tooling_mod_clean", "false positive in loaded modules audit");
+    }
+
+    /* 8b. 真实创建 CE MCP 命名管道，验证只读枚举 \\.\pipe\* 精准捕获且关闭后恢复干净 */
+    auto   fake_pipe_name = MIXR_WSTR(L"\\\\.\\pipe\\ce_mcp_test_probe_99");
+    HANDLE hPipe          = CreateNamedPipeW(
+        fake_pipe_name.c_str(),
+        PIPE_ACCESS_INBOUND,
+        PIPE_TYPE_BYTE | PIPE_NOWAIT,
+        1,
+        256,
+        256,
+        0,
+        nullptr);
+    if (hPipe == INVALID_HANDLE_VALUE) {
+      return fail("tooling_pipe_create", "CreateNamedPipeW failed");
+    }
+    uint32_t pipe_flags = tooling::scan_mcp_pipes();
+    CloseHandle(hPipe);
+    if ((pipe_flags & THREAT_MCP_PIPE) == 0u) {
+      return fail("tooling_pipe_detect", "live CE MCP named pipe not detected");
+    }
+    if ((tooling::scan_mcp_pipes() & THREAT_MCP_PIPE) != 0u) {
+      return fail("tooling_pipe_cleared", "MCP pipe still flagged after close");
+    }
+
+    /* 8c. format_threat_reason 加密标签拼接验证 */
+    char reason_buf[128];
+    format_threat_reason(THREAT_DEBUGGER_NT | THREAT_MCP_PIPE, reason_buf, sizeof(reason_buf));
+    constexpr uint32_t kExpReasonHash = hash::fnv1a_32("dbg_nt|mcp_pipe");
+    if (hash::fnv1a_32_rt(reason_buf) != kExpReasonHash) {
+      return fail("format_threat_reason", reason_buf);
+    }
+
+    /* 8d. InterlockedGuard 互锁 Guard + 业务容器绑定 + 异常脉冲静默偏离摘要 */
+    InterlockedGuard ig;
+    if (!ig.init()) return fail("interlocked_init", "InterlockedGuard init failed");
+    ProtectedValue<int> biz_tier(9, ig.baseline_digest());
+
+    uint32_t pulse_flags = 0xFFFFFFFFu;
+    uint64_t live_d      = ig.pulse(POLICY_STRICT, &pulse_flags);
+    bool     tier_ok     = false;
+    if (pulse_flags != THREAT_NONE || live_d != ig.baseline_digest() ||
+        biz_tier.get_with_integrity(live_d, &tier_ok) != 9 || !tier_ok) {
+      char em[64];
+      std::snprintf(em, sizeof(em), "healthy pulse mismatch flags=0x%08X", pulse_flags);
+      return fail("interlocked_healthy_pulse", em);
+    }
+
+    /* 模拟活体 MCP 管道存在，并以 poison_mask 包含 THREAT_MCP_PIPE 触发静默摘要偏离 */
+    hPipe = CreateNamedPipeW(
+        fake_pipe_name.c_str(),
+        PIPE_ACCESS_INBOUND,
+        PIPE_TYPE_BYTE | PIPE_NOWAIT,
+        1,
+        256,
+        256,
+        0,
+        nullptr);
+    if (hPipe == INVALID_HANDLE_VALUE) return fail("interlocked_pipe_create", "CreateNamedPipeW failed");
+    uint64_t poisoned_d = ig.pulse(POLICY_BALANCED, &pulse_flags, THREAT_HARD_MASK | THREAT_MCP_PIPE);
+    CloseHandle(hPipe);
+
+    if ((pulse_flags & THREAT_MCP_PIPE) == 0u || poisoned_d == ig.baseline_digest()) {
+      return fail("interlocked_poison_digest", "expected digest to diverge on MCP pipe hit");
+    }
+    if (biz_tier.get_with_integrity(poisoned_d, &tier_ok) != 0 || tier_ok) {
+      return fail("interlocked_silent_fail", "bound ProtectedValue did not silently fail on poisoned digest");
+    }
+
+    /* 8e. DelayedEnforcer: 首次命中立即静默回调一次，本地延迟窗口到期前不处置，到期后触发处置 */
+    struct CbState {
+      int      calls;
+      uint32_t first_flags;
+    } cb_state{0, 0u};
+
+    auto on_hit = [](uint32_t f, void* ud) {
+      CbState* st     = static_cast<CbState*>(ud);
+      st->calls++;
+      st->first_flags = f;
+    };
+
+    DelayedEnforcer enforcer(70ULL, 110ULL, THREAT_HARD_MASK | THREAT_MCP_PIPE, on_hit, &cb_state);
+    if (enforcer.is_armed() || enforcer.should_enforce()) {
+      return fail("enforcer_initial", "fresh enforcer should not be armed");
+    }
+    enforcer.record(THREAT_MCP_PIPE);
+    if (cb_state.calls != 1 || cb_state.first_flags != THREAT_MCP_PIPE || !enforcer.is_armed() || enforcer.should_enforce()) {
+      return fail("enforcer_first_hit", "expected single immediate callback and armed-but-delayed enforcement");
+    }
+    enforcer.record(THREAT_CODE_TAMPER);
+    if (cb_state.calls != 1 || enforcer.accumulated_flags() != (THREAT_MCP_PIPE | THREAT_CODE_TAMPER)) {
+      return fail("enforcer_accumulate", "expected no duplicate callback and accumulated flags");
+    }
+    Sleep(140);
+    if (!enforcer.should_enforce()) {
+      return fail("enforcer_deadline_expired", "expected should_enforce() == true after delay window");
+    }
+  }
+
+  /* 9. 阶段 2: process_hardening 默认安全档（SetDllDirectoryW + 内核缓解策略 + DACL 收紧） */
   {
     HardenReport rep = harden_process();
     if (rep.skipped_in_debug || !rep.cwd_dll_search_disabled || !rep.image_load_policy_applied ||
@@ -446,6 +543,6 @@ int main(int argc, char** argv) {
     }
   }
 
-  std::printf("GUARD_PHASE3_OK\n");
+  std::printf("GUARD_ALL_PHASES_OK\n");
   return 0;
 }

@@ -214,19 +214,34 @@ MIXR_GUARD_FORCEINLINE uint32_t check_function_prologue(
       continue;
     }
 
-    /* 间接绝对跳转：x64 FF 25 [rip+disp32] 或 x86 FF 25 [abs32] */
-    if (p[0] == 0xFFu && p[1] == 0x25u) {
+    /* 间接绝对跳转：x64 FF 25 [rip+disp32] (6B) 或 Windows 10/11 REX.W 48 FF 25 [rip+disp32] (7B) */
+    if ((p[0] == 0xFFu && p[1] == 0x25u) || (p[0] == 0x48u && p[1] == 0xFFu && p[2] == 0x25u)) {
 #if defined(_WIN64)
-      int32_t disp = 0;
-      std::memcpy(&disp, p + 2, sizeof(disp));
-      uintptr_t slot = reinterpret_cast<uintptr_t>(p + 6) + static_cast<uintptr_t>(static_cast<intptr_t>(disp));
+      size_t  disp_off = (p[0] == 0x48u) ? 3u : 2u;
+      size_t  ins_len  = disp_off + 4u;
+      int32_t disp     = 0;
+      std::memcpy(&disp, p + disp_off, sizeof(disp));
+      uintptr_t slot = reinterpret_cast<uintptr_t>(p + ins_len) + static_cast<uintptr_t>(static_cast<intptr_t>(disp));
       if (slot < mod_start || slot + sizeof(uintptr_t) > mod_end) {
         return hit_flag;
       }
       uintptr_t target = *reinterpret_cast<const uintptr_t*>(slot);
       if (target < mod_start || target >= mod_end) {
+        /* 兼容 Windows 10/11 官方 kernel32 -> kernelbase ApiSet 转发桩：若目标落于另一合法 System32 模块则继续跟随核验 */
+        HMODULE target_mod = nullptr;
+        if (is_system_api &&
+            is_address_in_legit_image(reinterpret_cast<const void*>(target), &target_mod) &&
+            target_mod &&
+            api::verify_module_in_system_dir(target_mod) &&
+            detail::get_module_range(target_mod, &mod_start, &mod_end)) {
+          owner = target_mod;
+          p     = reinterpret_cast<const uint8_t*>(target);
+          continue;
+        }
         return hit_flag;
       }
+      p = reinterpret_cast<const uint8_t*>(target);
+      continue;
 #else
       return hit_flag;
 #endif
@@ -295,7 +310,7 @@ MIXR_GUARD_FORCEINLINE bool is_page_cow_modified(const void* code_addr, bool* ou
  * 2. 只读映射磁盘原始 DLL（PAGE_READONLY | SEC_IMAGE），跳过重定位字节比对前 compare_bytes 字节；
  * 3. 若字节被改写，返回 THREAT_SYS_API_HOOK（软告警，便于与合法安全软件/Overlay 区分处置）。
  */
-MIXR_GUARD_FORCEINLINE uint32_t verify_system_api_clean(
+inline uint32_t verify_system_api_clean(
     const wchar_t* dll_name,
     const char*    proc_name,
     size_t         compare_bytes = 16u) noexcept {
@@ -448,7 +463,7 @@ class ClockWatchdog {
 /* ==================== 7. 线程起始地址审计与 Manual-Map 隐藏 PE 扫描 ==================== */
 
 /** 校验当前进程所有线程的 Win32 起始地址均落于合法磁盘背书映像中（抓远程线程 / Manual-Map 线程注入） */
-MIXR_GUARD_FORCEINLINE uint32_t audit_process_threads() noexcept {
+inline uint32_t audit_process_threads() noexcept {
   auto pSnap  = MIXR_RESOLVE_SYS_API(L"kernel32.dll", "CreateToolhelp32Snapshot", detail::PfnCreateToolhelp32Snapshot);
   auto pFirst = MIXR_RESOLVE_SYS_API(L"kernel32.dll", "Thread32First", detail::PfnThread32First);
   auto pNext  = MIXR_RESOLVE_SYS_API(L"kernel32.dll", "Thread32Next", detail::PfnThread32Next);
@@ -494,7 +509,7 @@ MIXR_GUARD_FORCEINLINE uint32_t audit_process_threads() noexcept {
 }
 
 /** 扫描用户态 MEM_PRIVATE 可执行区域中是否藏有反射注入 / Manual-Map 的 MZ+PE 映像头 */
-MIXR_GUARD_FORCEINLINE uint32_t scan_manual_mapped_images() noexcept {
+inline uint32_t scan_manual_mapped_images() noexcept {
   SYSTEM_INFO si{};
   GetSystemInfo(&si);
   uintptr_t cur = reinterpret_cast<uintptr_t>(si.lpMinimumApplicationAddress);
