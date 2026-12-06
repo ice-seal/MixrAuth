@@ -22,7 +22,7 @@ const hideLogoText = computed(() => {
     @click="router.push('/dashboard')"
   >
     <div class="yq-brand-mark">
-      <n-icon :size="16" color="#ffffff">
+      <n-icon :size="15" color="#ffffff">
         <Shield />
       </n-icon>
     </div>
@@ -51,11 +51,11 @@ const hideLogoText = computed(() => {
 
 <style scoped>
 .yq-brand {
-  height: 56px;
-  padding: 0 16px;
+  height: 52px;
+  padding: 0 14px;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   cursor: pointer;
   user-select: none;
   flex-shrink: 0;
@@ -67,22 +67,22 @@ const hideLogoText = computed(() => {
 }
 
 .yq-brand-mark {
-  width: 28px;
-  height: 28px;
-  border-radius: 7px;
+  width: 27px;
+  height: 27px;
+  border-radius: 8px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  background: linear-gradient(135deg, var(--yq-primary), var(--yq-primary-hover));
-  box-shadow: 0 2px 6px rgba(43, 122, 140, 0.22);
+  background: linear-gradient(145deg, var(--yq-primary-hover), var(--yq-primary));
+  box-shadow: 0 2px 6px rgba(0, 122, 255, 0.28);
 }
 
 .yq-brand-name {
   font-size: 15px;
   font-weight: 600;
   color: var(--yq-ink);
-  letter-spacing: -0.015em;
+  letter-spacing: -0.02em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

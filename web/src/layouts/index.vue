@@ -39,7 +39,6 @@ const hasHorizontalMenu = computed(() =>
   ['horizontal', 'mixed-two-column', 'mixed-sidebar'].includes(layoutMode.value),
 )
 
-// 横向导航模式下将分组拍平，侧边栏模式保留精致的「应用工作区 / 平台管理 / 渠道工作台」分组
 const effectiveMenus = computed<MenuOption[]>(() => {
   const raw = routeStore.menus as MenuOption[]
   if (hasHorizontalMenu.value || appStore.collapsed) {
@@ -67,41 +66,47 @@ watch(() => route.fullPath, () => {
   showMobileDrawer.value = false
 })
 
-const sidebarWidth = ref(216)
+const sidebarWidth = ref(236)
 const sidebarCollapsedWidth = ref(64)
 
 const layoutBuiltinTheme = computed(() =>
   appStore.dark
     ? {
-        color: '#151519',
-        borderColor: 'rgba(255, 255, 255, 0.08)',
-        layoutColor: '#101014',
-        textColor: 'rgba(255, 255, 255, 0.90)',
+        color: 'rgba(28, 28, 30, 0.86)',
+        borderColor: 'rgba(255, 255, 255, 0.09)',
+        layoutColor: '#121214',
+        textColor: '#F5F5F7',
       }
     : {
-        color: '#FFFFFF',
-        borderColor: '#E5ECEF',
-        layoutColor: '#F5F7F8',
-        textColor: '#1F2933',
+        color: 'rgba(246, 246, 249, 0.86)',
+        borderColor: 'rgba(60, 60, 67, 0.12)',
+        layoutColor: '#F2F2F7',
+        textColor: '#1D1D1F',
       },
 )
 
+const hasAdminApps = computed(() => authStore.isAdmin && appStore.apps.length > 0)
+
 const showAppSelector = computed(() => {
-  if (!authStore.isAdmin || appStore.apps.length === 0)
+  if (!hasAdminApps.value)
     return false
   return ['/dashboard', '/cards', '/card-types', '/cloud', '/security', '/sessions'].includes(route.path)
 })
 
+const showSidebarScopeCard = computed(() =>
+  hasAdminApps.value && !appStore.collapsed && !hasHorizontalMenu.value,
+)
+
 function appDotColor(a?: AppItem | null): string {
   if (!a)
-    return '#8795A1'
+    return '#8E8E93'
   if (a.frozen_at)
-    return '#3B82F6'
+    return '#007AFF'
   if (a.status === 'maintenance')
-    return '#D97706'
+    return '#FF9500'
   if (a.status === 'disabled')
-    return '#D03050'
-  return '#18A058'
+    return '#FF3B30'
+  return '#28CD41'
 }
 
 const appOptions = computed<SelectOption[]>(() =>
@@ -125,7 +130,7 @@ function renderAppOptionLabel(option: SelectOption) {
       }),
       h(
         'span',
-        { style: 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;' },
+        { style: 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:500;' },
         a.name || a.app_id,
       ),
       h(
@@ -161,7 +166,7 @@ async function copyActivePubKey() {
     nav-fixed
     show-nav
     show-sidebar
-    :nav-height="56"
+    :nav-height="52"
     :tabbar-height="40"
     :footer-height="36"
     :sidebar-width="sidebarWidth"
@@ -178,7 +183,7 @@ async function copyActivePubKey() {
       <template v-else>
         <div class="yq-nav-left">
           <Breadcrumb v-if="!hasHorizontalMenu" />
-          <template v-if="showAppSelector">
+          <template v-if="showAppSelector && !showSidebarScopeCard">
             <span class="yq-header-divider" />
             <n-select
               :value="appStore.currentAppId"
@@ -201,16 +206,16 @@ async function copyActivePubKey() {
               </template>
               复制当前应用 ECDSA P-256 公钥
             </n-tooltip>
-            <n-tag
-              v-if="appStore.activeApp?.heartbeat_interval"
-              size="small"
-              type="success"
-              :bordered="false"
-              class="mono yq-hb-tag"
-            >
-              心跳 {{ appStore.activeApp.heartbeat_interval }}s
-            </n-tag>
           </template>
+          <n-tag
+            v-if="showAppSelector && appStore.activeApp?.heartbeat_interval"
+            size="small"
+            type="success"
+            :bordered="false"
+            class="mono yq-hb-tag"
+          >
+            心跳 {{ appStore.activeApp.heartbeat_interval }}s
+          </n-tag>
         </div>
       </template>
     </template>
@@ -273,7 +278,7 @@ async function copyActivePubKey() {
                 </template>
               </n-button>
             </template>
-            {{ appStore.dark ? '切换为宋韵影青（亮色）' : '切换为月映影青（暗色）' }}
+            {{ appStore.dark ? '切换为浅色外观' : '切换为深色外观' }}
           </n-tooltip>
 
           <n-tooltip trigger="hover">
@@ -296,12 +301,37 @@ async function copyActivePubKey() {
 
     <template #sidebar>
       <div class="yq-sidebar-body">
+        <!-- SwiftUI 侧栏顶部应用作用域切换胶囊 -->
+        <div v-if="showSidebarScopeCard" class="sf-scope-wrap">
+          <div class="sf-scope-card">
+            <div class="sf-scope-head">
+              <span class="sf-scope-label">当前应用作用域</span>
+              <button
+                v-if="appStore.activeApp?.sign_pub"
+                type="button"
+                class="sf-scope-copy"
+                @click="copyActivePubKey"
+              >
+                {{ copiedPub ? '已复制' : '复制公钥' }}
+              </button>
+            </div>
+            <n-select
+              :value="appStore.currentAppId"
+              :options="appOptions"
+              :render-label="renderAppOptionLabel"
+              size="small"
+              class="sf-scope-select"
+              @update:value="(v: string) => appStore.setCurrentAppId(v)"
+            />
+          </div>
+        </div>
+
         <n-scrollbar class="yq-sidebar-scroll">
           <div class="yq-sidebar-menu-wrap">
             <n-menu
               v-bind="layout.verticalMenuProps"
-              :indent="18"
-              :root-indent="14"
+              :indent="16"
+              :root-indent="12"
               :collapsed="appStore.collapsed"
               :collapsed-width="sidebarCollapsedWidth"
               :collapsed-icon-size="18"
@@ -357,9 +387,9 @@ async function copyActivePubKey() {
     <SettingDrawer />
 
     <MobileDrawer v-model:show="showMobileDrawer">
-      <div v-if="showAppSelector || (authStore.isAgent && authStore.userInfo?.agent_profile)" class="p-3 b-b b-[--yq-divider] flex-col gap-2">
+      <div v-if="hasAdminApps || (authStore.isAgent && authStore.userInfo?.agent_profile)" class="p-3 b-b b-[--yq-divider] flex-col gap-2">
         <n-select
-          v-if="showAppSelector"
+          v-if="hasAdminApps"
           :value="appStore.currentAppId"
           :options="appOptions"
           :render-label="renderAppOptionLabel"
@@ -400,20 +430,20 @@ async function copyActivePubKey() {
   height: 100%;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   padding-right: 18px;
   flex-shrink: 0;
 }
 
 .yq-header-divider {
-  width: 1px;
+  width: 0.5px;
   height: 16px;
   background-color: var(--yq-border);
   flex-shrink: 0;
 }
 
 .yq-app-select {
-  width: 220px;
+  width: 216px;
 }
 
 .yq-balance-pill {
@@ -428,28 +458,78 @@ async function copyActivePubKey() {
   min-height: 0;
 }
 
+.sf-scope-wrap {
+  padding: 6px 12px 8px;
+  flex-shrink: 0;
+}
+
+.sf-scope-card {
+  padding: 9px 10px 10px;
+  border-radius: 12px;
+  background-color: var(--yq-fill);
+}
+
+.sf-scope-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 2px 6px;
+}
+
+.sf-scope-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--yq-ink-2);
+}
+
+.sf-scope-copy {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--yq-primary);
+  cursor: pointer;
+}
+
+.sf-scope-copy:hover {
+  text-decoration: underline;
+}
+
+.sf-scope-select :deep(.n-base-selection) {
+  background-color: var(--yq-surface) !important;
+  box-shadow: var(--yq-card-shadow);
+  border-radius: 8px !important;
+}
+
 .yq-sidebar-scroll {
   flex: 1;
   min-height: 0;
 }
 
 .yq-sidebar-menu-wrap {
-  padding: 4px 4px 12px;
+  padding: 2px 6px 12px;
 }
 
 .yq-sidebar-menu-wrap :deep(.n-menu-item-group-title) {
   font-size: 11.5px;
-  font-weight: 500;
+  font-weight: 600;
   letter-spacing: 0.02em;
-  height: 30px;
-  padding-left: 14px !important;
-  margin-top: 4px;
+  height: 28px;
+  padding-left: 12px !important;
+  margin-top: 6px;
+  color: var(--yq-ink-3);
+}
+
+.yq-sidebar-menu-wrap :deep(.n-menu-item-content) {
+  margin-bottom: 2px;
 }
 
 .yq-sidebar-foot {
   height: 44px;
   padding: 0 14px;
-  border-top: 1px solid var(--yq-divider);
+  border-top: 0.5px solid var(--yq-divider);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -476,7 +556,7 @@ async function copyActivePubKey() {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background-color: var(--yq-success);
+  background-color: var(--yq-success-dot);
   flex-shrink: 0;
 }
 </style>

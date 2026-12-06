@@ -61,7 +61,7 @@ const initial = computed(() =>
       <n-avatar
         round
         :size="26"
-        style="background-color: var(--yq-primary); color: #fff; font-size: 12px; font-weight: 600; flex-shrink: 0;"
+        style="background: linear-gradient(135deg, #5856D6, var(--yq-primary)); color: #fff; font-size: 12px; font-weight: 600; flex-shrink: 0;"
       >
         {{ initial }}
       </n-avatar>

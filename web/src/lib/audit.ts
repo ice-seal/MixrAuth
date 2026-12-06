@@ -447,7 +447,7 @@ export function resolutionMeta(row: RiskResolutionLike | null | undefined): {
       kind: 'ignored',
       label: '已忽略',
       fullLabel: RESOLUTION_ACTION_FULL_LABELS.ignore,
-      dotColor: '#9AA5B1',
+      dotColor: '#8E8E93',
       textClass: 'muted',
     };
   }
@@ -457,7 +457,7 @@ export function resolutionMeta(row: RiskResolutionLike | null | undefined): {
       kind: 'resolved',
       label: RESOLUTION_ACTION_LABELS[act] || '已处理',
       fullLabel: RESOLUTION_ACTION_FULL_LABELS[act] || '已处理',
-      dotColor: '#18A058',
+      dotColor: '#28CD41',
       textClass: 'text-success',
     };
   }
@@ -465,7 +465,7 @@ export function resolutionMeta(row: RiskResolutionLike | null | undefined): {
     kind: 'open',
     label: '待处理',
     fullLabel: '尚未处置',
-    dotColor: '#D03050',
+    dotColor: '#FF3B30',
     textClass: 'text-danger',
   };
 }

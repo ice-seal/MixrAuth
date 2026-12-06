@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { FormInst, FormRules } from 'naive-ui'
-import { ArrowRight, Check, Lock, Moon, RefreshCw, Shield, Sun, User } from 'lucide-vue-next'
+import { ArrowRight, Lock, Moon, RefreshCw, Shield, Sun, User } from 'lucide-vue-next'
 import { consoleApi, HttpError } from '@/service'
 import { useAppStore, useAuthStore } from '@/store'
 import { notify } from '@/ui/toast'
@@ -110,7 +110,7 @@ async function submit() {
     <header class="auth-top">
       <div class="flex-row">
         <div class="auth-brand-icon">
-          <Shield :size="16" />
+          <Shield :size="15" />
         </div>
         <span class="auth-brand-name">{{ appStore.brandName }}</span>
         <n-tag size="small" :bordered="false" type="primary">
@@ -133,140 +133,121 @@ async function submit() {
     </header>
 
     <main class="auth-center">
-      <n-card class="login-card" :content-style="{ padding: '0' }" bordered>
-        <div class="login-grid">
-          <section class="auth-aside">
-            <div>
-              <div class="auth-emblem">
-                <Shield :size="20" />
-              </div>
-              <h1 class="auth-aside-title">
-                {{ appStore.brandName }}
-              </h1>
-              <p class="auth-aside-sub">
-                企业级软件授权与云验证统一工作台，管理员与各级代理单入口登录、按权限自动分配工作视图
-              </p>
-
-              <ul class="auth-points">
-                <li>
-                  <span class="point-check"><Check :size="12" /></span>
-                  <span>ECDSA P-256 应用独立验签与云函数沙箱</span>
-                </li>
-                <li>
-                  <span class="point-check"><Check :size="12" /></span>
-                  <span>多级代理树、拿货底价保护与实时销量核对</span>
-                </li>
-                <li>
-                  <span class="point-check"><Check :size="12" /></span>
-                  <span>RBAC 权限隔离，菜单、数据范围与操作按钮自动适配</span>
-                </li>
-              </ul>
+      <div class="sf-login-wrap">
+        <div class="sf-login-card">
+          <div class="sf-login-hero">
+            <div class="sf-login-emblem">
+              <Shield :size="24" />
             </div>
+            <h1 class="sf-login-title">登录 {{ appStore.brandName }}</h1>
+            <p class="sf-login-sub">
+              管理员与各级代理统一入口，按权限自动分配工作视图
+            </p>
+          </div>
 
-            <div class="auth-aside-foot mono">
-              Unified Console · RBAC v2
-            </div>
-          </section>
+          <n-alert v-if="errMsg" type="error" :bordered="false" style="margin-bottom: 16px;">
+            {{ errMsg }}
+          </n-alert>
 
-          <section class="login-form-pane">
-            <div style="margin-bottom: 24px;">
-              <h2 class="login-title">登录控制台</h2>
-              <p class="login-sub">请输入管理员或代理商账号凭证，系统将自动识别身份与权限</p>
-            </div>
+          <n-form
+            ref="formRef"
+            :model="form"
+            :rules="rules"
+            label-placement="top"
+            :show-require-mark="false"
+            @submit.prevent="submit"
+          >
+            <n-form-item v-if="showRoleSelector" label="检测到同名账号，请选择登录身份">
+              <n-radio-group v-model:value="form.account_type" size="medium" class="sf-role-group">
+                <n-radio-button value="admin" style="flex: 1; text-align: center;">管理员</n-radio-button>
+                <n-radio-button value="agent" style="flex: 1; text-align: center;">代理商</n-radio-button>
+              </n-radio-group>
+            </n-form-item>
 
-            <n-alert v-if="errMsg" type="error" :bordered="false" style="margin-bottom: 16px;">
-              {{ errMsg }}
-            </n-alert>
-
-            <n-form
-              ref="formRef"
-              :model="form"
-              :rules="rules"
-              label-placement="top"
-              :show-require-mark="false"
-              @submit.prevent="submit"
-            >
-              <n-form-item label="账号" path="username">
-                <n-input
-                  v-model:value="form.username"
-                  size="large"
-                  placeholder="管理员账号或代理用户名"
-                  autofocus
-                >
-                  <template #prefix>
-                    <n-icon :size="15" class="muted"><User /></n-icon>
-                  </template>
-                </n-input>
-              </n-form-item>
-
-              <n-form-item label="密码" path="password">
-                <n-input
-                  v-model:value="form.password"
-                  type="password"
-                  show-password-on="click"
-                  size="large"
-                  placeholder="请输入登录密码"
-                >
-                  <template #prefix>
-                    <n-icon :size="15" class="muted"><Lock /></n-icon>
-                  </template>
-                </n-input>
-              </n-form-item>
-
-              <n-form-item v-if="showRoleSelector" label="登录身份（检测到同名账号）">
-                <n-radio-group v-model:value="form.account_type" size="medium">
-                  <n-radio-button value="admin">管理员</n-radio-button>
-                  <n-radio-button value="agent">代理商</n-radio-button>
-                </n-radio-group>
-              </n-form-item>
-
-              <n-form-item v-if="captcha.required" label="安全验证码">
-                <div class="captcha-row">
-                  <n-input
-                    v-model:value="form.captcha_code"
-                    size="large"
-                    placeholder="输入右侧 4 位字符"
-                    maxlength="6"
-                    class="mono"
-                  />
-                  <img
-                    v-if="captchaDataUrl"
-                    :src="captchaDataUrl"
-                    alt="验证码"
-                    class="captcha-img"
-                    title="点击刷新验证码"
-                    @click="refreshCaptcha(true)"
-                  >
-                  <n-button quaternary circle @click="refreshCaptcha(true)">
-                    <template #icon>
-                      <n-icon :size="15"><RefreshCw /></n-icon>
-                    </template>
-                  </n-button>
-                </div>
-              </n-form-item>
-
-              <n-button type="primary" size="large" block :loading="busy" attr-type="submit" style="margin-top: 6px;">
-                <template #icon>
-                  <n-icon :size="16"><ArrowRight /></n-icon>
+            <n-form-item label="账号" path="username">
+              <n-input
+                v-model:value="form.username"
+                size="large"
+                placeholder="管理员账号或代理用户名"
+                autofocus
+              >
+                <template #prefix>
+                  <n-icon :size="15" class="muted"><User /></n-icon>
                 </template>
-                登录
-              </n-button>
-            </n-form>
-          </section>
-        </div>
-      </n-card>
-    </main>
+              </n-input>
+            </n-form-item>
 
-    <footer class="auth-foot mono">
-      {{ appStore.brandName }} · Powered by MixrNet
-    </footer>
+            <n-form-item label="密码" path="password">
+              <n-input
+                v-model:value="form.password"
+                type="password"
+                show-password-on="click"
+                size="large"
+                placeholder="请输入登录密码"
+              >
+                <template #prefix>
+                  <n-icon :size="15" class="muted"><Lock /></n-icon>
+                </template>
+              </n-input>
+            </n-form-item>
+
+            <n-form-item v-if="captcha.required" label="安全验证码">
+              <div class="captcha-row">
+                <n-input
+                  v-model:value="form.captcha_code"
+                  size="large"
+                  placeholder="输入右侧 4 位字符"
+                  maxlength="6"
+                  class="mono"
+                />
+                <img
+                  v-if="captchaDataUrl"
+                  :src="captchaDataUrl"
+                  alt="验证码"
+                  class="captcha-img"
+                  title="点击刷新验证码"
+                  @click="refreshCaptcha(true)"
+                >
+                <n-button quaternary circle @click="refreshCaptcha(true)">
+                  <template #icon>
+                    <n-icon :size="15"><RefreshCw /></n-icon>
+                  </template>
+                </n-button>
+              </div>
+            </n-form-item>
+
+            <n-button type="primary" size="large" block :loading="busy" attr-type="submit" class="sf-login-submit">
+              <span>继续登录</span>
+              <template #icon>
+                <n-icon :size="16"><ArrowRight /></n-icon>
+              </template>
+            </n-button>
+          </n-form>
+
+          <div class="sf-login-meta">
+            <span class="sf-meta-dot-item">
+              <span class="sf-meta-dot is-green" />
+              <span>ECDSA P-256 独立验签</span>
+            </span>
+            <span class="sf-meta-dot-item">
+              <span class="sf-meta-dot is-blue" />
+              <span>RBAC v2 权限隔离</span>
+            </span>
+          </div>
+        </div>
+
+        <footer class="auth-foot mono">
+          {{ appStore.brandName }} · Unified Console
+        </footer>
+      </div>
+    </main>
   </div>
 </template>
 
 <style scoped>
 .auth-top {
-  height: 60px;
-  padding: 0 28px;
+  height: 54px;
+  padding: 0 24px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -274,10 +255,11 @@ async function submit() {
 }
 
 .auth-brand-icon {
-  width: 28px;
-  height: 28px;
-  border-radius: 6px;
-  background-color: var(--yq-primary);
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: linear-gradient(145deg, var(--yq-primary-hover), var(--yq-primary));
+  box-shadow: 0 2px 6px rgba(0, 122, 255, 0.28);
   color: #fff;
   display: flex;
   align-items: center;
@@ -285,8 +267,9 @@ async function submit() {
 }
 
 .auth-brand-name {
-  font-size: 15px;
+  font-size: 14.5px;
   font-weight: 600;
+  letter-spacing: -0.015em;
   color: var(--yq-ink);
 }
 
@@ -298,106 +281,64 @@ async function submit() {
   padding: 20px;
 }
 
-.login-card {
+.sf-login-wrap {
   width: 100%;
-  max-width: 820px;
-  overflow: hidden;
-  box-shadow: 0 10px 32px rgba(24, 54, 66, 0.08);
-}
-
-.login-grid {
-  display: grid;
-  grid-template-columns: 320px 1fr;
-}
-
-.auth-aside {
-  padding: 36px 28px;
-  background-color: var(--yq-surface-soft);
-  border-right: 1px solid var(--yq-divider);
+  max-width: 424px;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  gap: 24px;
+  gap: 16px;
 }
 
-.auth-emblem {
-  width: 40px;
-  height: 40px;
-  border-radius: 8px;
-  background-color: var(--yq-primary-wash);
-  border: 1px solid var(--yq-primary-border);
-  color: var(--yq-primary);
+.sf-login-card {
+  background-color: var(--yq-surface);
+  border-radius: 20px;
+  padding: 34px 32px 26px;
+  box-shadow: var(--yq-sheet-shadow);
+}
+
+.sf-login-hero {
+  text-align: center;
+  margin-bottom: 26px;
+}
+
+.sf-login-emblem {
+  width: 52px;
+  height: 52px;
+  border-radius: 15px;
+  margin: 0 auto 14px;
+  background: linear-gradient(155deg, var(--yq-primary-hover), var(--yq-primary));
+  box-shadow: 0 8px 22px rgba(0, 122, 255, 0.30);
+  color: #ffffff;
   display: flex;
   align-items: center;
   justify-content: center;
-  margin-bottom: 18px;
 }
 
-.auth-aside-title {
+.sf-login-title {
   margin: 0;
-  font-size: 20px;
-  font-weight: 600;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
   color: var(--yq-ink);
 }
 
-.auth-aside-sub {
-  margin: 8px 0 0;
-  font-size: 13px;
-  line-height: 1.6;
-  color: var(--yq-ink-2);
-}
-
-.auth-points {
-  list-style: none;
-  padding: 0;
-  margin: 24px 0 0;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  font-size: 13px;
-  color: var(--yq-ink-2);
-}
-
-.auth-points li {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  line-height: 1.5;
-}
-
-.point-check {
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background-color: var(--yq-primary-wash);
-  color: var(--yq-primary);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  margin-top: 1px;
-}
-
-.auth-aside-foot {
-  font-size: 11.5px;
-  color: var(--yq-ink-3);
-}
-
-.login-form-pane {
-  padding: 38px 36px;
-}
-
-.login-title {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 600;
-  color: var(--yq-ink);
-}
-
-.login-sub {
+.sf-login-sub {
   margin: 6px 0 0;
   font-size: 13px;
-  color: var(--yq-ink-3);
+  line-height: 1.5;
+  color: var(--yq-ink-2);
+}
+
+.sf-role-group {
+  display: flex;
+  width: 100%;
+}
+
+.sf-login-submit {
+  margin-top: 6px;
+  font-weight: 600;
+  height: 44px;
+  border-radius: 12px;
 }
 
 .captcha-row {
@@ -408,32 +349,55 @@ async function submit() {
 }
 
 .captcha-img {
-  height: 40px;
-  border-radius: 4px;
-  border: 1px solid var(--yq-border);
+  height: 42px;
+  border-radius: 9px;
+  border: 0.5px solid var(--yq-border);
   cursor: pointer;
   flex-shrink: 0;
 }
 
-.auth-foot {
-  height: 44px;
+.sf-login-meta {
+  margin-top: 22px;
+  padding-top: 16px;
+  border-top: 0.5px solid var(--yq-divider);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
+  gap: 8px 18px;
   font-size: 12px;
-  color: var(--yq-ink-3);
-  flex-shrink: 0;
+  color: var(--yq-ink-2);
 }
 
-@media (max-width: 760px) {
-  .login-grid {
-    grid-template-columns: 1fr;
-  }
-  .auth-aside {
-    display: none;
-  }
-  .login-form-pane {
-    padding: 28px 24px;
+.sf-meta-dot-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sf-meta-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.sf-meta-dot.is-green {
+  background-color: var(--yq-success-dot);
+}
+
+.sf-meta-dot.is-blue {
+  background-color: var(--yq-primary);
+}
+
+.auth-foot {
+  text-align: center;
+  font-size: 12px;
+  color: var(--yq-ink-3);
+}
+
+@media (max-width: 480px) {
+  .sf-login-card {
+    padding: 28px 22px 22px;
   }
 }
 </style>

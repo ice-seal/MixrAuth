@@ -1,237 +1,63 @@
 <script setup lang="ts">
+import { Shield } from 'lucide-vue-next'
 </script>
 
 <template>
   <naive-provider>
     <div id="loading-container">
-      <div class="boxes">
-        <div class="box">
-          <div />
-          <div />
-          <div />
-          <div />
+      <div class="sf-boot-card">
+        <div class="sf-boot-mark">
+          <Shield :size="22" color="#ffffff" />
         </div>
-        <div class="box">
-          <div />
-          <div />
-          <div />
-          <div />
-        </div>
-        <div class="box">
-          <div />
-          <div />
-          <div />
-          <div />
-        </div>
-        <div class="box">
-          <div />
-          <div />
-          <div />
-          <div />
-        </div>
+        <div class="sf-boot-spinner" aria-label="正在加载" />
       </div>
     </div>
   </naive-provider>
 </template>
 
 <style scoped>
-  #loading-container {
-    width: 100vw;
-    height: 100vh;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-direction: column;
-    gap: 15vh;
-    position: fixed;
-    background-color: aliceblue;
-    z-index: 1;
+#loading-container {
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: fixed;
+  inset: 0;
+  background-color: var(--yq-canvas, #f2f2f7);
+  z-index: 1;
+}
+
+.sf-boot-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+}
+
+.sf-boot-mark {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(150deg, #0a84ff, #0062cc);
+  box-shadow: 0 10px 26px rgba(0, 122, 255, 0.28);
+}
+
+.sf-boot-spinner {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2.2px solid rgba(142, 142, 147, 0.26);
+  border-top-color: var(--yq-primary, #007aff);
+  animation: sf-spin 0.72s linear infinite;
+}
+
+@keyframes sf-spin {
+  to {
+    transform: rotate(360deg);
   }
-  .boxes {
-    --size: 48px;
-    --duration: 800ms;
-    height: calc(var(--size) * 2);
-    width: calc(var(--size) * 3);
-    position: relative;
-    transform-style: preserve-3d;
-    transform-origin: 50% 50%;
-    margin-top: calc(var(--size) * 1.5 * -1);
-    transform: rotateX(60deg) rotateZ(45deg) rotateY(0deg) translateZ(0px);
-  }
-
-  .boxes .box {
-    width: var(--size);
-    height: var(--size);
-    top: 0;
-    left: 0;
-    position: absolute;
-    transform-style: preserve-3d;
-  }
-
-  .boxes .box:nth-child(1) {
-    transform: translate(100%, 0);
-    -webkit-animation: box1 var(--duration) linear infinite;
-    animation: box1 var(--duration) linear infinite;
-  }
-
-  .boxes .box:nth-child(2) {
-    transform: translate(0, 100%);
-    -webkit-animation: box2 var(--duration) linear infinite;
-    animation: box2 var(--duration) linear infinite;
-  }
-
-  .boxes .box:nth-child(3) {
-    transform: translate(100%, 100%);
-    -webkit-animation: box3 var(--duration) linear infinite;
-    animation: box3 var(--duration) linear infinite;
-  }
-
-  .boxes .box:nth-child(4) {
-    transform: translate(200%, 0);
-    -webkit-animation: box4 var(--duration) linear infinite;
-    animation: box4 var(--duration) linear infinite;
-  }
-
-  .boxes .box > div {
-    --background: #5c8df6;
-    --top: auto;
-    --right: auto;
-    --bottom: auto;
-    --left: auto;
-    --translateZ: calc(var(--size) / 2);
-    --rotateY: 0deg;
-    --rotateX: 0deg;
-    position: absolute;
-    width: 100%;
-    height: 100%;
-    background: var(--background);
-    top: var(--top);
-    right: var(--right);
-    bottom: var(--bottom);
-    left: var(--left);
-    transform: rotateY(var(--rotateY)) rotateX(var(--rotateX)) translateZ(var(--translateZ));
-  }
-
-  .boxes .box > div:nth-child(1) {
-    --top: 0;
-    --left: 0;
-  }
-
-  .boxes .box > div:nth-child(2) {
-    --background: #145af2;
-    --right: 0;
-    --rotateY: 90deg;
-  }
-
-  .boxes .box > div:nth-child(3) {
-    --background: #447cf5;
-    --rotateX: -90deg;
-  }
-
-  .boxes .box > div:nth-child(4) {
-    --background: #dbe3f4;
-    --top: 0;
-    --left: 0;
-    --translateZ: calc(var(--size) * 3 * -1);
-  }
-
-  @-webkit-keyframes box1 {
-    0%,
-    50% {
-      transform: translate(100%, 0);
-    }
-
-    100% {
-      transform: translate(200%, 0);
-    }
-  }
-
-  @keyframes box1 {
-    0%,
-    50% {
-      transform: translate(100%, 0);
-    }
-
-    100% {
-      transform: translate(200%, 0);
-    }
-  }
-
-  @-webkit-keyframes box2 {
-    0% {
-      transform: translate(0, 100%);
-    }
-
-    50% {
-      transform: translate(0, 0);
-    }
-
-    100% {
-      transform: translate(100%, 0);
-    }
-  }
-
-  @keyframes box2 {
-    0% {
-      transform: translate(0, 100%);
-    }
-
-    50% {
-      transform: translate(0, 0);
-    }
-
-    100% {
-      transform: translate(100%, 0);
-    }
-  }
-
-  @-webkit-keyframes box3 {
-    0%,
-    50% {
-      transform: translate(100%, 100%);
-    }
-
-    100% {
-      transform: translate(0, 100%);
-    }
-  }
-
-  @keyframes box3 {
-    0%,
-    50% {
-      transform: translate(100%, 100%);
-    }
-
-    100% {
-      transform: translate(0, 100%);
-    }
-  }
-
-  @-webkit-keyframes box4 {
-    0% {
-      transform: translate(200%, 0);
-    }
-
-    50% {
-      transform: translate(200%, 100%);
-    }
-
-    100% {
-      transform: translate(100%, 100%);
-    }
-  }
-
-  @keyframes box4 {
-    0% {
-      transform: translate(200%, 0);
-    }
-
-    50% {
-      transform: translate(200%, 100%);
-    }
-
-    100% {
-      transform: translate(100%, 100%);
-    }
-  }
+}
 </style>

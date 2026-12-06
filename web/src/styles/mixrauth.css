@@ -1,49 +1,75 @@
 /* ============================================================================
-   MixrAuth × Naive UI × 宋韵影青 (Yingqing Celadon) — 纯语义布局样式（零 Tailwind）
+   MixrAuth × Apple SwiftUI (macOS / iPadOS HIG) — 语义视觉与布局设计系统
    ============================================================================ */
 
 :root {
   color-scheme: light;
-  --yq-canvas: #f5f7f8;
+  --yq-canvas: #f2f2f7;
   --yq-surface: #ffffff;
-  --yq-surface-soft: #f7fafb;
-  --yq-surface-subtle: #fafcfd;
-  --yq-border: #e5ecef;
-  --yq-divider: #ecf1f3;
-  --yq-ink: #1f2933;
-  --yq-ink-2: #4b5563;
-  --yq-ink-3: #8795a1;
-  --yq-primary: #2b7a8c;
-  --yq-primary-hover: #3a8e9f;
-  --yq-primary-wash: rgba(43, 122, 140, 0.09);
-  --yq-primary-border: rgba(43, 122, 140, 0.22);
-  --yq-success: #18a058;
-  --yq-warning: #d97706;
-  --yq-danger: #d03050;
-  --yq-code-bg: #f6f9fa;
-  --yq-font-sans: "PingFang SC", "HarmonyOS Sans SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --yq-font-mono: "JetBrains Mono Variable", "JetBrains Mono", "Cascadia Code", Consolas, ui-monospace, SFMono-Regular, monospace;
+  --yq-surface-soft: #f7f7fa;
+  --yq-surface-subtle: #fafafc;
+  --yq-sidebar-glass: rgba(246, 246, 249, 0.84);
+  --yq-topbar-glass: rgba(255, 255, 255, 0.80);
+  --yq-material-glass: rgba(255, 255, 255, 0.88);
+  --yq-fill: rgba(120, 120, 128, 0.09);
+  --yq-fill-hover: rgba(120, 120, 128, 0.15);
+  --yq-border: rgba(60, 60, 67, 0.13);
+  --yq-divider: rgba(60, 60, 67, 0.09);
+  --yq-ink: #1d1d1f;
+  --yq-ink-2: #6e6e73;
+  --yq-ink-3: #8e8e93;
+  --yq-primary: #007aff;
+  --yq-primary-hover: #1a88ff;
+  --yq-primary-wash: rgba(0, 122, 255, 0.11);
+  --yq-primary-border: rgba(0, 122, 255, 0.24);
+  --yq-success: #1b8a2d;
+  --yq-success-dot: #28cd41;
+  --yq-success-wash: rgba(52, 199, 89, 0.13);
+  --yq-warning: #c46f00;
+  --yq-warning-dot: #ff9500;
+  --yq-warning-wash: rgba(255, 149, 0, 0.13);
+  --yq-danger: #d70015;
+  --yq-danger-dot: #ff3b30;
+  --yq-danger-wash: rgba(255, 59, 48, 0.12);
+  --yq-code-bg: rgba(120, 120, 128, 0.08);
+  --yq-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.03), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  --yq-sheet-shadow: 0 24px 60px rgba(0, 0, 0, 0.16), 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+  --yq-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", sans-serif;
+  --yq-font-mono: "SF Mono", "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 .dark {
   color-scheme: dark;
-  --yq-canvas: #101014;
-  --yq-surface: #18181c;
-  --yq-surface-soft: #1e1e24;
-  --yq-surface-subtle: #141418;
-  --yq-border: rgba(255, 255, 255, 0.09);
-  --yq-divider: rgba(255, 255, 255, 0.07);
-  --yq-ink: rgba(255, 255, 255, 0.9);
-  --yq-ink-2: rgba(255, 255, 255, 0.65);
-  --yq-ink-3: rgba(255, 255, 255, 0.42);
-  --yq-primary: #5bb8c9;
-  --yq-primary-hover: #70c7d6;
-  --yq-primary-wash: rgba(91, 184, 201, 0.14);
-  --yq-primary-border: rgba(91, 184, 201, 0.28);
-  --yq-success: #63e2b7;
-  --yq-warning: #f2c97d;
-  --yq-danger: #e88080;
-  --yq-code-bg: #121216;
+  --yq-canvas: #121214;
+  --yq-surface: #1c1c1e;
+  --yq-surface-soft: #242426;
+  --yq-surface-subtle: #18181b;
+  --yq-sidebar-glass: rgba(28, 28, 30, 0.84);
+  --yq-topbar-glass: rgba(28, 28, 30, 0.78);
+  --yq-material-glass: rgba(36, 36, 38, 0.90);
+  --yq-fill: rgba(120, 120, 128, 0.22);
+  --yq-fill-hover: rgba(120, 120, 128, 0.32);
+  --yq-border: rgba(255, 255, 255, 0.10);
+  --yq-divider: rgba(255, 255, 255, 0.08);
+  --yq-ink: #f5f5f7;
+  --yq-ink-2: #a1a1a6;
+  --yq-ink-3: #8e8e93;
+  --yq-primary: #0a84ff;
+  --yq-primary-hover: #409cff;
+  --yq-primary-wash: rgba(10, 132, 255, 0.20);
+  --yq-primary-border: rgba(10, 132, 255, 0.34);
+  --yq-success: #32d74b;
+  --yq-success-dot: #30d158;
+  --yq-success-wash: rgba(48, 209, 88, 0.18);
+  --yq-warning: #ffb340;
+  --yq-warning-dot: #ff9f0a;
+  --yq-warning-wash: rgba(255, 159, 10, 0.18);
+  --yq-danger: #ff6961;
+  --yq-danger-dot: #ff453a;
+  --yq-danger-wash: rgba(255, 69, 58, 0.18);
+  --yq-code-bg: rgba(120, 120, 128, 0.16);
+  --yq-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(255, 255, 255, 0.09);
+  --yq-sheet-shadow: 0 28px 70px rgba(0, 0, 0, 0.55), 0 0 0 0.5px rgba(255, 255, 255, 0.12);
 }
 
 *,
@@ -60,6 +86,8 @@ body,
   padding: 0;
   overflow: hidden;
   font-family: var(--yq-font-sans);
+  background-color: var(--yq-canvas);
+  color: var(--yq-ink);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -81,53 +109,162 @@ pre,
   font-variant-numeric: tabular-nums;
 }
 
+/* ==================== SwiftUI 全局组件表面打磨 ==================== */
+
+.n-card {
+  box-shadow: var(--yq-card-shadow);
+  transition: box-shadow 180ms ease, background-color 180ms ease, border-color 180ms ease;
+}
+
+.n-card.n-card--bordered {
+  border-color: transparent !important;
+}
+
+/* 弹窗 Sheet 与右侧 Inspector 抽屉毛玻璃质感 */
+.n-modal.n-card {
+  box-shadow: var(--yq-sheet-shadow) !important;
+  border-radius: 16px !important;
+}
+
+.n-drawer {
+  backdrop-filter: blur(32px) saturate(190%);
+  -webkit-backdrop-filter: blur(32px) saturate(190%);
+  box-shadow: -12px 0 36px rgba(0, 0, 0, 0.12);
+}
+
+.dark .n-drawer {
+  box-shadow: -16px 0 44px rgba(0, 0, 0, 0.48);
+}
+
+.n-popover,
+.n-dropdown-menu,
+.n-base-select-menu {
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+}
+
+/* SwiftUI 按压微反馈 */
+.n-button {
+  transition: transform 120ms cubic-bezier(0.25, 0.1, 0.25, 1), background-color 160ms ease, border-color 160ms ease, color 160ms ease, filter 160ms ease;
+}
+
+.n-button:not(.n-button--disabled):active {
+  transform: scale(0.978);
+}
+
+/* SwiftUI Segmented Control（全局美化 NRadioGroup Button 模式与 NTabs Segment 模式） */
+.n-radio-group.n-radio-group--button-group {
+  background-color: var(--yq-fill);
+  padding: 2.5px;
+  border-radius: 9px;
+  gap: 2px;
+  height: auto !important;
+}
+
+.n-radio-group.n-radio-group--button-group .n-radio-button {
+  border: none !important;
+  border-radius: 7px !important;
+  background-color: transparent !important;
+  color: var(--yq-ink-2);
+  font-weight: 500;
+  height: 26px;
+  line-height: 26px;
+  padding: 0 11px;
+  transition: background-color 160ms ease, color 160ms ease, box-shadow 160ms ease;
+}
+
+.n-radio-group.n-radio-group--button-group .n-radio-button .n-radio-button__state-border {
+  display: none !important;
+}
+
+.n-radio-group.n-radio-group--button-group .n-radio-group__splitor {
+  display: none !important;
+}
+
+.n-radio-group.n-radio-group--button-group .n-radio-button.n-radio-button--checked {
+  background-color: var(--yq-surface) !important;
+  color: var(--yq-ink) !important;
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.10), 0 0.5px 1px rgba(0, 0, 0, 0.06) !important;
+}
+
+.dark .n-radio-group.n-radio-group--button-group .n-radio-button.n-radio-button--checked {
+  background-color: #3a3a3c !important;
+  color: #f5f5f7 !important;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.36) !important;
+}
+
+.n-tabs .n-tabs-rail {
+  padding: 3px;
+  border-radius: 10px;
+}
+
+.n-tabs .n-tabs-rail .n-tabs-tab-wrapper .n-tabs-tab.n-tabs-tab--active {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.10), 0 0.5px 1px rgba(0, 0, 0, 0.06);
+}
+
+.dark .n-tabs .n-tabs-rail .n-tabs-tab-wrapper .n-tabs-tab.n-tabs-tab--active {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.38);
+}
+
+/* 侧栏与顶栏毛玻璃 Vibrancy 材质 */
+.pro-layout .n-layout-sider,
+.pro-layout__sider {
+  backdrop-filter: blur(28px) saturate(180%);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+}
+
+.pro-layout .n-layout-header,
+.pro-layout__header {
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+}
+
 /* ==================== 一屏应用框架（App-Frame）布局容器 ==================== */
 
-/* 1. 严格一屏不滚（列表/表格主控页：顶部筛选固定 + 主表卡片 flex:1 内部滚动） */
 .page-frame {
   height: 100%;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
   overflow: hidden;
 }
 
-/* 2. 弹性视口框架（仪表盘/双栏/卡片网格：常规桌面屏铺满一屏内部滚，矮屏安全兜底不压扁） */
 .page-flex {
   height: 100%;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
 
-/* 页面标题行（紧凑对齐） */
+/* SwiftUI Large Navigation Title 页头 */
 .page-head {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: space-between;
-  gap: 12px;
+  gap: 14px;
   flex-shrink: 0;
 }
 
 .page-head-title {
   margin: 0;
-  font-size: 18px;
-  font-weight: 600;
-  line-height: 1.3;
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.2;
   color: var(--yq-ink);
-  letter-spacing: -0.01em;
+  letter-spacing: -0.025em;
 }
 
 .page-head-sub {
-  margin: 3px 0 0;
-  font-size: 12.5px;
-  line-height: 1.4;
-  color: var(--yq-ink-3);
+  margin: 4px 0 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--yq-ink-2);
 }
 
-/* 统一 34px 工具栏单行基线 */
+/* 工具栏基线 */
 .toolbar-row {
   display: flex;
   flex-wrap: wrap;
@@ -143,16 +280,16 @@ pre,
   gap: 8px;
 }
 
-/* 表格卡片内置一体化顶栏（默认紧凑左对齐流式排列，避免宽屏撕裂大空白；带 Tab 时左右分离） */
+/* 表格卡片内置一体化顶栏 */
 .table-toolbar {
   display: flex;
   align-items: center;
   justify-content: flex-start;
   flex-wrap: wrap;
   gap: 8px;
-  min-height: 46px;
-  padding: 9px 16px;
-  border-bottom: 1px solid var(--yq-divider);
+  min-height: 50px;
+  padding: 10px 16px;
+  border-bottom: 0.5px solid var(--yq-divider);
   background-color: var(--yq-surface);
   flex-shrink: 0;
 }
@@ -180,7 +317,7 @@ pre,
 }
 
 .toolbar-sep {
-  width: 1px;
+  width: 0.5px;
   height: 16px;
   background-color: var(--yq-border);
   margin: 0 2px;
@@ -188,15 +325,16 @@ pre,
 }
 
 .table-toolbar.has-tabs .table-toolbar-right {
-  padding: 6px 0;
+  padding: 8px 0;
 }
 
-/* 全站 NTag 视觉精修：修正 Windows 微软雅黑 CJK 光学偏下、加细腻内描边、防窄列切半 */
+/* 全站 Apple Capsule 风格 NTag */
 .n-tag {
   max-width: 100%;
   vertical-align: middle;
   font-weight: 500;
-  letter-spacing: 0.01em;
+  letter-spacing: 0.005em;
+  border-radius: 999px !important;
 }
 
 .n-tag .n-tag__content {
@@ -209,42 +347,9 @@ pre,
   transform: translateY(-0.5px);
 }
 
-.n-tag.n-tag--info-type,
-.n-tag.n-tag--primary-type {
-  box-shadow: inset 0 0 0 1px rgba(43, 122, 140, 0.16);
-}
-
-.n-tag.n-tag--success-type {
-  box-shadow: inset 0 0 0 1px rgba(24, 160, 88, 0.18);
-}
-
-.n-tag.n-tag--warning-type {
-  box-shadow: inset 0 0 0 1px rgba(217, 119, 6, 0.2);
-}
-
-.n-tag.n-tag--error-type {
-  box-shadow: inset 0 0 0 1px rgba(208, 48, 80, 0.18);
-}
-
 .n-tag.n-tag--default-type {
-  box-shadow: inset 0 0 0 1px var(--yq-border);
-}
-
-.dark .n-tag.n-tag--info-type,
-.dark .n-tag.n-tag--primary-type {
-  box-shadow: inset 0 0 0 1px rgba(91, 184, 201, 0.24);
-}
-
-.dark .n-tag.n-tag--success-type {
-  box-shadow: inset 0 0 0 1px rgba(99, 226, 183, 0.22);
-}
-
-.dark .n-tag.n-tag--warning-type {
-  box-shadow: inset 0 0 0 1px rgba(242, 201, 125, 0.24);
-}
-
-.dark .n-tag.n-tag--error-type {
-  box-shadow: inset 0 0 0 1px rgba(232, 128, 128, 0.24);
+  background-color: var(--yq-fill);
+  color: var(--yq-ink-2);
 }
 
 .table-toolbar-tabs {
@@ -290,9 +395,13 @@ pre,
   .qty-preset-row {
     flex-wrap: wrap;
   }
+  .page-head {
+    flex-direction: column;
+    align-items: flex-start;
+  }
 }
 
-/* 表格卡片撑满剩余高度 + 内部 flex-height 滚动 */
+/* 表格卡片撑满剩余高度 */
 .table-card-fill {
   flex: 1;
   min-height: 0;
@@ -319,6 +428,8 @@ pre,
 
 .n-data-table .n-data-table-th {
   white-space: nowrap;
+  font-size: 12px;
+  letter-spacing: 0.01em;
 }
 
 .table-card-footer {
@@ -328,12 +439,12 @@ pre,
   gap: 12px;
   min-height: 48px;
   padding: 8px 16px;
-  border-top: 1px solid var(--yq-divider);
+  border-top: 0.5px solid var(--yq-divider);
   background-color: var(--yq-surface-subtle);
   flex-shrink: 0;
 }
 
-/* 全站统一 4 列主栅格与 50% 中轴双栏（保证上下所有卡片竖缝 0px 精准对齐） */
+/* 栅格系统 */
 .grid-4-col {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -344,7 +455,7 @@ pre,
 .grid-2-col {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
+  gap: 16px;
 }
 
 @media (max-width: 1024px) {
@@ -362,10 +473,10 @@ pre,
   }
 }
 
-/* ==================== 规范化卡片（102px KPI / 三段式等高卡） ==================== */
+/* ==================== Apple Metric KPI 卡片与三段式等高卡 ==================== */
 
 .kpi-card {
-  height: 102px;
+  height: 110px;
   display: flex;
   flex-direction: column;
 }
@@ -375,7 +486,7 @@ pre,
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: 12px 16px !important;
+  padding: 14px 16px !important;
 }
 
 .kpi-top {
@@ -384,53 +495,56 @@ pre,
   justify-content: space-between;
   gap: 8px;
   font-size: 13px;
+  font-weight: 500;
   color: var(--yq-ink-2);
 }
 
 .kpi-icon-badge {
-  width: 26px;
-  height: 26px;
-  border-radius: 6px;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background-color: var(--yq-surface-soft);
-  border: 1px solid var(--yq-divider);
-  color: var(--yq-ink-3);
+  background-color: var(--yq-fill);
+  color: var(--yq-ink-2);
   flex-shrink: 0;
 }
 
 .kpi-icon-badge.is-primary {
   background-color: var(--yq-primary-wash);
-  border-color: var(--yq-primary-border);
   color: var(--yq-primary);
 }
 
+.kpi-icon-badge.is-success {
+  background-color: var(--yq-success-wash);
+  color: var(--yq-success);
+}
+
 .kpi-icon-badge.is-danger {
-  background-color: rgba(208, 48, 80, 0.09);
-  border-color: rgba(208, 48, 80, 0.22);
+  background-color: var(--yq-danger-wash);
   color: var(--yq-danger);
 }
 
 .kpi-value {
-  font-family: var(--yq-font-mono);
+  font-family: var(--yq-font-sans);
   font-variant-numeric: tabular-nums;
-  font-size: 25px;
-  font-weight: 600;
-  line-height: 1.1;
-  letter-spacing: -0.02em;
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.08;
+  letter-spacing: -0.025em;
   color: var(--yq-ink);
 }
 
 .kpi-sub {
   font-size: 12px;
-  color: var(--yq-ink-3);
+  color: var(--yq-ink-2);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-/* 三段式等高卡片（Header 46px / Body flex:1 / Footer 46px 严格对齐） */
+/* 三段式等高卡片 */
 .eq-card {
   height: 100%;
   min-width: 0;
@@ -441,9 +555,9 @@ pre,
 }
 
 .eq-card > .n-card-header {
-  min-height: 46px;
-  padding: 9px 18px !important;
-  border-bottom: 1px solid var(--yq-divider);
+  min-height: 48px;
+  padding: 11px 18px !important;
+  border-bottom: 0.5px solid var(--yq-divider);
   flex-shrink: 0;
 }
 
@@ -453,7 +567,7 @@ pre,
   min-width: 0;
   display: flex;
   flex-direction: column;
-  padding: 14px 18px !important;
+  padding: 16px 18px !important;
   overflow: hidden;
 }
 
@@ -464,10 +578,10 @@ pre,
 .eq-card > .n-card__footer,
 .eq-card > .n-card__action {
   min-height: 48px;
-  padding: 7px 18px !important;
+  padding: 8px 18px !important;
   display: flex;
   align-items: center;
-  border-top: 1px solid var(--yq-divider);
+  border-top: 0.5px solid var(--yq-divider);
   background-color: var(--yq-surface-subtle);
   flex-shrink: 0;
 }
@@ -477,13 +591,68 @@ pre,
   width: 100%;
 }
 
-/* 卡片内部可滚内容区 */
 .card-scroll-body {
   flex: 1;
   min-height: 0;
   overflow: hidden;
   display: flex;
   flex-direction: column;
+}
+
+/* ==================== SwiftUI Inset Grouped List (macOS System Settings) ==================== */
+
+.sf-section-label {
+  padding: 0 12px 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--yq-ink-2);
+  letter-spacing: 0.01em;
+}
+
+.sf-grouped-list {
+  background-color: var(--yq-surface);
+  border-radius: 14px;
+  box-shadow: var(--yq-card-shadow);
+  overflow: hidden;
+}
+
+.sf-grouped-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 13px 18px;
+  min-height: 52px;
+}
+
+.sf-grouped-row + .sf-grouped-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 18px;
+  right: 0;
+  height: 0.5px;
+  background-color: var(--yq-divider);
+}
+
+.sf-row-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.sf-row-title {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--yq-ink);
+  line-height: 1.35;
+}
+
+.sf-row-desc {
+  font-size: 12px;
+  color: var(--yq-ink-2);
+  margin-top: 2px;
+  line-height: 1.45;
 }
 
 /* 2x2 规范实体属性格子（用于应用卡 / 卡种规则卡） */
@@ -495,34 +664,32 @@ pre,
 
 .spec-cell {
   padding: 10px 12px;
-  border-radius: 6px;
-  background-color: var(--yq-surface-soft);
-  border: 1px solid var(--yq-divider);
+  border-radius: 10px;
+  background-color: var(--yq-fill);
   min-width: 0;
 }
 
 .spec-cell-label {
   font-size: 12px;
-  color: var(--yq-ink-3);
-  margin-bottom: 4px;
+  color: var(--yq-ink-2);
+  margin-bottom: 3px;
 }
 
 .spec-cell-val {
   font-size: 13.5px;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--yq-ink);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-/* 克制浅底代码面板（无 macOS 红绿灯，细滑柔和滚动条） */
+/* 克制浅底代码面板 */
 .code-box {
   position: relative;
-  padding: 11px 13px;
-  border-radius: 6px;
+  padding: 12px 14px;
+  border-radius: 10px;
   background-color: var(--yq-code-bg);
-  border: 1px solid var(--yq-border);
   font-family: var(--yq-font-mono);
   font-size: 12px;
   line-height: 1.6;
@@ -530,7 +697,7 @@ pre,
   overflow-x: auto;
   white-space: pre;
   scrollbar-width: thin;
-  scrollbar-color: rgba(43, 122, 140, 0.24) transparent;
+  scrollbar-color: rgba(142, 142, 147, 0.35) transparent;
 }
 
 .code-box::-webkit-scrollbar {
@@ -543,12 +710,12 @@ pre,
 }
 
 .code-box::-webkit-scrollbar-thumb {
-  background-color: rgba(43, 122, 140, 0.22);
+  background-color: rgba(142, 142, 147, 0.32);
   border-radius: 999px;
 }
 
 .code-box::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(43, 122, 140, 0.4);
+  background-color: rgba(142, 142, 147, 0.52);
 }
 
 .code-box::-webkit-scrollbar-button {
@@ -557,29 +724,16 @@ pre,
   height: 0;
 }
 
-.dark .code-box {
-  scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
-}
-
-.dark .code-box::-webkit-scrollbar-thumb {
-  background-color: rgba(255, 255, 255, 0.18);
-}
-
-.dark .code-box::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(255, 255, 255, 0.34);
-}
-
 .code-box-wrap {
   white-space: pre-wrap;
   word-break: break-all;
 }
 
-/* 柔和淡影青汇总条（成本核算 / 提示条） */
+/* 柔和 Apple Fill 汇总条 */
 .soft-panel {
-  padding: 14px 16px;
-  border-radius: 6px;
-  background-color: var(--yq-surface-soft);
-  border: 1px solid var(--yq-border);
+  padding: 13px 15px;
+  border-radius: 11px;
+  background-color: var(--yq-fill);
 }
 
 /* 批量操作内联提示条 */
@@ -595,7 +749,7 @@ pre,
 /* 路由淡入过渡 */
 .page-fade-enter-active,
 .page-fade-leave-active {
-  transition: opacity 140ms ease;
+  transition: opacity 150ms cubic-bezier(0.25, 0.1, 0.25, 1);
 }
 
 .page-fade-enter-from,
@@ -603,7 +757,7 @@ pre,
   opacity: 0;
 }
 
-/* 认证页微网格宋韵影青背景 */
+/* 认证页 Apple Mesh 柔和氛围背景 */
 .auth-viewport {
   position: relative;
   height: 100dvh;
@@ -613,20 +767,15 @@ pre,
   flex-direction: column;
   background-color: var(--yq-canvas);
   background-image:
-    radial-gradient(circle at 18% 20%, rgba(43, 122, 140, 0.06), transparent 44%),
-    radial-gradient(circle at 84% 82%, rgba(95, 158, 160, 0.06), transparent 46%),
-    linear-gradient(to right, rgba(43, 122, 140, 0.03) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(43, 122, 140, 0.03) 1px, transparent 1px);
-  background-size: 100% 100%, 100% 100%, 32px 32px, 32px 32px;
+    radial-gradient(circle at 18% 18%, rgba(0, 122, 255, 0.10), transparent 44%),
+    radial-gradient(circle at 82% 80%, rgba(88, 86, 214, 0.08), transparent 46%);
 }
 
 .dark .auth-viewport {
+  background-color: #0e0e10;
   background-image:
-    radial-gradient(circle at 18% 20%, rgba(91, 184, 201, 0.07), transparent 44%),
-    radial-gradient(circle at 84% 82%, rgba(91, 184, 201, 0.05), transparent 46%),
-    linear-gradient(to right, rgba(255, 255, 255, 0.025) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
-  background-size: 100% 100%, 100% 100%, 32px 32px, 32px 32px;
+    radial-gradient(circle at 20% 18%, rgba(10, 132, 255, 0.18), transparent 46%),
+    radial-gradient(circle at 82% 82%, rgba(94, 92, 230, 0.15), transparent 48%);
 }
 
 /* 通用辅助类 */
@@ -679,8 +828,26 @@ pre,
   white-space: nowrap;
 }
 
-/* 表格省略提示（NTooltip）高对比度保护：避免克隆 .text-secondary / .muted 导致文字发灰看不清 */
 .n-tooltip .text-secondary,
 .n-tooltip .muted {
   color: inherit !important;
+}
+
+/* 细滑全局滚动条 */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(142, 142, 147, 0.30);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(142, 142, 147, 0.50);
 }

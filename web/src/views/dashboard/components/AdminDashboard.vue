@@ -127,13 +127,13 @@ const integrityMeta = computed(() => {
 const trendOption = computed<EChartsCoreOption>(() => {
   const trend = data.value?.trend ?? [];
   const isDark = store.dark;
-  const primary = isDark ? '#5BB8C9' : '#2B7A8C';
-  const secondary = isDark ? '#63E2B7' : '#6A9EA9';
-  const axisColor = isDark ? 'rgba(255,255,255,0.38)' : '#8795A1';
-  const splitColor = isDark ? 'rgba(255,255,255,0.06)' : '#EDF2F4';
-  const tipBg = isDark ? '#1E1E24' : '#FFFFFF';
-  const tipBorder = isDark ? 'rgba(255,255,255,0.12)' : '#E5ECEF';
-  const tipText = isDark ? 'rgba(255,255,255,0.9)' : '#1F2933';
+  const primary = isDark ? '#0A84FF' : '#007AFF';
+  const secondary = isDark ? '#30D158' : '#28CD41';
+  const axisColor = isDark ? '#A1A1A6' : '#8E8E93';
+  const splitColor = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(60,60,67,0.10)';
+  const tipBg = isDark ? 'rgba(44,44,46,0.96)' : 'rgba(255,255,255,0.96)';
+  const tipBorder = isDark ? 'rgba(255,255,255,0.12)' : 'rgba(60,60,67,0.10)';
+  const tipText = isDark ? '#F5F5F7' : '#1D1D1F';
 
   return {
     tooltip: {
@@ -141,6 +141,7 @@ const trendOption = computed<EChartsCoreOption>(() => {
       backgroundColor: tipBg,
       borderColor: tipBorder,
       borderWidth: 1,
+      extraCssText: 'border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,0.14);',
       textStyle: { color: tipText, fontSize: 12 },
     },
     legend: {
@@ -157,14 +158,14 @@ const trendOption = computed<EChartsCoreOption>(() => {
       data: trend.map((t) => t.date),
       axisLine: { lineStyle: { color: splitColor } },
       axisTick: { show: false },
-      axisLabel: { color: axisColor, fontSize: 11, fontFamily: 'JetBrains Mono Variable, monospace' },
+      axisLabel: { color: axisColor, fontSize: 11.5, fontFamily: 'SF Mono, JetBrains Mono Variable, monospace' },
     },
     yAxis: {
       type: 'value',
       min: 0,
       minInterval: 1,
       splitLine: { lineStyle: { color: splitColor, type: 'dashed' } },
-      axisLabel: { color: axisColor, fontSize: 11, fontFamily: 'JetBrains Mono Variable, monospace' },
+      axisLabel: { color: axisColor, fontSize: 11.5, fontFamily: 'SF Mono, JetBrains Mono Variable, monospace' },
     },
     series: [
       {
@@ -176,7 +177,7 @@ const trendOption = computed<EChartsCoreOption>(() => {
         symbolSize: 6,
         showSymbol: false,
         data: trend.map((t) => t.logins),
-        lineStyle: { width: 2, color: primary },
+        lineStyle: { width: 2.25, color: primary },
         itemStyle: { color: primary },
         areaStyle: {
           color: {
@@ -186,8 +187,8 @@ const trendOption = computed<EChartsCoreOption>(() => {
             x2: 0,
             y2: 1,
             colorStops: [
-              { offset: 0, color: isDark ? 'rgba(91,184,201,0.22)' : 'rgba(43,122,140,0.14)' },
-              { offset: 1, color: isDark ? 'rgba(91,184,201,0.0)' : 'rgba(43,122,140,0.0)' },
+              { offset: 0, color: isDark ? 'rgba(10,132,255,0.26)' : 'rgba(0,122,255,0.16)' },
+              { offset: 1, color: isDark ? 'rgba(10,132,255,0.0)' : 'rgba(0,122,255,0.0)' },
             ],
           },
         },
@@ -201,7 +202,7 @@ const trendOption = computed<EChartsCoreOption>(() => {
         symbolSize: 5,
         showSymbol: false,
         data: trend.map((t) => t.activations),
-        lineStyle: { width: 1.75, type: 'dashed', color: secondary },
+        lineStyle: { width: 1.85, type: 'dashed', color: secondary },
         itemStyle: { color: secondary },
       },
     ],
@@ -214,10 +215,10 @@ const statusLegend = computed(() => {
   const total = Math.max(1, t.cards);
   const isDark = store.dark;
   return [
-    { label: '使用中', value: t.active, pct: Math.round((t.active / total) * 100), color: isDark ? '#5BB8C9' : '#2B7A8C' },
-    { label: '未使用', value: t.unused, pct: Math.round((t.unused / total) * 100), color: isDark ? '#3F4B53' : '#CBD7DC' },
-    { label: '已冻结', value: t.frozen, pct: Math.round((t.frozen / total) * 100), color: isDark ? '#F2C97D' : '#D97706' },
-    { label: '封禁 / 到期', value: t.banned + t.expired, pct: Math.round(((t.banned + t.expired) / total) * 100), color: isDark ? '#E88080' : '#D03050' },
+    { label: '使用中', value: t.active, pct: Math.round((t.active / total) * 100), color: isDark ? '#0A84FF' : '#007AFF' },
+    { label: '未使用', value: t.unused, pct: Math.round((t.unused / total) * 100), color: isDark ? '#30D158' : '#28CD41' },
+    { label: '已冻结', value: t.frozen, pct: Math.round((t.frozen / total) * 100), color: isDark ? '#FF9F0A' : '#FF9500' },
+    { label: '封禁 / 到期', value: t.banned + t.expired, pct: Math.round(((t.banned + t.expired) / total) * 100), color: isDark ? '#FF453A' : '#FF3B30' },
   ];
 });
 
@@ -227,24 +228,27 @@ const donutOption = computed<EChartsCoreOption>(() => {
   const hasData = (t?.cards ?? 0) > 0;
   const seriesData = hasData
     ? statusLegend.value.filter((i) => i.value > 0).map((i) => ({ name: i.label, value: i.value, itemStyle: { color: i.color } }))
-    : [{ name: '暂无卡密', value: 1, itemStyle: { color: isDark ? '#2B2F36' : '#E5ECEF' } }];
+    : [{ name: '暂无卡密', value: 1, itemStyle: { color: isDark ? '#2C2C2E' : '#E5E5EA' } }];
 
   return {
     tooltip: {
       show: hasData,
       trigger: 'item',
       confine: true,
-      backgroundColor: isDark ? '#1E1E24' : '#FFFFFF',
-      borderColor: isDark ? 'rgba(255,255,255,0.12)' : '#E5ECEF',
+      backgroundColor: isDark ? 'rgba(44,44,46,0.96)' : 'rgba(255,255,255,0.96)',
+      borderColor: isDark ? 'rgba(255,255,255,0.12)' : 'rgba(60,60,67,0.10)',
       borderWidth: 1,
-      textStyle: { color: isDark ? 'rgba(255,255,255,0.9)' : '#1F2933', fontSize: 12 },
+      extraCssText: 'border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,0.14);',
+      textStyle: { color: isDark ? '#F5F5F7' : '#1D1D1F', fontSize: 12 },
       formatter: '{b}：{c} 张 ({d}%)',
     },
     series: [
       {
         type: 'pie',
-        radius: ['67%', '86%'],
+        radius: ['68%', '86%'],
         center: ['50%', '50%'],
+        padAngle: 2,
+        itemStyle: { borderRadius: 6 },
         avoidLabelOverlap: false,
         label: { show: false },
         labelLine: { show: false },
@@ -319,13 +323,13 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
   {
     title: '使用中',
     key: 'active',
-    width: 72,
+    width: 62,
     render: (row) => h('span', { class: 'mono text-secondary', style: 'font-size:12.5px;' }, String(row.active)),
   },
   {
     title: '剩余可用',
     key: 'unused',
-    width: 82,
+    width: 72,
     render: (row) => {
       const cls = row.total > 0 && row.unused === 0 ? 'text-warning' : row.unused > 0 ? 'text-primary' : 'muted';
       return h('span', { class: `mono ${cls}`, style: 'font-size:12.5px;font-weight:600;' }, String(row.unused));
@@ -334,7 +338,7 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
   {
     title: '消耗进度',
     key: 'progress',
-    width: 132,
+    width: 116,
     render: (row) => {
       if (row.total === 0) {
         return h('span', { class: 'muted', style: 'font-size:12px;' }, '暂无制卡');
@@ -351,14 +355,14 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
             },
           }),
         ]),
-        h('span', { class: 'mono muted', style: 'font-size:11.5px;width:32px;text-align:right;flex-shrink:0;' }, `${pct}%`),
+        h('span', { class: 'mono muted', style: 'font-size:11.5px;width:30px;text-align:right;flex-shrink:0;' }, `${pct}%`),
       ]);
     },
   },
   {
     title: '总计',
     key: 'total',
-    width: 64,
+    width: 54,
     align: 'right',
     render: (row) => h('span', { class: 'mono', style: 'font-size:12.5px;font-weight:500;' }, String(row.total)),
   },
@@ -370,7 +374,7 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
     <!-- 顶部页头 -->
     <div class="page-head">
       <div>
-        <h1 class="page-head-title">概览</h1>
+        <h1 class="page-head-title">运行概览</h1>
         <p class="page-head-sub">
           实时掌握在线设备、卡密库存消耗与近期安全动态
           <template v-if="store.activeApp?.latest_version">
@@ -441,7 +445,7 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
         <n-card bordered class="kpi-card">
           <div class="kpi-top">
             <span>今日新增激活</span>
-            <span class="kpi-icon-badge">
+            <span class="kpi-icon-badge is-success">
               <n-icon :size="14"><Activity /></n-icon>
             </span>
           </div>
@@ -467,13 +471,13 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
         <n-card bordered class="kpi-card">
           <div class="kpi-top">
             <span>今日风控拦截</span>
-            <span class="kpi-icon-badge" :class="data.totals.risk_today > 0 ? 'is-danger' : ''">
+            <span class="kpi-icon-badge" :class="data.totals.risk_today > 0 ? 'is-danger' : 'is-success'">
               <n-icon :size="14"><ShieldCheck /></n-icon>
             </span>
           </div>
           <div class="kpi-value" :class="data.totals.risk_today > 0 ? 'text-danger' : ''">{{ data.totals.risk_today }}</div>
           <div class="kpi-sub">
-            近 7 日累计 {{ data.totals.risk_7d }} 次 · 完整性校验：{{ integrityMeta.text }}
+            近 7 日 {{ data.totals.risk_7d }} 次 · 完整性：{{ integrityMeta.text }}
           </div>
         </n-card>
       </div>
@@ -727,20 +731,22 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
 
 :deep(.ct-name-cell) {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
   min-width: 0;
+  line-height: 1.3;
 }
 
 :deep(.ct-name-main) {
   font-weight: 500;
   color: var(--yq-ink);
-  min-width: 0;
+  max-width: 100%;
 }
 
 :deep(.ct-name-spec) {
-  font-size: 11.5px;
-  flex-shrink: 0;
+  font-size: 11px;
+  max-width: 100%;
 }
 
 :deep(.ct-bar-wrap) {

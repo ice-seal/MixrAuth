@@ -153,7 +153,7 @@ const columns = computed<DataTableColumns<any>>(() => [
     width: 152,
     render: s =>
       h('span', { class: 'mono text-secondary', style: 'display:inline-flex;align-items:center;gap:6px;font-size:12px;' }, [
-        h('span', { style: 'width:6px;height:6px;border-radius:50%;background:var(--yq-success);' }),
+        h('span', { style: 'width:6px;height:6px;border-radius:50%;background:var(--yq-success-dot);' }),
         fmtTime(s.last_seen_at),
       ]),
   },

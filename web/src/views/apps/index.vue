@@ -9,8 +9,36 @@ import CopyBtn from '@/components/CopyBtn.vue';
 
 const store = useAppStore();
 const authStore = useAuthStore();
+const router = useRouter();
 const canWriteApps = computed(() => authStore.hasPerm('apps:write'));
 const canDeleteApps = computed(() => authStore.hasPerm('apps:delete'));
+
+const APP_GRADIENTS = [
+  'linear-gradient(145deg, #0A84FF, #0058CC)',
+  'linear-gradient(145deg, #5E5CE6, #3634A3)',
+  'linear-gradient(145deg, #30D158, #1E9E3E)',
+  'linear-gradient(145deg, #FF9F0A, #CC6E00)',
+  'linear-gradient(145deg, #30B0C7, #1C7D91)',
+  'linear-gradient(145deg, #BF5AF2, #8931B8)',
+];
+
+function appGlyphGradient(appId: string): string {
+  let h = 0;
+  for (let i = 0; i < appId.length; i += 1) {
+    h = (h * 31 + appId.charCodeAt(i)) >>> 0;
+  }
+  return APP_GRADIENTS[h % APP_GRADIENTS.length];
+}
+
+function appGlyphText(a: AppItem): string {
+  const s = (a.name || a.app_id || 'AP').trim();
+  return s.slice(0, 2).toUpperCase();
+}
+
+function enterAppWorkspace(a: AppItem) {
+  store.setCurrentAppId(a.app_id);
+  router.push('/dashboard');
+}
 
 // 创建/编辑应用
 const editOpen = ref(false);
@@ -338,9 +366,17 @@ const integrityOptions = [
         <n-grid-item v-for="a in store.apps" :key="a.app_id">
           <n-card bordered class="eq-card">
             <template #header>
-              <div class="flex-row" style="min-width: 0;">
-                <span class="truncate" style="font-size: 15px; font-weight: 600;">{{ a.name }}</span>
-                <n-tag size="small" :bordered="false" class="mono">{{ a.app_id }}</n-tag>
+              <div class="flex-row" style="min-width: 0; gap: 11px;">
+                <div
+                  class="sf-app-squircle"
+                  :style="{ background: appGlyphGradient(a.app_id) }"
+                >
+                  {{ appGlyphText(a) }}
+                </div>
+                <div style="min-width: 0; flex: 1;">
+                  <div class="truncate" style="font-size: 15px; font-weight: 600; line-height: 1.3;">{{ a.name }}</div>
+                  <div class="mono muted truncate" style="font-size: 11.5px; margin-top: 1px;">{{ a.app_id }} · v{{ a.latest_version }}</div>
+                </div>
               </div>
             </template>
             <template #header-extra>
@@ -357,8 +393,8 @@ const integrityOptions = [
                 </div>
               </div>
               <div class="spec-cell">
-                <div class="spec-cell-label">最新版本 / 心跳</div>
-                <div class="spec-cell-val mono">v{{ a.latest_version }} · {{ a.heartbeat_interval }}s</div>
+                <div class="spec-cell-label">心跳周期</div>
+                <div class="spec-cell-val mono">{{ a.heartbeat_interval }}s</div>
               </div>
               <div class="spec-cell">
                 <div class="spec-cell-label">自助解绑策略</div>
@@ -376,9 +412,15 @@ const integrityOptions = [
               </div>
             </div>
 
+            <div v-if="a.sign_pub" class="sf-pubkey-strip">
+              <span class="mono muted truncate" style="font-size: 11.5px;">P-256 · {{ a.sign_pub.slice(0, 28) }}…</span>
+              <CopyBtn :text="a.sign_pub" button-text="复制公钥" label="已复制 ECDSA P-256 公钥" size="tiny" quaternary />
+            </div>
+
             <template #footer>
               <div class="flex-between">
-                <div class="flex-row" style="gap: 14px; flex-wrap: wrap;">
+                <div class="flex-row" style="gap: 10px; flex-wrap: wrap;">
+                  <n-button secondary size="tiny" type="primary" @click="enterAppWorkspace(a)">进入工作区</n-button>
                   <n-button text size="small" type="primary" @click="openKeyModal(a)">公钥与 SDK</n-button>
                   <n-button text size="small" @click="openVersions(a)">版本发布</n-button>
                   <n-button v-if="canWriteApps" text size="small" @click="openEdit(a)">配置</n-button>
@@ -391,7 +433,7 @@ const integrityOptions = [
                     :type="a.frozen_at ? 'success' : 'warning'"
                     @click="toggleFreeze(a)"
                   >
-                    {{ a.frozen_at ? '解冻应用' : '冻结应用' }}
+                    {{ a.frozen_at ? '解冻' : '冻结' }}
                   </n-button>
                   <n-button v-if="canDeleteApps" text size="small" type="error" @click="removeApp(a)">删除</n-button>
                 </div>
@@ -559,3 +601,31 @@ const integrityOptions = [
     </n-modal>
   </div>
 </template>
+
+<style scoped>
+.sf-app-squircle {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  font-size: 13.5px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  flex-shrink: 0;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.14);
+}
+
+.sf-pubkey-strip {
+  margin-top: 10px;
+  padding: 5px 8px 5px 11px;
+  border-radius: 9px;
+  background-color: var(--yq-fill);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+</style>

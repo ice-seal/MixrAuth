@@ -139,7 +139,7 @@ async function quickMake() {
         <n-card bordered class="kpi-card">
           <div class="kpi-top">
             <span>当前可用余额</span>
-            <span class="kpi-icon-badge is-primary">
+            <span class="kpi-icon-badge is-success">
               <n-icon :size="14"><Wallet /></n-icon>
             </span>
           </div>
@@ -150,7 +150,7 @@ async function quickMake() {
         <n-card bordered class="kpi-card" style="cursor: pointer;" @click="router.push('/agents')">
           <div class="kpi-top">
             <span>今日制卡</span>
-            <span class="kpi-icon-badge">
+            <span class="kpi-icon-badge is-primary">
               <n-icon :size="14"><PlusCircle /></n-icon>
             </span>
           </div>

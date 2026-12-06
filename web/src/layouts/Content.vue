@@ -13,7 +13,7 @@ const routeStore = useRouteStore()
         ? 'p-0'
         : appStore.isMobile
           ? 'p-14px'
-          : 'p-20px',
+          : 'sf-content-pad',
     ]"
   >
     <router-view v-slot="{ Component, route }">
@@ -29,5 +29,9 @@ const routeStore = useRouteStore()
 <style scoped>
 .yq-content-shell {
   background-color: var(--yq-canvas);
+}
+
+.sf-content-pad {
+  padding: 22px 26px;
 }
 </style>

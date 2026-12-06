@@ -299,15 +299,16 @@ const riskBarOption = computed<EChartsCoreOption>(() => {
   const days = riskDaily.value.map((d) => d.date);
   const counts = riskDaily.value.map((d) => d.count);
   const maxVal = counts.length ? Math.max(...counts) : 0;
-  const axisColor = isDark ? 'rgba(255,255,255,0.4)' : '#8795A1';
-  const splitColor = isDark ? 'rgba(255,255,255,0.06)' : '#EDF2F4';
+  const axisColor = isDark ? '#A1A1A6' : '#8E8E93';
+  const splitColor = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(60,60,67,0.10)';
   return {
     tooltip: {
       trigger: 'axis',
-      backgroundColor: isDark ? '#1E1E24' : '#FFFFFF',
-      borderColor: isDark ? 'rgba(255,255,255,0.12)' : '#E5ECEF',
+      backgroundColor: isDark ? 'rgba(44,44,46,0.96)' : 'rgba(255,255,255,0.96)',
+      borderColor: isDark ? 'rgba(255,255,255,0.12)' : 'rgba(60,60,67,0.10)',
       borderWidth: 1,
-      textStyle: { color: isDark ? 'rgba(255,255,255,0.9)' : '#1F2933', fontSize: 12 },
+      extraCssText: 'border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,0.14);',
+      textStyle: { color: isDark ? '#F5F5F7' : '#1D1D1F', fontSize: 12 },
     },
     grid: { top: 14, left: 6, right: 8, bottom: 2, containLabel: true },
     xAxis: {
@@ -315,31 +316,31 @@ const riskBarOption = computed<EChartsCoreOption>(() => {
       data: days,
       axisLine: { lineStyle: { color: splitColor } },
       axisTick: { show: false },
-      axisLabel: { color: axisColor, fontSize: 11, fontFamily: 'JetBrains Mono Variable, monospace' },
+      axisLabel: { color: axisColor, fontSize: 11.5, fontFamily: 'SF Mono, JetBrains Mono Variable, monospace' },
     },
     yAxis: {
       type: 'value',
       minInterval: 1,
       splitLine: { lineStyle: { color: splitColor, type: 'dashed' } },
-      axisLabel: { color: axisColor, fontSize: 11, fontFamily: 'JetBrains Mono Variable, monospace' },
+      axisLabel: { color: axisColor, fontSize: 11.5, fontFamily: 'SF Mono, JetBrains Mono Variable, monospace' },
     },
     series: [
       {
         name: '拦截次数',
         type: 'bar',
-        barWidth: 20,
+        barWidth: 22,
         data: counts.map((v) => ({
           value: v,
           itemStyle: {
-            borderRadius: [3, 3, 0, 0],
+            borderRadius: [6, 6, 0, 0],
             color:
               v > 0 && v === maxVal
                 ? isDark
-                  ? '#E88080'
-                  : '#D03050'
+                  ? '#FF453A'
+                  : '#FF3B30'
                 : isDark
-                  ? 'rgba(91,184,201,0.5)'
-                  : 'rgba(43,122,140,0.45)',
+                  ? 'rgba(10,132,255,0.56)'
+                  : 'rgba(0,122,255,0.52)',
           },
         })),
       },
@@ -509,8 +510,8 @@ const integrityLabel = computed(() => {
       </div>
     </div>
 
-    <n-tabs v-model:value="tab" type="line" style="flex-shrink: 0;">
-      <n-tab name="risk">指纹与风控{{ riskOpenCount > 0 ? ` (${riskOpenCount} 待处理)` : '' }}</n-tab>
+    <n-tabs v-model:value="tab" type="segment" size="small" style="max-width: 460px; flex-shrink: 0;">
+      <n-tab name="risk">指纹与风控{{ riskOpenCount > 0 ? ` (${riskOpenCount})` : '' }}</n-tab>
       <n-tab name="trials">免费试用 ({{ trialTotal }})</n-tab>
       <n-tab name="blacklist">黑白名单 ({{ blTotal }})</n-tab>
     </n-tabs>
@@ -521,7 +522,7 @@ const integrityLabel = computed(() => {
         <n-card bordered class="kpi-card">
           <div class="kpi-top">
             <span>待处理风控</span>
-            <span class="kpi-icon-badge" :class="riskOpenCount > 0 ? 'is-danger' : ''">
+            <span class="kpi-icon-badge" :class="riskOpenCount > 0 ? 'is-danger' : 'is-success'">
               <n-icon :size="14"><ShieldAlert /></n-icon>
             </span>
           </div>

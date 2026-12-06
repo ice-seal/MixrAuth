@@ -40,16 +40,16 @@ const transitionSelectorOptions = computed(() => {
 })
 
 const palette = [
+  '#007AFF',
+  '#5856D6',
+  '#AF52DE',
+  '#FF2D55',
+  '#FF3B30',
+  '#FF9500',
+  '#28CD41',
+  '#30B0C7',
   '#2B7A8C',
-  '#18A058',
-  '#2080F0',
-  '#006266',
-  '#22a6b3',
-  '#706fd3',
-  '#4834d4',
-  '#d03050',
-  '#D97706',
-  '#4b4b4b',
+  '#6E6E73',
 ]
 
 function resetSetting() {

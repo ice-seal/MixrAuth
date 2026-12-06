@@ -24,7 +24,7 @@ const docEle = ref(document.documentElement)
 const { system, store } = useColorMode({ emitAuto: true })
 const isMobile = useMediaQuery('(max-width: 768px)')
 
-const UI_MIGRATION_KEY = 'mixrauth_yingqing_shell_v2'
+const UI_MIGRATION_KEY = 'mixrauth_swiftui_shell_v3'
 
 export const useAppStore = defineStore('app-store', {
   state: () => ({
