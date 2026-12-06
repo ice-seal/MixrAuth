@@ -4,7 +4,7 @@
 
 任意 Windows C++17 软件（控制台 / Win32 / Qt / ImGui / 游戏 / 工业桌面端 / 商业插件）只需复制 `guard/` 目录（以及可选的构建后封签工具 `tools/mixr_seal.cpp`），**不依赖 `mixrauth` 或任何外部库**，写不到 10 行宏即可获得全套白盒防破解能力。
 
-完整零 SDK 独立可编译示例见 [example/standalone_app.cpp](example/standalone_app.cpp) 与 [example/CMakeLists.txt](example/CMakeLists.txt)。
+完整零 SDK 独立可编译示例见 [example/standalone_app.cpp](example/standalone_app.cpp) 与 Visual Studio 工程 [../vs/mixrguard_standalone.vcxproj](../vs/mixrguard_standalone.vcxproj)（已包含在 [../vs/MixrAuth.sln](../vs/MixrAuth.sln) 中，打开即可生成运行）。
 
 ---
 
@@ -69,7 +69,7 @@ int main(int argc, char** argv) {
 ```
 
 ### 第 3 步：Release 构建后执行 1 行封签（封死静态 Patch 导出新 EXE）
-在 Visual Studio `PostBuildEvent`（或 CMake `POST_BUILD`）加上一行命令：
+在 Visual Studio 工程属性 `PostBuildEvent`（仅 Release 配置）加上一行命令：
 ```bat
 mixr_seal.exe "$(TargetPath)"
 ```

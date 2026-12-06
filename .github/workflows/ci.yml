@@ -81,12 +81,12 @@ jobs:
           cache: npm
           cache-dependency-path: server/package-lock.json
 
-      - name: Run C++ SDK <-> Server E2E interop test
+      - name: Run C++ SDK & MixrGuard Windows E2E tests
         working-directory: server
         run: |
           npm ci
           npm run build
-          npx tsx --test test/integration/cpp-sdk-interop.test.ts
+          npx tsx --test test/integration/cpp-sdk-interop.test.ts test/integration/cpp-guard.test.ts
 
   docker-smoke:
     name: Docker Image Build & Runtime Smoke

@@ -16,10 +16,14 @@
 - **完整授权与防破解能力**：
   - 多应用、时长卡 / 永久卡 / 点卡、多设备绑定、自助解绑（支持周期免费解绑与超时扣时预告/实扣）、单机卡种周期限用、按设备免费试用、版本强更、IP/HWID 黑白名单；
   - 远程变量（定时生效、试用可见性、心跳自动热更新）、服务端 JS 云函数（`worker_threads` + 硬化 `node:vm` 双层隔离，支持扣点/日限/失败退点）、程序 SHA-256 指纹白名单、客户端风控上报；
+  - 统一风控处置闭环与独立日志中心（操作审计 / 客户端日志 / 风控事件三合一筛选、白名单联动回退与批量清理）；
   - 统一公告中心（管理客户端应用公告与代理端平台公告，代理端内置顶栏未读铃铛与强弹窗提醒）；
   - 多级代理分销体系（统一 RBAC 控制台 `/login` + `/console/api/*`、树形下级管理、防价格倒挂校验、1:1 余额划转、完整账本流水）；
   - 资源文件分发（内容寻址落盘、5 分钟一次性短时下载令牌、试用下载隔离 `trial_visible`、优先 SHA-256 / 兼容 MD5 磁盘与内存直读校验）。
-- **零依赖 Windows SDK (`sdk/cpp/`)**：采用通俗易懂的纯 C 风格函数式写法（`.cpp` 工程直用，无类/模板负担），仅依赖 Windows 系统库（WinHTTP + CNG BCrypt），头文件 `mixrauth.h` 不引入 `<windows.h>`；机器码由开发者自行获取后传入，附带单文件控制台演示程序 `main.cpp`。
+- **零依赖 Windows C++17 SDK 与独立防破解模块 (`sdk/cpp/`)**：
+  - 授权 SDK (`mixrauth.h/.cpp`) 采用纯 C 风格函数式写法，无第三方依赖、运行时动态解析系统 API（静态 IAT 仅 `KERNEL32.dll`），头文件不引入 `<windows.h>`，机器码完全由开发者自主传入；
+  - 配套 100% 独立双向解耦的 Header-Only 防破解模块 **`MixrGuard`** (`sdk/cpp/guard/` + 构建后 PE 静态封签工具 `tools/mixr_seal.cpp`)，任意 Windows C++17 软件不到 10 行一键宏即可开箱接入白盒 `.text` 哈希直解字符串、无分支多态门控、入口防 `return 1` 与零误报防环回劫持；
+  - 内置开箱即用的 Visual Studio 解决方案 `sdk/cpp/vs/MixrAuth.sln`（含 `mixrauth_demo`、`mixrguard_standalone`、`mixr_seal` 三个工程）。
 - **统一 RBAC 控制台 (`web/`)**：Vue 3 + TypeScript + Naive UI（宋韵影青 / 月映影青双主题）+ ECharts + Lucide 图标，按细粒度权限矩阵统一承载超级管理员、管理员、只读观察者与多级代理商视图，内置 2 步安装向导（默认预置演示应用 `demo` 与测试卡密/云函数/资源，装完即测）。
 
 ## 快速启动（本地开发）
@@ -51,7 +55,7 @@ docker compose up -d --build
 ```text
 ├── server/          # Fastify + TypeScript + node:sqlite 服务端
 ├── web/             # Vue 3 + Naive UI（宋韵影青主题）统一 RBAC 控制台
-├── sdk/cpp/         # Windows C++17 零依赖 SDK (mixrauth.h/.cpp)、控制台示例与 VS 解决方案
+├── sdk/cpp/         # Windows C++17 零依赖 SDK、独立即插即用防破解模块 (guard/)、静态封签工具与 VS 解决方案
 ├── deploy/          # Linux (install.sh/systemd/Caddy/Nginx) 与 Windows (install.ps1/计划任务) 部署脚本
 ├── scripts/         # 发布打包 (package.mjs) 与 SSH 一键升级 (deploy.mjs)
 └── docs/            # 协议规范 (PROTOCOL.md)、部署指南 (DEPLOY.md) 与防破解接入指南
@@ -72,4 +76,5 @@ cd web && npm run type-check && npm run build
 - [客户端无状态签名协议规范（含 C++ / Python / C# 验签示例）](docs/PROTOCOL.md)
 - [生产部署与升级指南](docs/DEPLOY.md)
 - [Windows C++17 SDK 说明](sdk/cpp/README.md)
+- [MixrGuard 独立防破解模块 10 行接入指南](sdk/cpp/guard/README.md)
 - [客户端防破解接入指南](docs/防破解接入指南.md)

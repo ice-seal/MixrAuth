@@ -2,7 +2,7 @@
 
 面向 Windows 桌面程序的零依赖授权客户端 SDK（文件为 `mixrauth.h` / `mixrauth.cpp`，内部完全采用**通俗易懂的纯 C 语言风格函数与结构体**，无类、无模板、无复杂 C++ 语法，C 与 C++ 项目均可直接接入）：
 
-- **零第三方库**：仅依赖 Windows 系统库 `winhttp.lib`、`bcrypt.lib`（仅用于系统 CSPRNG 与兼容 MD5，适配 Visual Studio MSVC / Clang-CL）。
+- **零第三方库、零敏感静态 IAT**：仅依赖 Windows 系统自带组件（`winhttp.dll` / `bcrypt.dll` 等均在运行时动态解析，编译产物静态 IAT 仅依赖 `KERNEL32.dll`），适配 Visual Studio MSVC。
 - **纯 C 风格函数式 API**：无需创建类对象，直接按 `mixrauth_xxx(...)` 函数调用，线程安全。
 - **机器码完全自主掌控**：SDK 不做任何隐式硬件采集，由开发者按自身业务策略获取 `hwid` 后显式传入 `mixrauth_init(...)`。
 - **头文件干净**：`mixrauth.h` 不引入 `<windows.h>`，直接包含无宏污染，且带 `extern "C"` 保护。
@@ -34,13 +34,8 @@ if (mixrauth_login(kCardKey, &sess) != MIXRAUTH_OK) {
 mixrauth_start_heartbeat(on_invalid, 0, on_beat, NULL);
 ```
 
-3. 构建方式：
-   - **Visual Studio**：直接打开 `vs/MixrAuth.sln`，按 `F5` 运行 `mixrauth_demo`。
-   - **CMake**：
-     ```bash
-     cmake -S . -B build
-     cmake --build build --config Release
-     ```
+3. 构建方式（Visual Studio）：
+   - 直接打开 [vs/MixrAuth.sln](vs/MixrAuth.sln)（内置 3 个 x64 工程：`mixrauth_demo` 完整演示、`mixrguard_standalone` 零 SDK 独立防破解示例、`mixr_seal` 构建后静态封签工具），切换 `Debug|x64` 或 `Release|x64` 后直接生成或按 `F5` 运行（Release 构建后自动通过 `PostBuildEvent` 执行静态封签）。
 
 ## 常用函数一览
 
