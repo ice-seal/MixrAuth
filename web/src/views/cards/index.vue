@@ -35,6 +35,13 @@ const cardTypes = ref<any[]>([]);
 
 const selectedIds = computed(() => selected.value.map((k) => Number(k)));
 
+function toggleMobileSelect(id: number, checked: boolean) {
+  const next = new Set(selectedIds.value);
+  if (checked) next.add(id);
+  else next.delete(id);
+  selected.value = Array.from(next);
+}
+
 async function loadCardTypes() {
   if (!store.activeAppId) {
     cardTypes.value = [];
@@ -717,7 +724,64 @@ const columns = computed<DataTableColumns<any>>(() => [
         </n-button>
       </div>
 
+      <div v-if="store.isMobile" class="sf-mobile-list">
+        <div v-if="loading && items.length === 0" class="sf-mobile-empty">加载中...</div>
+        <div v-else-if="items.length === 0" class="sf-mobile-empty">暂无匹配的卡密记录</div>
+        <div
+          v-for="row in items"
+          :key="row.id"
+          class="sf-mobile-item is-tap"
+          @click="openDetail(row.id)"
+        >
+          <div class="sf-mobile-top">
+            <div class="flex-row" style="min-width: 0; gap: 8px; flex: 1;">
+              <n-checkbox
+                v-if="hasAnyBatchPerm"
+                :checked="selectedIds.includes(row.id)"
+                @click.stop
+                @update:checked="(v: boolean) => toggleMobileSelect(row.id, v)"
+              />
+              <span class="sf-mobile-title mono">{{ row.card_key }}</span>
+              <CopyBtn :text="row.card_key" label="已复制卡密" @click.stop />
+            </div>
+            <n-tag
+              size="small"
+              :bordered="false"
+              :type="CARD_STATUS_TAG[row.display_status]?.type ?? 'default'"
+              style="flex-shrink: 0;"
+            >
+              {{ CARD_STATUS_TAG[row.display_status]?.label ?? row.display_status }}
+            </n-tag>
+          </div>
+          <div class="sf-mobile-meta">
+            <span>{{ row.card_type }}</span>
+            <span class="mono">
+              {{ row.expire_at ? `至 ${fmtTime(row.expire_at)}` : (row.duration_seconds ? fmtDuration(row.duration_seconds) : '永久') }}
+            </span>
+            <span v-if="row.points !== null" class="mono">{{ row.points }} 点</span>
+            <span class="mono">设备 {{ row.device_count ?? 0 }}/{{ row.max_devices ?? 1 }}</span>
+            <span v-if="row.note" class="truncate" style="max-width: 180px;">备注: {{ row.note }}</span>
+          </div>
+          <div class="sf-mobile-actions" @click.stop>
+            <span class="mono muted" style="font-size: 11.5px;">{{ fmtTime(row.created_at) }}</span>
+            <div class="flex-row" style="gap: 10px;">
+              <n-button
+                v-if="canFreeze && row.display_status !== 'banned' && row.frozen_by !== 'app'"
+                text
+                size="small"
+                :type="row.frozen_by ? 'success' : 'warning'"
+                @click="execCardAction([row.id], row.frozen_by ? 'unfreeze' : 'freeze')"
+              >
+                {{ row.frozen_by ? '解冻' : '冻结' }}
+              </n-button>
+              <n-button text size="small" type="primary" @click="openDetail(row.id)">详情与操作 →</n-button>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <n-data-table
+        v-else
         v-model:checked-row-keys="selected"
         class="cards-main-table"
         :columns="columns"
@@ -752,14 +816,21 @@ const columns = computed<DataTableColumns<any>>(() => [
           :page-size="pageSize"
           :item-count="total"
           size="small"
-          show-quick-jumper
+          :show-quick-jumper="!store.isMobile"
+          :page-slot="store.isMobile ? 5 : 7"
           @update:page="(p: number) => { page = p; load(); }"
         />
       </div>
     </n-card>
 
-    <!-- 500px 右侧卡密详情抽屉 -->
-    <n-drawer v-model:show="drawerOpen" :width="500" placement="right">
+    <!-- 右侧 / 手机底部卡密详情 Sheet -->
+    <n-drawer
+      v-model:show="drawerOpen"
+      :placement="store.isMobile ? 'bottom' : 'right'"
+      :width="store.isMobile ? undefined : 500"
+      :height="store.isMobile ? '86vh' : undefined"
+      style="max-width: 100vw;"
+    >
       <n-drawer-content closable :native-scrollbar="false">
         <template #header>
           <div class="flex-row" v-if="detail">

@@ -67,7 +67,13 @@ function resetSetting() {
 </script>
 
 <template>
-  <n-drawer v-model:show="appStore.showSetting" :width="360">
+  <n-drawer
+    v-model:show="appStore.showSetting"
+    :placement="appStore.isMobile ? 'bottom' : 'right'"
+    :width="appStore.isMobile ? undefined : 360"
+    :height="appStore.isMobile ? '82vh' : undefined"
+    style="max-width: 100vw;"
+  >
     <n-drawer-content :title="t('app.systemSetting')" closable>
       <n-space vertical>
         <n-divider>{{ $t('app.layoutSetting') }}</n-divider>

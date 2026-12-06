@@ -11,7 +11,7 @@ import {
   parseAuditDetail,
   resolutionMeta,
 } from '@/lib/audit';
-import { useAuthStore } from '@/store';
+import { useAppStore, useAuthStore } from '@/store';
 import { notify } from '@/ui/toast';
 import CopyBtn from '@/components/CopyBtn.vue';
 
@@ -41,6 +41,7 @@ const emit = defineEmits<{
   (e: 'updated'): void;
 }>();
 
+const appStore = useAppStore();
 const store = useAuthStore();
 const showRawJson = ref(false);
 const actionBusy = ref<string>('');
@@ -232,8 +233,10 @@ async function runResolveAction(
 <template>
   <n-drawer
     :show="show"
-    :width="520"
-    style="max-width: 96vw;"
+    :placement="appStore.isMobile ? 'bottom' : 'right'"
+    :width="appStore.isMobile ? undefined : 520"
+    :height="appStore.isMobile ? '84vh' : undefined"
+    style="max-width: 100vw;"
     @update:show="(v: boolean) => { if (!v) showRawJson = false; emit('update:show', v); }"
   >
     <n-drawer-content v-if="effectiveRow" :native-scrollbar="false" closable>

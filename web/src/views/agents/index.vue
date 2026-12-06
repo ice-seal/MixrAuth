@@ -1504,10 +1504,19 @@ function exportCurrentCards(format: 'csv' | 'txt') {
 @media (max-width: 960px) {
   .aw-grid {
     grid-template-columns: 1fr;
-    overflow-y: auto;
+    overflow: visible;
   }
   .aw-tree-card {
-    max-height: 260px;
+    max-height: 280px;
+  }
+  .aw-subcard-bar {
+    flex-wrap: wrap;
+    padding: 8px 12px;
+  }
+  .aw-main-card,
+  .aw-ledger-wrap {
+    height: auto;
+    overflow: visible;
   }
 }
 </style>

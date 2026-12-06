@@ -25,6 +25,7 @@ import {
   UserCenter,
 } from './components'
 import AgentNoticeBell from './components/header/AgentNoticeBell.vue'
+import MobileTabBar from './components/common/MobileTabBar.vue'
 import Content from './Content.vue'
 
 const route = useRoute()
@@ -178,7 +179,18 @@ async function copyActivePubKey() {
 
     <template #nav-left>
       <template v-if="appStore.isMobile">
-        <Logo />
+        <div class="sf-mobile-nav-left">
+          <Logo />
+          <button
+            v-if="hasAdminApps && appStore.activeApp"
+            type="button"
+            class="sf-mobile-app-pill"
+            @click="showMobileDrawer = true"
+          >
+            <span class="sf-mobile-app-dot" :style="{ backgroundColor: appDotColor(appStore.activeApp) }" />
+            <span class="truncate">{{ appStore.activeApp.name || appStore.activeApp.app_id }}</span>
+          </button>
+        </div>
       </template>
       <template v-else>
         <div class="yq-nav-left">
@@ -230,7 +242,15 @@ async function copyActivePubKey() {
       <div class="yq-nav-right">
         <template v-if="appStore.isMobile">
           <AgentNoticeBell v-if="authStore.isAgent" />
-          <n-button quaternary circle size="small" @click="showMobileDrawer = true">
+          <n-button quaternary circle size="small" aria-label="切换深浅色" @click="appStore.toggleColorMode()">
+            <template #icon>
+              <n-icon :size="16">
+                <Sun v-if="appStore.dark" />
+                <Moon v-else />
+              </n-icon>
+            </template>
+          </n-button>
+          <n-button quaternary circle size="small" aria-label="更多菜单" @click="showMobileDrawer = true">
             <template #icon>
               <n-icon :size="18">
                 <MenuIcon />
@@ -385,17 +405,31 @@ async function copyActivePubKey() {
     <Content />
     <BackTop />
     <SettingDrawer />
+    <MobileTabBar v-if="appStore.isMobile" @open-more="showMobileDrawer = true" />
 
     <MobileDrawer v-model:show="showMobileDrawer">
-      <div v-if="hasAdminApps || (authStore.isAgent && authStore.userInfo?.agent_profile)" class="p-3 b-b b-[--yq-divider] flex-col gap-2">
-        <n-select
-          v-if="hasAdminApps"
-          :value="appStore.currentAppId"
-          :options="appOptions"
-          :render-label="renderAppOptionLabel"
-          size="small"
-          @update:value="(v: string) => appStore.setCurrentAppId(v)"
-        />
+      <div v-if="hasAdminApps || (authStore.isAgent && authStore.userInfo?.agent_profile)" class="sf-mobile-drawer-top">
+        <div v-if="hasAdminApps" class="sf-scope-card">
+          <div class="sf-scope-head">
+            <span class="sf-scope-label">当前应用作用域</span>
+            <button
+              v-if="appStore.activeApp?.sign_pub"
+              type="button"
+              class="sf-scope-copy"
+              @click="copyActivePubKey"
+            >
+              {{ copiedPub ? '已复制' : '复制公钥' }}
+            </button>
+          </div>
+          <n-select
+            :value="appStore.currentAppId"
+            :options="appOptions"
+            :render-label="renderAppOptionLabel"
+            size="small"
+            class="sf-scope-select"
+            @update:value="(v: string) => appStore.setCurrentAppId(v)"
+          />
+        </div>
         <n-tag
           v-if="authStore.isAgent && authStore.userInfo?.agent_profile"
           size="small"
@@ -407,7 +441,9 @@ async function copyActivePubKey() {
           可用余额 {{ fmtYuan(authStore.userInfo.agent_profile.balance) }}
         </n-tag>
       </div>
-      <n-menu v-bind="layout.verticalMenuProps" />
+      <div class="yq-sidebar-menu-wrap" style="padding: 6px 8px 14px;">
+        <n-menu v-bind="layout.verticalMenuProps" :indent="16" :root-indent="12" />
+      </div>
     </MobileDrawer>
   </ProLayout>
 </template>
@@ -558,5 +594,43 @@ async function copyActivePubKey() {
   border-radius: 50%;
   background-color: var(--yq-success-dot);
   flex-shrink: 0;
+}
+
+.sf-mobile-nav-left {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: calc(100vw - 116px);
+}
+
+.sf-mobile-app-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 132px;
+  padding: 4px 10px;
+  border: none;
+  border-radius: 999px;
+  background-color: var(--yq-fill);
+  color: var(--yq-ink);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.sf-mobile-app-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.sf-mobile-drawer-top {
+  padding: 12px;
+  border-bottom: 0.5px solid var(--yq-divider);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 </style>

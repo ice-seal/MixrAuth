@@ -93,4 +93,14 @@ const hideLogoText = computed(() => {
   flex-shrink: 0;
   font-size: 11px;
 }
+
+@media (max-width: 768px) {
+  .yq-brand {
+    padding: 0 6px 0 12px;
+    gap: 8px;
+  }
+  .yq-brand-badge {
+    display: none;
+  }
+}
 </style>

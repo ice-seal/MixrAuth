@@ -38,6 +38,13 @@ function normalizeTab(raw: unknown): LogTab {
 const activeTab = ref<LogTab>(normalizeTab(route.query.tab));
 const loading = ref(false);
 const rows = ref<AuditLogItem[]>([]);
+
+function toggleMobileCheck(id: number, checked: boolean) {
+  const next = new Set(checkedIds.value);
+  if (checked) next.add(id);
+  else next.delete(id);
+  checkedIds.value = Array.from(next);
+}
 const total = ref(0);
 const page = ref(1);
 const pageSize = 25;
@@ -807,7 +814,50 @@ onMounted(async () => {
         </n-popconfirm>
       </div>
 
+      <div v-if="appStore.isMobile" class="sf-mobile-list">
+        <div v-if="loading && rows.length === 0" class="sf-mobile-empty">加载中...</div>
+        <div v-else-if="rows.length === 0" class="sf-mobile-empty">暂无匹配的日志记录</div>
+        <div
+          v-for="r in rows"
+          :key="r.id"
+          class="sf-mobile-item is-tap"
+          @click="openDetail(r)"
+        >
+          <div class="sf-mobile-top">
+            <div class="flex-row" style="gap: 8px; min-width: 0;">
+              <n-checkbox
+                v-if="canWriteSecurity"
+                :checked="checkedIds.includes(r.id)"
+                @click.stop
+                @update:checked="(v: boolean) => toggleMobileCheck(r.id, v)"
+              />
+              <n-tag
+                size="small"
+                :bordered="false"
+                :type="isRiskDisposed(r) ? 'default' : auditActionTagType(r.action)"
+              >
+                {{ auditActionLabel(r.action) }}
+              </n-tag>
+              <span v-if="activeTab === 'risk'" class="flex-row" style="gap: 4px; font-size: 11.5px;">
+                <span :style="{ width: '6px', height: '6px', borderRadius: '50%', background: resolutionMeta(r).dotColor }" />
+                <span :class="resolutionMeta(r).textClass">{{ resolutionMeta(r).label }}</span>
+              </span>
+            </div>
+            <span class="mono muted" style="font-size: 11.5px; flex-shrink: 0;">{{ fmtTime(r.created_at) }}</span>
+          </div>
+          <div class="sf-mobile-meta">
+            <span style="font-weight: 500; color: var(--yq-ink);">{{ r.operator_name || '客户端' }}</span>
+            <span class="mono truncate" style="max-width: 220px;">{{ auditTargetSummary(r) }}</span>
+            <span v-if="r.ip" class="mono muted">{{ r.ip }}</span>
+          </div>
+          <div v-if="r.detail" class="muted truncate" style="font-size: 11.5px;">
+            {{ auditDetailSummary(r.detail, r.action) }}
+          </div>
+        </div>
+      </div>
+
       <n-data-table
+        v-else
         :columns="activeColumns"
         :data="rows"
         :loading="loading"

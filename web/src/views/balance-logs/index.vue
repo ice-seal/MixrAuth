@@ -4,8 +4,9 @@ import { RefreshCw } from 'lucide-vue-next'
 import { NTag } from 'naive-ui'
 import { fmtTime, fmtYuan } from '@/lib/format'
 import { consoleApi } from '@/service'
-import { useAuthStore } from '@/store'
+import { useAppStore, useAuthStore } from '@/store'
 
+const appStore = useAppStore()
 const authStore = useAuthStore()
 const items = ref<any[]>([])
 const total = ref(0)
@@ -164,7 +165,41 @@ const columns = computed<DataTableColumns<any>>(() => [
         <n-button v-if="selectedAgentId !== null" size="small" quaternary @click="selectedAgentId = null; page = 1; load()">重置</n-button>
         <span class="table-toolbar-meta mono">共 {{ total }} 条流水记录</span>
       </div>
+      <div v-if="appStore.isMobile" class="sf-mobile-list">
+        <div v-if="loading && items.length === 0" class="sf-mobile-empty">加载中...</div>
+        <div v-else-if="items.length === 0" class="sf-mobile-empty">暂无余额流水记录</div>
+        <div v-for="l in items" :key="l.id" class="sf-mobile-item">
+          <div class="sf-mobile-top">
+            <div class="flex-row" style="gap: 6px; min-width: 0;">
+              <n-tag
+                size="small"
+                :bordered="false"
+                :type="(REASON_LABEL[l.reason]?.type ?? 'default')"
+              >
+                {{ REASON_LABEL[l.reason]?.label ?? l.reason }}
+              </n-tag>
+              <span v-if="authStore.isAdmin && l.agent_username" class="mono truncate" style="font-size: 12.5px; font-weight: 500;">
+                {{ l.agent_username }}
+              </span>
+            </div>
+            <span
+              class="mono"
+              :class="l.delta >= 0 ? 'text-success' : 'text-danger'"
+              style="font-size: 14px; font-weight: 600; flex-shrink: 0;"
+            >
+              {{ l.delta >= 0 ? '+' : '' }}{{ fmtYuan(l.delta) }}
+            </span>
+          </div>
+          <div class="sf-mobile-meta">
+            <span class="mono">结余 {{ fmtYuan(l.balance_after) }}</span>
+            <span class="mono muted">{{ fmtTime(l.created_at) }}</span>
+          </div>
+          <div v-if="l.note" class="muted" style="font-size: 12px;">{{ l.note }}</div>
+        </div>
+      </div>
+
       <n-data-table
+        v-else
         :columns="columns"
         :data="items"
         :loading="loading"

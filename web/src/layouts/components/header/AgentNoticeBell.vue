@@ -2,7 +2,7 @@
 import { Bell, Megaphone } from 'lucide-vue-next'
 import { fmtTime } from '@/lib/format'
 import { consoleApi } from '@/service'
-import { useAuthStore } from '@/store'
+import { useAppStore, useAuthStore } from '@/store'
 
 interface ActiveAgentNotice {
   id: number
@@ -12,6 +12,7 @@ interface ActiveAgentNotice {
   created_at: number
 }
 
+const appStore = useAppStore()
 const authStore = useAuthStore()
 
 const notices = ref<ActiveAgentNotice[]>([])
@@ -143,8 +144,14 @@ watch(
       平台公告{{ unreadCount > 0 ? `（${unreadCount} 条未读）` : '' }}
     </n-tooltip>
 
-    <!-- 代理端公告抽屉 -->
-    <n-drawer v-model:show="drawerOpen" :width="420">
+    <!-- 代理端公告抽屉（手机端底部 Sheet） -->
+    <n-drawer
+      v-model:show="drawerOpen"
+      :placement="appStore.isMobile ? 'bottom' : 'right'"
+      :width="appStore.isMobile ? undefined : 420"
+      :height="appStore.isMobile ? '78vh' : undefined"
+      style="max-width: 100vw;"
+    >
       <n-drawer-content title="平台公告" closable>
         <div v-if="notices.length > 0" class="flex-col" style="gap: 12px;">
           <div v-for="n in notices" :key="n.id" class="soft-panel" style="padding: 12px 14px;">

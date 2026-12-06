@@ -267,7 +267,45 @@ const columns = computed<DataTableColumns<any>>(() => [
         <n-button v-if="search.trim()" size="small" quaternary @click="search = ''; page = 1; load()">重置</n-button>
         <span class="table-toolbar-meta mono">共 {{ total }} 个在线会话</span>
       </div>
+      <div v-if="appStore.isMobile" class="sf-mobile-list">
+        <div v-if="loading && items.length === 0" class="sf-mobile-empty">加载中...</div>
+        <div v-else-if="items.length === 0" class="sf-mobile-empty">当前暂无在线会话</div>
+        <div v-for="s in items" :key="s.token_hash" class="sf-mobile-item">
+          <div class="sf-mobile-top">
+            <div class="flex-row" style="min-width: 0; gap: 6px; flex: 1;">
+              <n-tag v-if="s.is_trial" size="small" :bordered="false" type="info">免费试用</n-tag>
+              <template v-else>
+                <span class="sf-mobile-title mono">{{ s.card_key }}</span>
+                <CopyBtn :text="s.card_key" label="已复制卡密" />
+              </template>
+            </div>
+            <span class="mono" style="display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--yq-ink-2); flex-shrink: 0;">
+              <span style="width: 6px; height: 6px; border-radius: 50%; background: var(--yq-success-dot);" />
+              {{ fmtTime(s.last_seen_at) }}
+            </span>
+          </div>
+          <div class="sf-mobile-meta">
+            <span v-if="!s.is_trial">{{ s.card_type || '—' }}</span>
+            <span v-if="s.version" class="mono">v{{ s.version }}</span>
+            <span class="mono">{{ s.ip || '—' }}</span>
+          </div>
+          <div class="sf-mobile-actions">
+            <div class="flex-row" style="min-width: 0; gap: 4px; flex: 1;">
+              <span class="mono muted truncate" style="font-size: 11.5px;">HWID: {{ s.hwid }}</span>
+              <CopyBtn :text="s.hwid" label="已复制设备码" />
+            </div>
+            <n-popconfirm v-if="canKick" @positive-click="kick(s.token_hash)">
+              <template #trigger>
+                <n-button text size="small" type="error" style="flex-shrink: 0;">强制下线</n-button>
+              </template>
+              确认强制踢下线该会话？
+            </n-popconfirm>
+          </div>
+        </div>
+      </div>
+
       <n-data-table
+        v-else
         :columns="columns"
         :data="items"
         :loading="loading"

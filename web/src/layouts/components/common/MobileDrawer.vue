@@ -15,7 +15,8 @@ function openSettings() {
 <template>
   <n-drawer
     v-model:show="showDrawer"
-    :width="280"
+    :width="292"
+    style="max-width: 86vw;"
     placement="right"
     :mask-closable="true"
     :close-on-esc="true"
@@ -38,7 +39,7 @@ function openSettings() {
                 <Moon v-else />
               </n-icon>
             </template>
-            {{ appStore.dark ? '宋韵影青' : '月映影青' }}
+            {{ appStore.dark ? '浅色外观' : '深色外观' }}
           </n-button>
           <n-button quaternary size="small" @click="openSettings">
             <template #icon>

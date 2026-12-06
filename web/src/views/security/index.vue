@@ -579,7 +579,33 @@ const integrityLabel = computed(() => {
             <EChartBox :option="riskBarOption" height="118px" />
           </div>
 
-          <div style="flex: 1; min-height: 0; margin: 0 -18px -14px; display: flex; flex-direction: column;">
+          <div v-if="store.isMobile" class="sf-mobile-list" style="margin: 0 -18px -16px;">
+            <div v-if="risks.length === 0" class="sf-mobile-empty">暂无风控拦截事件</div>
+            <div
+              v-for="r in risks"
+              :key="r.id"
+              class="sf-mobile-item is-tap"
+              @click="openDetail(r)"
+            >
+              <div class="sf-mobile-top">
+                <n-tag size="small" :bordered="false" :type="isRiskDisposed(r) ? 'default' : 'error'">
+                  {{ auditActionLabel(r.action) }}
+                </n-tag>
+                <span class="flex-row" style="gap: 5px; font-size: 12px;">
+                  <span :style="{ width: '6px', height: '6px', borderRadius: '50%', background: resolutionMeta(r).dotColor }" />
+                  <span :class="resolutionMeta(r).textClass" style="font-weight: 500;">{{ resolutionMeta(r).label }}</span>
+                </span>
+              </div>
+              <div class="sf-mobile-meta">
+                <span class="truncate" style="max-width: 100%;">{{ auditDetailSummary(r.detail, r.action) }}</span>
+              </div>
+              <div class="flex-between" style="font-size: 11.5px;">
+                <span class="mono muted">{{ r.ip || r.card_key || '—' }}</span>
+                <span class="mono muted">{{ fmtTime(r.created_at) }}</span>
+              </div>
+            </div>
+          </div>
+          <div v-else style="flex: 1; min-height: 0; margin: 0 -18px -14px; display: flex; flex-direction: column;">
             <n-data-table
               :columns="riskColumns"
               :data="risks"
@@ -688,7 +714,34 @@ const integrityLabel = computed(() => {
           </n-button>
           <span class="table-toolbar-meta">按硬件码防刷，支持单机重置试用资格</span>
         </div>
-        <n-data-table :columns="trialColumns" :data="trials" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="800" flex-height remote />
+        <div v-if="store.isMobile" class="sf-mobile-list">
+          <div v-if="trials.length === 0" class="sf-mobile-empty">暂无免费试用设备记录</div>
+          <div v-for="r in trials" :key="r.id" class="sf-mobile-item">
+            <div class="sf-mobile-top">
+              <div class="flex-row" style="min-width: 0; gap: 4px; flex: 1;">
+                <span class="sf-mobile-title mono">{{ r.hwid }}</span>
+                <CopyBtn :text="r.hwid" label="已复制设备码" />
+              </div>
+              <n-tag size="small" :bordered="false" :type="r.expire_at > Date.now() ? 'success' : 'default'">
+                {{ r.expire_at > Date.now() ? '试用中' : '已到期' }}
+              </n-tag>
+            </div>
+            <div class="sf-mobile-meta">
+              <span class="mono">IP: {{ r.ip || '—' }}</span>
+              <span class="mono">到期: {{ fmtTime(r.expire_at) }}</span>
+            </div>
+            <div v-if="canResetTrials" class="sf-mobile-actions">
+              <span class="mono muted" style="font-size: 11.5px;">开始于 {{ fmtTime(r.created_at) }}</span>
+              <n-popconfirm @positive-click="resetTrial(r.id)">
+                <template #trigger>
+                  <n-button text size="small" type="warning">重置试用</n-button>
+                </template>
+                确认重置该设备的免费试用资格？
+              </n-popconfirm>
+            </div>
+          </div>
+        </div>
+        <n-data-table v-else :columns="trialColumns" :data="trials" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="800" flex-height remote />
         <div class="table-card-footer">
           <span class="muted" style="font-size: 12.5px;">共 {{ trialTotal }} 台试用设备</span>
           <n-pagination :page="trialPage" :page-size="20" :item-count="trialTotal" size="small" @update:page="(p: number) => { trialPage = p; loadTrials(); }" />
@@ -744,7 +797,35 @@ const integrityLabel = computed(() => {
             重置
           </n-button>
         </div>
-        <n-data-table :columns="blColumns" :data="bl" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="920" flex-height remote />
+        <div v-if="store.isMobile" class="sf-mobile-list">
+          <div v-if="bl.length === 0" class="sf-mobile-empty">暂无黑白名单规则</div>
+          <div v-for="r in bl" :key="r.id" class="sf-mobile-item">
+            <div class="sf-mobile-top">
+              <div class="flex-row" style="min-width: 0; gap: 6px; flex: 1;">
+                <n-tag size="tiny" :bordered="false" :type="r.list === 'white' ? 'success' : 'error'">
+                  {{ r.list === 'white' ? '白名单' : '黑名单' }}
+                </n-tag>
+                <span class="sf-mobile-title mono">{{ r.value }}</span>
+              </div>
+              <n-tag size="tiny" :bordered="false" class="mono">{{ r.type.toUpperCase() }}</n-tag>
+            </div>
+            <div class="sf-mobile-meta">
+              <span>{{ r.app_id ? `应用 ${r.app_id}` : '全平台全局' }}</span>
+              <span class="mono">{{ r.expire_at ? `至 ${fmtTime(r.expire_at)}` : '永久生效' }}</span>
+              <span v-if="r.note">{{ r.note }}</span>
+            </div>
+            <div v-if="canWriteSecurity" class="sf-mobile-actions">
+              <span class="mono muted" style="font-size: 11.5px;">{{ fmtTime(r.created_at) }}</span>
+              <n-popconfirm @positive-click="delBl(r.id)">
+                <template #trigger>
+                  <n-button text size="small" type="error">删除规则</n-button>
+                </template>
+                确认删除该黑白名单规则？
+              </n-popconfirm>
+            </div>
+          </div>
+        </div>
+        <n-data-table v-else :columns="blColumns" :data="bl" :row-key="(r: any) => r.id" :bordered="false" :scroll-x="920" flex-height remote />
         <div class="table-card-footer">
           <span class="muted" style="font-size: 12.5px;">共 {{ blTotal }} 条生效规则</span>
           <n-pagination :page="blPage" :page-size="20" :item-count="blTotal" size="small" @update:page="(p: number) => { blPage = p; loadBl(); }" />

@@ -370,7 +370,12 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
 </script>
 
 <template>
-  <n-scrollbar style="height: 100%;" content-style="height: 100%; min-height: 740px; display: flex; flex-direction: column; gap: 14px;">
+  <n-scrollbar
+    :style="store.isMobile ? 'height: auto;' : 'height: 100%;'"
+    :content-style="store.isMobile
+      ? 'display: flex; flex-direction: column; gap: 12px;'
+      : 'height: 100%; min-height: 740px; display: flex; flex-direction: column; gap: 14px;'"
+  >
     <!-- 顶部页头 -->
     <div class="page-head">
       <div>
@@ -528,7 +533,32 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
               <template #icon><n-icon :size="13"><ArrowRight /></n-icon></template>
             </n-button>
           </template>
+          <div v-if="store.isMobile" class="sf-mobile-list">
+            <div
+              v-for="row in data.recent_logs"
+              :key="row.id"
+              class="sf-mobile-item is-tap"
+              @click="detailRow = row"
+            >
+              <div class="sf-mobile-top">
+                <n-tag
+                  size="small"
+                  :bordered="false"
+                  :type="isRiskDisposed(row) ? 'default' : auditActionTagType(row.action)"
+                >
+                  {{ auditActionLabel(row.action) }}
+                </n-tag>
+                <span class="mono muted" style="font-size: 11.5px;">{{ fmtTime(row.created_at) }}</span>
+              </div>
+              <div class="sf-mobile-meta">
+                <span style="font-weight: 500; color: var(--yq-ink);">{{ row.operator_name || '客户端' }}</span>
+                <span class="mono truncate" style="max-width: 220px;">{{ auditTargetSummary(row) }}</span>
+              </div>
+            </div>
+            <div v-if="data.recent_logs.length === 0" class="sf-mobile-empty">暂无最近操作记录</div>
+          </div>
           <n-data-table
+            v-else
             :columns="logColumns"
             :data="data.recent_logs"
             :row-key="(r: AuditRow) => r.id"
@@ -555,8 +585,36 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
               <template #icon><n-icon :size="13"><ArrowRight /></n-icon></template>
             </n-button>
           </template>
+          <div v-if="store.isMobile && data.card_type_stats.length > 0" class="sf-mobile-list">
+            <div v-for="ct in data.card_type_stats" :key="ct.id" class="sf-mobile-item">
+              <div class="sf-mobile-top">
+                <div style="min-width: 0; flex: 1;">
+                  <div class="sf-mobile-title">{{ ct.name }}</div>
+                  <div class="mono muted" style="font-size: 11.5px; margin-top: 1px;">{{ cardTypeSpecText(ct) }}</div>
+                </div>
+                <span class="mono" style="font-size: 12px; flex-shrink: 0;">
+                  余 <strong class="text-primary">{{ ct.unused }}</strong> / {{ ct.total }}
+                </span>
+              </div>
+              <div v-if="ct.total > 0" class="ct-bar-wrap">
+                <div class="ct-bar-track">
+                  <div
+                    class="ct-bar-fill"
+                    :style="{
+                      width: `${Math.round(((ct.total - ct.unused) / ct.total) * 100)}%`,
+                      backgroundColor: Math.round(((ct.total - ct.unused) / ct.total) * 100) >= 90 ? 'var(--yq-warning)' : 'var(--yq-primary)',
+                    }"
+                  />
+                </div>
+                <span class="mono muted" style="font-size: 11.5px; width: 32px; text-align: right; flex-shrink: 0;">
+                  {{ Math.round(((ct.total - ct.unused) / ct.total) * 100) }}%
+                </span>
+              </div>
+              <div v-else class="muted" style="font-size: 11.5px;">暂无制卡</div>
+            </div>
+          </div>
           <n-data-table
-            v-if="data.card_type_stats.length > 0"
+            v-else-if="data.card_type_stats.length > 0"
             :columns="cardTypeColumns"
             :data="data.card_type_stats"
             :row-key="(r: CardTypeStatRow) => r.id"
@@ -789,6 +847,27 @@ const cardTypeColumns: DataTableColumns<CardTypeStatRow> = [
 @media (max-width: 1024px) {
   .dash-chart-row {
     height: auto;
+  }
+  .dash-bottom-row {
+    min-height: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  .donut-wrap {
+    grid-template-columns: 118px minmax(0, 1fr);
+    gap: 14px;
+  }
+  .donut-chart-area {
+    width: 118px;
+    height: 118px;
+  }
+  .donut-total {
+    font-size: 18px;
+  }
+  .donut-legend {
+    gap: 7px;
+    font-size: 12px;
   }
 }
 </style>

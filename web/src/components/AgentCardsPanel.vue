@@ -768,8 +768,74 @@ defineExpose({
       </div>
     </div>
 
-    <!-- 卡密明细表格 -->
+    <!-- 卡密明细：手机端切换 iOS 分组卡片列表 -->
+    <div v-if="appStore.isMobile" class="sf-mobile-list">
+      <div v-if="loading && cards.length === 0" class="sf-mobile-empty">加载中...</div>
+      <div v-else-if="cards.length === 0" class="sf-mobile-empty">暂无卡密记录</div>
+      <div v-for="c in cards" :key="c.id" class="sf-mobile-item">
+        <div class="sf-mobile-top">
+          <div class="flex-row" style="min-width: 0; gap: 6px; flex: 1;">
+            <span
+              class="sf-mobile-title mono"
+              :style="c.status === 'banned' ? 'text-decoration: line-through; opacity: 0.55;' : ''"
+            >
+              {{ c.card_key }}
+            </span>
+            <CopyBtn :text="c.card_key" label="已复制卡密" />
+          </div>
+          <n-tag
+            size="small"
+            :bordered="false"
+            :type="CARD_STATUS_TAG[c.display_status]?.type ?? 'default'"
+            style="flex-shrink: 0;"
+          >
+            {{ CARD_STATUS_TAG[c.display_status]?.label ?? c.display_status }}
+          </n-tag>
+        </div>
+        <div class="sf-mobile-meta">
+          <span>{{ c.card_type }}</span>
+          <span class="mono">{{ c.status === 'unused' ? fmtDuration(c.duration_seconds) : fmtDuration(c.remaining_seconds) }}</span>
+          <span v-if="showCost && c.cost_price != null" class="mono text-primary">{{ fmtYuan(c.cost_price) }}</span>
+          <span v-if="c.note" class="truncate" style="max-width: 180px;">备注: {{ c.note }}</span>
+        </div>
+        <div class="sf-mobile-actions">
+          <span class="mono muted" style="font-size: 11.5px;">{{ fmtTime(c.created_at) }}</span>
+          <div class="flex-row" style="gap: 10px;">
+            <n-button
+              v-if="allowFreeze && c.status !== 'banned' && c.frozen_by !== 'app'"
+              text
+              size="small"
+              :type="c.frozen_by ? 'success' : 'warning'"
+              @click="execCardAction(c, c.frozen_by ? 'unfreeze' : 'freeze')"
+            >
+              {{ c.frozen_by ? '解冻' : '冻结' }}
+            </n-button>
+            <n-button
+              v-if="allowUnbind && c.bound_devices > 0"
+              text
+              size="small"
+              type="primary"
+              @click="execCardAction(c, 'unbind_all')"
+            >
+              解绑
+            </n-button>
+            <n-button
+              v-if="allowBan"
+              text
+              size="small"
+              :type="c.status === 'banned' ? 'success' : 'error'"
+              @click="c.status === 'banned' ? execCardAction(c, 'unban') : openBanModal(c)"
+            >
+              {{ c.status === 'banned' ? '解封' : '封禁' }}
+            </n-button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 桌面端卡密明细表格 -->
     <n-data-table
+      v-else
       class="acp-table"
       :columns="columns"
       :data="cards"
@@ -917,5 +983,14 @@ defineExpose({
 .acp-table :deep(.n-data-table-td) {
   padding-left: 12px;
   padding-right: 12px;
+}
+
+@media (max-width: 768px) {
+  .acp-toolbar {
+    padding: 10px 12px;
+  }
+  .acp-stats-strip {
+    padding: 8px 12px;
+  }
 }
 </style>
